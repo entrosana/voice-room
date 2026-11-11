@@ -1,0 +1,35 @@
+# voice.entrosana.com on Metanet. Source of truth: e14 ~/voice-metanet/site/.htaccess
+# Only the page, its assets and join.php exist; everything else is a 404.
+# Signaling does NOT go through here: Plesk's nginx drops WebSocket upgrades,
+# so the page talks to wss://voice.entrosana.com:50443 (wss-front.mjs) instead.
+Options -Indexes
+DirectoryIndex index.php
+AddType application/manifest+json .webmanifest
+AddType application/vnd.android.package-archive .apk
+AddType application/vnd.microsoft.portable-executable .exe
+<Files "sw.js">
+  <IfModule mod_headers.c>
+    Header set Cache-Control "no-cache"
+  </IfModule>
+</Files>
+# the apps and their update manifests: always asked again, never an old copy from a cache
+<FilesMatch "^(VoiceRoom\.(apk|exe)|version\.json|windows\.json)$">
+  <IfModule mod_headers.c>
+    Header set Cache-Control "no-cache"
+  </IfModule>
+</FilesMatch>
+
+<IfModule mod_headers.c>
+  Header always set X-Content-Type-Options "nosniff"
+  Header always set X-Robots-Tag "noindex, nofollow"
+</IfModule>
+
+RewriteEngine On
+RewriteRule ^$ index.php [L]
+RewriteRule ^switch$ switch.php [L]
+RewriteRule ^owner$ switch.php [L]
+RewriteRule ^security$ security.php [L]
+RewriteRule ^download/(VoiceRoom\.(apk|exe)|version\.json|windows\.json)$ - [L]
+RewriteRule ^(index\.php|join\.php|switch\.php|security\.php|security\.css|notify\.php|owner\.php|owner\.js|app\.js|style\.css|favicon\.svg|robots\.txt|livekit-client\.umd\.js|livekit-client\.e2ee\.worker\.js|inconsolata-latin\.woff2|manifest\.webmanifest|sw\.js|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$ - [L]
+RewriteCond %{REQUEST_URI} !^/\.well-known/
+RewriteRule ^ - [R=404,L]

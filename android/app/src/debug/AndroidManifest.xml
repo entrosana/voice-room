@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Debug builds only: a way in for a local test server (ws://, own token). Not in release. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:networkSecurityConfig="@xml/debug_network"
+        tools:ignore="UnusedAttribute">
+        <activity
+            android:name=".DebugJoinActivity"
+            android:exported="true"
+            android:theme="@style/Theme.VoiceRoom" />
+    </application>
+</manifest>

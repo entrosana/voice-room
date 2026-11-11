@@ -1,0 +1,31 @@
+# Voice Room repository (github.com/entrosana/voice-room): what never goes into git.
+# Secrets live in the vault (pass sygnif/metanet/...) and in ~/voice-data on Metanet, never here.
+
+# TLS key and certificate for wss-front (renewed by acme.sh, pushed by push-cert.sh)
+/tls/
+*.pem
+*.key
+# Android signing key: the build reads it from $VR_KEYSTORE with $VR_KS_PASS
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# Built apps and old published downloads: rebuilt from source, published on the site
+*.apk
+*.aab
+*.exe
+*.syso
+/archive/
+
+# Third-party download (acme.sh 3.1.6)
+/vendor/
+
+# Build output and local tool state
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/app/build/
+/android/local.properties
+node_modules/

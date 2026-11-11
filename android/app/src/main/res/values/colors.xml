@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- entrosana.com palette (site/style.css) -->
+<resources>
+    <color name="ground">#1B1E24</color>
+    <color name="surface">#232833</color>
+    <color name="surface2">#1F232B</color>
+    <color name="ink">#E9EBE7</color>
+    <color name="ink2">#C6CAD1</color>
+    <color name="muted">#8F95A1</color>
+    <color name="line">#454E60</color>
+    <color name="control">#5A6273</color>
+    <color name="seal">#2BD4E8</color>
+    <color name="seal2">#7FE7F3</color>
+    <color name="sealInk">#071316</color>
+    <color name="verify">#2FB89E</color>
+    <color name="warn">#D2685C</color>
+</resources>

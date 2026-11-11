@@ -1,0 +1,29 @@
+<!doctype html><meta charset="utf-8"><title>peer</title>
+<script src="livekit-client.umd.js"></script>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const r = new LivekitClient.Room();
+  r.on('participantConnected', (p) => console.log('remote joined', p.identity, p.name));
+  r.on('participantDisconnected', (p) => console.log('remote left', p.identity));
+  r.on('trackSubscribed', (t, pub, p) => { console.log('subscribed', p.identity, t.kind); document.body.appendChild(t.attach()); });
+  r.on('trackMuted', (pub, p) => console.log('muted', p.identity));
+  r.on('trackUnmuted', (pub, p) => console.log('unmuted', p.identity));
+  await r.connect(q.get('url'), q.get('token'));
+  await r.localParticipant.setMicrophoneEnabled(true);
+  window.__state = 'published';
+  console.log('peer published');
+  let last = {};
+  setInterval(async () => {
+    for (const p of r.remoteParticipants.values()) {
+      const pub = p.getTrackPublication(LivekitClient.Track.Source.Microphone);
+      let kbps = '-';
+      if (pub && pub.track && pub.track.receiver) {
+        const st = await pub.track.receiver.getStats();
+        st.forEach((s) => { if (s.type === 'inbound-rtp') { const prev = last[p.identity]; if (prev) kbps = ((s.bytesReceived - prev.b) * 8 / ((s.timestamp - prev.t) / 1000) / 1000).toFixed(1); last[p.identity] = { b: s.bytesReceived, t: s.timestamp }; } });
+      }
+      console.log('remote', p.identity, 'level', p.audioLevel.toFixed(3), 'speaking', p.isSpeaking, 'mic', p.isMicrophoneEnabled, 'kbps', kbps);
+    }
+  }, 3000);
+})().catch((e) => console.log('peer error', String(e)));
+</script>

@@ -1,0 +1,80 @@
+/* voice.entrosana.com/security: a reading page on top of style.css (same
+   tokens, ground and cards). Source of truth: e14 ~/voice-metanet/site/security.css */
+
+.sec { max-width: 680px; }
+.sec .brand { margin-bottom: 12px; }
+.sec .mark { display: block; }
+.lead { margin: 0 0 22px; color: var(--ink-2); }
+.sec .card + .card { margin-top: 16px; }
+.sec .card p { margin: 0; }
+.sec a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.sec a:hover, .sec a:focus-visible { color: var(--seal); }
+.sec a.mark { color: var(--seal); }
+
+/* at a glance: what protects you / where the limits are */
+.side {
+  margin: 14px 0 8px;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  font-weight: 500;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.side.ok { color: var(--verify); }
+.side.no { color: color-mix(in srgb, var(--warn) 72%, var(--ink)); }
+.points { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.points li { position: relative; padding-left: 1.35em; }
+.points li::before {
+  content: "";
+  position: absolute; left: .15em; top: .6em;
+  width: .5em; height: .5em; border-radius: 50%;
+  background: var(--muted);
+}
+.points.ok li::before { background: var(--verify); }
+.points.no li::before { background: none; border: 1.5px solid var(--warn); }
+.points.plain li::before { background: var(--seal); }
+
+/* facts: a small mono label over each statement */
+.facts { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.facts li { padding-left: 12px; border-left: 2px solid var(--line); color: var(--ink-2); }
+.facts .k {
+  display: block;
+  margin-bottom: 1px;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: .05em;
+  color: var(--seal);
+}
+/* the trust note: not fine print */
+.note {
+  margin-top: 16px !important;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--warn) 45%, var(--line));
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--warn) 7%, var(--surface-2));
+  color: var(--ink-2);
+}
+
+/* what is stored: what, then how long */
+.rows { margin: 0; }
+.rows > div { padding: 12px 0; border-top: 1px solid var(--line); }
+.rows > div:first-child { padding-top: 0; border-top: 0; }
+.rows > div:last-child { padding-bottom: 0; }
+.rows dt { font-weight: 600; color: var(--ink); }
+.rows dd { margin: 2px 0 0; color: var(--ink-2); }
+.rows .kept {
+  display: block;
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  color: var(--muted);
+}
+
+.stamp {
+  margin: 24px 0 0;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: var(--step--1);
+  letter-spacing: .03em;
+  color: var(--muted);
+}

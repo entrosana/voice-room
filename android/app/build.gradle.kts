@@ -1,0 +1,64 @@
+// Voice Room for Android: a native app (Kotlin + LiveKit Android SDK). The
+// audio runs in the app itself; the website is only asked for a join token.
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.entrosana.voiceroom"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.entrosana.voiceroom"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 8          // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        versionName = "2.6"
+        // Phones: 64- and 32-bit ARM. WebRTC is ~12 MB per CPU type, so the
+        // emulator ones are left out unless asked for (-Pabis=x86_64 for a test build).
+        ndk {
+            abiFilters += ((project.findProperty("abis") as String?)?.split(",")
+                ?: listOf("arm64-v8a", "armeabi-v7a"))
+        }
+    }
+
+    signingConfigs {
+        create("release") {
+            storeFile = file(System.getenv("VR_KEYSTORE") ?: "missing.jks")
+            storePassword = System.getenv("VR_KS_PASS")
+            keyAlias = "voiceroom"
+            keyPassword = System.getenv("VR_KS_PASS")
+        }
+    }
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = "17" }
+    buildFeatures { buildConfig = true }
+    // WebRTC's native library is most of the app; packed compressed it is a far
+    // smaller download (unpacked once at install).
+    packaging { jniLibs { useLegacyPackaging = true } }
+}
+
+dependencies {
+    implementation("io.livekit:livekit-android:2.28.1")
+    // the WebRTC build livekit-android 2.28.1 resolves to; named so Sender.java and the audio sinks compile against it
+    implementation("io.github.webrtc-sdk:android-prefixed:144.7559.09")
+    implementation("androidx.core:core-ktx:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.lifecycle:lifecycle-service:2.8.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
+    implementation("com.google.android.material:material:1.12.0")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    // join notifications (FCM); no google-services plugin: res/values/firebase.xml carries the config
+    implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
+    implementation("com.google.firebase:firebase-messaging")
+}

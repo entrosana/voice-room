@@ -1,0 +1,46 @@
+# LiveKit SFU behind https://voice.entrosana.com (password-gated voice room).
+# Runs as a plain user process on Metanet shared hosting (hercules), kept alive
+# by ~/livekit/voice-ctl (cron "watch" every minute). Source of truth: e14
+# ~/voice-metanet/livekit.yaml, pushed by deploy.sh.
+#
+# Network facts measured from e14 on 2026-11-08 (porttest.py):
+#   * inbound UDP is dropped on every port tried (50000, 3478, 20100, 7882),
+#     while e14's own outbound UDP works (STUN reply from Cloudflare)
+#   * inbound TCP answers only inside the FTP passive range: 50000, 50001,
+#     50100, 51000 open; 49500 and 52000 and everything else tried closed
+# So browsers reach the media port as ICE over TCP. Signaling stays on
+# loopback; Apache proxies wss://voice.entrosana.com/rtc to it.
+port: 41785
+bind_addresses:
+  - 127.0.0.1
+
+rtc:
+  # ICE/TCP: the only inbound path through Metanet's firewall.
+  tcp_port: 50742
+  # Same number for UDP. Inbound UDP is filtered, but a stateful firewall
+  # still lets replies through once the server has sent connectivity checks
+  # out, so some clients may end up on UDP anyway. TCP is the floor.
+  udp_port: 50742
+  # The box has its public address on ens18; no STUN lookup needed.
+  use_external_ip: false
+  node_ip: 80.74.156.66
+
+room:
+  auto_create: true
+  empty_timeout: 300
+  departure_timeout: 20
+  max_participants: 12
+  # the owner may switch back on a microphone the owner switched off (owner.php
+  # "unmute", only for owner-muted people; 2026-11-09). Off by default for privacy.
+  enable_remote_unmute: true
+
+# No reachable UDP or spare TLS port for a TURN relay on shared hosting.
+turn:
+  enabled: false
+
+logging:
+  level: info
+  json: false
+
+# chmod 600, written once by `voice-room init-keys`, never in this repo.
+key_file: /home/httpd/vhosts/entrosana.com/livekit/keys.yaml

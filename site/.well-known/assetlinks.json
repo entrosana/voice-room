@@ -1,0 +1,8 @@
+[{
+  "relation": ["delegate_permission/common.handle_all_urls"],
+  "target": {
+    "namespace": "android_app",
+    "package_name": "com.entrosana.voiceroom",
+    "sha256_cert_fingerprints": ["DF:7F:15:E8:B5:BD:CD:EC:6F:42:95:DF:D8:8B:75:5F:4C:8E:EE:F5:DB:65:E0:31:E4:E5:36:7D:71:13:BF:C7"]
+  }
+}]

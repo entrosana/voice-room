@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- entrosana.com ground: dark base, cyan glow from the top left, grain on top -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><color android:color="@color/ground" /></item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="700dp"
+                android:centerX="0.15" android:centerY="0.0"
+                android:startColor="#262BD4E8" android:endColor="#002BD4E8" />
+        </shape>
+    </item>
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:type="radial" android:gradientRadius="560dp"
+                android:centerX="0.95" android:centerY="0.0"
+                android:startColor="#1A2FB89E" android:endColor="#002FB89E" />
+        </shape>
+    </item>
+    <item>
+        <bitmap android:src="@drawable/grain" android:tileMode="repeat" />
+    </item>
+</layer-list>

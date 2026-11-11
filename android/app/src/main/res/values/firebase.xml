@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Firebase (join notifications), project voice-room-7e214 under swifty2get@gmail.com.
+     From "firebase apps:sdkconfig ANDROID"; what the google-services plugin would generate.
+     Not secret: every Firebase Android app carries these. -->
+<resources>
+    <string name="google_app_id" translatable="false">1:994599453785:android:c8d774140cea9ca1e19d48</string>
+    <string name="gcm_defaultSenderId" translatable="false">994599453785</string>
+    <string name="google_api_key" translatable="false">AIzaSyDLY7EWqDUWYuRXlD-5bMYMAsXJWEL3Knw</string>
+    <string name="google_crash_reporting_api_key" translatable="false">AIzaSyDLY7EWqDUWYuRXlD-5bMYMAsXJWEL3Knw</string>
+    <string name="project_id" translatable="false">voice-room-7e214</string>
+    <string name="google_storage_bucket" translatable="false">voice-room-7e214.firebasestorage.app</string>
+</resources>

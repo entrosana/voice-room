@@ -1,0 +1,1013 @@
+package com.entrosana.voiceroom
+
+import android.Manifest
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import android.text.style.UnderlineSpan
+import android.view.View
+import android.view.ViewGroup
+import android.view.autofill.AutofillManager
+import android.view.inputmethod.EditorInfo
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.RadioGroup
+import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.radiobutton.MaterialRadioButton
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import io.livekit.android.room.participant.Participant
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/**
+ * The one screen: join (name + room password, or your personal link), the
+ * "Log in" corner, and the room with everyone's ring, Mute, output and Leave.
+ * The room itself lives in VoiceService; this only shows it.
+ */
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var prefs: Prefs
+
+    private lateinit var topbar: View
+    private lateinit var acctBtn: TextView
+    private lateinit var logo: LogoView
+    private lateinit var joinCard: View
+    private lateinit var asLine: TextView
+    private lateinit var pwFields: View
+    private lateinit var nameIn: EditText
+    private lateinit var pwIn: EditText
+    private lateinit var joinBtn: TextView
+    private lateinit var joinMsg: TextView
+    private lateinit var loginCard: View
+    private lateinit var loginName: EditText
+    private lateinit var loginPw: EditText
+    private lateinit var loginRemember: CheckBox
+    private lateinit var loginBtn: TextView
+    private lateinit var loginMsg: TextView
+    private lateinit var setupCard: View
+    private lateinit var setupIntro: TextView
+    private lateinit var setupUser: EditText
+    private lateinit var newPw: EditText
+    private lateinit var newPw2: EditText
+    private lateinit var setupRemember: CheckBox
+    private lateinit var setupBtn: TextView
+    private lateinit var setupMsg: TextView
+    private lateinit var accountCard: View
+    private lateinit var accName: EditText
+    private lateinit var accPw: EditText
+    private lateinit var accNew: EditText
+    private lateinit var accNew2: EditText
+    private lateinit var accountBtn: TextView
+    private lateinit var accountMsg: TextView
+    private lateinit var roomCard: View
+    private lateinit var status: TextView
+    private lateinit var people: LinearLayout
+    private lateinit var muteBtn: TextView
+    private lateinit var micRow: View
+    private lateinit var micBtn: TextView
+    private lateinit var leaveBtn: TextView
+    private lateinit var seg: List<TextView>
+    private lateinit var qInfo: TextView
+    private lateinit var roomMsg: TextView
+    private val dot = GradientDrawable()
+    private lateinit var updateCard: View
+    private lateinit var updText: TextView
+    private lateinit var updBtn: TextView
+    private lateinit var version: TextView
+    private lateinit var notifyRow: View
+    private lateinit var notifyCard: View
+    private lateinit var notifySwitch: MaterialSwitch
+    private lateinit var nInfo: TextView
+    private lateinit var bgBtn: TextView
+    private lateinit var autoBtn: TextView
+
+    private class Row(val view: View, val ring: RingView, val name: TextView, val state: TextView) {
+        var key = ""
+        var initials = ""
+        var speaking: Boolean? = null
+        var muted: Boolean? = null
+    }
+
+    private val rows = LinkedHashMap<String, Row>()
+    private val roomLvl = FloatArray(Meter.HALF)
+    private var ticker: Job? = null
+    private var muteShown: Boolean? = null
+
+    private class Pending(val login: String?, val name: String, val password: String)
+
+    private val OWNER = "owner" // join.php's login for the owner (person "owner", vr_owner cookie)
+
+    private var pending: Pending? = null
+    private var micBlocked = false
+
+    /** Outside the room one card shows at a time: join, log in, choose a password, or name / password. */
+    private enum class Card { JOIN, LOGIN, SETUP, ACCOUNT }
+
+    private var card = Card.JOIN
+
+    // in-app update
+    private var offer: Updater.Remote? = null
+    private var updating = false
+    private val installStatus = Updater.StatusReceiver { text, err -> showUpdate(text, err) }
+
+    // "Tell me when someone joins": Android 13+ asks for the notification permission first
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) switchNotify(true) else {
+            renderNotify()
+            sayNotify("Notifications are blocked for Voice Room. Allow them in the phone's settings.", true)
+        }
+    }
+    private var setupKey: String? = null // the personal link a password is being chosen with
+
+    private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (hasMic()) {
+            doJoin()
+        } else {
+            pending = null
+            micBlocked = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            Voice.joinMsg.value = Voice.Msg(if (micBlocked) T.MIC_SETTINGS else T.MIC_NEEDED, true)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_main)
+        prefs = Prefs(this)
+        Login.load(prefs)
+        bind()
+        if (nameIn.text.isEmpty()) nameIn.setText(prefs.name)
+        renderAccount()
+        renderQuality()
+        if (savedInstanceState == null) takeLink(intent)
+        ContextCompat.registerReceiver(this, installStatus, IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    Voice.phase.value != Voice.Phase.IDLE -> moveTaskToBack(true) // stay in the room
+                    card != Card.JOIN -> showCard(Card.JOIN)
+                    else -> {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                    }
+                }
+            }
+        })
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { Voice.phase.collect { renderPhase(it) } }
+                launch { Voice.joinMsg.collect { m -> say(joinMsg, m?.text, m?.error ?: false) } }
+                launch { Voice.roomMsg.collect { m -> say(roomMsg, m?.text, m?.error ?: false) } }
+                launch { Voice.bitrate.collect { renderQuality() } }
+                launch { Voice.degraded.collect { renderQuality() } }
+                launch { Voice.output.collect { renderOutput() } }
+                launch { Voice.outputs.collect { renderOutput() } }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        takeLink(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (Voice.phase.value == Voice.Phase.IDLE && System.currentTimeMillis() - lastCheck > 30 * 60 * 1000L) checkUpdate(false)
+        // 2.6: notifications on but the app may not run in the background: ask once by itself
+        // (also right after updating from 2.5), afterwards the card's button asks again
+        if (Notify.available(this) && Notify.isOn(this) && !Notify.background(this) && !Notify.askedBackground(this)) {
+            Notify.askBackground(this)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // back from Android's "always run in background?" question (a dialog over this screen:
+        // only onResume runs) or from the battery / Autostart settings
+        renderNotify()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        stopTicker()
+        Meters.clear()
+    }
+
+    override fun onDestroy() {
+        runCatching { unregisterReceiver(installStatus) }
+        super.onDestroy()
+    }
+
+    private fun bind() {
+        topbar = findViewById(R.id.topbar)
+        acctBtn = findViewById(R.id.acctBtn)
+        logo = findViewById(R.id.logo)
+        joinCard = findViewById(R.id.joinCard)
+        asLine = findViewById(R.id.asLine)
+        pwFields = findViewById(R.id.pwFields)
+        nameIn = findViewById(R.id.name)
+        pwIn = findViewById(R.id.password)
+        joinBtn = findViewById(R.id.joinBtn)
+        joinMsg = findViewById(R.id.joinMsg)
+        loginCard = findViewById(R.id.loginCard)
+        loginName = findViewById(R.id.loginName)
+        loginPw = findViewById(R.id.loginPw)
+        loginRemember = findViewById(R.id.loginRemember)
+        loginBtn = findViewById(R.id.loginBtn)
+        loginMsg = findViewById(R.id.loginMsg)
+        setupCard = findViewById(R.id.setupCard)
+        setupIntro = findViewById(R.id.setupCardIntro)
+        setupUser = findViewById(R.id.setupUser)
+        newPw = findViewById(R.id.newPw)
+        newPw2 = findViewById(R.id.newPw2)
+        setupRemember = findViewById(R.id.setupRemember)
+        setupBtn = findViewById(R.id.setupBtn)
+        setupMsg = findViewById(R.id.setupMsg)
+        accountCard = findViewById(R.id.accountCard)
+        accName = findViewById(R.id.accName)
+        accPw = findViewById(R.id.accPw)
+        accNew = findViewById(R.id.accNew)
+        accNew2 = findViewById(R.id.accNew2)
+        accountBtn = findViewById(R.id.accountBtn)
+        accountMsg = findViewById(R.id.accountMsg)
+        roomCard = findViewById(R.id.roomCard)
+        status = findViewById(R.id.status)
+        people = findViewById(R.id.people)
+        muteBtn = findViewById(R.id.muteBtn)
+        micRow = findViewById(R.id.micRow)
+        micBtn = findViewById(R.id.micBtn)
+        leaveBtn = findViewById(R.id.leaveBtn)
+        seg = listOf(findViewById(R.id.qSaver), findViewById(R.id.qStandard), findViewById(R.id.qHigh))
+        qInfo = findViewById(R.id.qInfo)
+        roomMsg = findViewById(R.id.roomMsg)
+        updateCard = findViewById(R.id.updateCard)
+        updText = findViewById(R.id.updText)
+        updBtn = findViewById(R.id.updBtn)
+        version = findViewById(R.id.version)
+        notifyRow = findViewById(R.id.notifyRow)
+        notifyCard = findViewById(R.id.notifyCard)
+        notifySwitch = findViewById(R.id.notifySwitch)
+        nInfo = findViewById(R.id.nInfo)
+        bgBtn = findViewById(R.id.bgBtn)
+        autoBtn = findViewById(R.id.autoBtn)
+
+        acctBtn.setOnClickListener { onAccount() }
+        joinBtn.setOnClickListener { onJoin() }
+        pwIn.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { onJoin(); true } else false
+        }
+        loginBtn.setOnClickListener { onLogin() }
+        loginPw.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { onLogin(); true } else false
+        }
+        setupBtn.setOnClickListener { onSetup() }
+        newPw2.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { onSetup(); true } else false
+        }
+        accountBtn.setOnClickListener { onAccountSave() }
+        accNew2.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { onAccountSave(); true } else false
+        }
+        findViewById<View>(R.id.loginCancel).setOnClickListener { showCard(Card.JOIN) }
+        findViewById<View>(R.id.setupCancel).setOnClickListener { setupKey = null; showCard(Card.JOIN) }
+        findViewById<View>(R.id.accountCancel).setOnClickListener { showCard(Card.JOIN) }
+        muteBtn.setOnClickListener { VoiceService.send(this, VoiceService.ACTION_MUTE) }
+        micBtn.setOnClickListener { pickMic() }
+        leaveBtn.setOnClickListener { VoiceService.send(this, VoiceService.ACTION_LEAVE) }
+        Quality.values().forEachIndexed { i, q -> seg[i].setOnClickListener { pickQuality(q) } }
+        joinMsg.setOnClickListener { if (micBlocked) openAppSettings() }
+        findViewById<View>(R.id.credit).setOnClickListener { open("https://entrosana.com") }
+        renderVersion()
+        version.setOnClickListener { if (Voice.phase.value == Voice.Phase.IDLE) checkUpdate(true) } // tap: check now
+        updBtn.setOnClickListener { runUpdate() }
+        notifySwitch.setOnClickListener { onNotifySwitch() }
+        bgBtn.setOnClickListener { Notify.askBackground(this) }
+        autoBtn.setOnClickListener { Notify.openAutostart(this) }
+
+        dot.shape = GradientDrawable.OVAL
+        dot.setSize(dp(7), dp(7))
+        status.setCompoundDrawablesRelativeWithIntrinsicBounds(dot, null, null, null)
+    }
+
+    // ----------------------------------------------------------- who joins
+
+    private fun renderAccount() {
+        val inn = Login.token != null
+        val name = Login.name?.takeIf { it.isNotEmpty() }
+        acctBtn.text = if (inn) name ?: "Logged in" else "Log in"
+        acctBtn.setTextColor(getColor(if (inn) R.color.seal else R.color.ink))
+        asLine.visibility = if (inn) View.VISIBLE else View.GONE
+        pwFields.visibility = if (inn) View.GONE else View.VISIBLE
+        asLine.text = SpannableStringBuilder("Joining as ")
+            .append(name ?: "yourself", StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    private fun showCard(c: Card) {
+        card = c
+        if (Voice.phase.value != Voice.Phase.IDLE) return // the room shows instead; renderPhase brings it back
+        if (::notifyCard.isInitialized) renderNotify()
+        joinCard.visibility = if (c == Card.JOIN) View.VISIBLE else View.GONE
+        loginCard.visibility = if (c == Card.LOGIN) View.VISIBLE else View.GONE
+        setupCard.visibility = if (c == Card.SETUP) View.VISIBLE else View.GONE
+        accountCard.visibility = if (c == Card.ACCOUNT) View.VISIBLE else View.GONE
+    }
+
+    private fun showLogin(name: String? = null, note: String? = null) {
+        showCard(Card.LOGIN)
+        if (name != null) loginName.setText(name)
+        loginPw.setText("")
+        say(loginMsg, note)
+        (if (loginName.text.isEmpty()) loginName else loginPw).requestFocus()
+    }
+
+    private fun showSetup(key: String, name: String) {
+        setupKey = key
+        showCard(Card.SETUP)
+        setupIntro.text = SpannableStringBuilder("Hi ")
+            .append(name.ifEmpty { "there" }, StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            .append(". With your name and this password you can log in on any device. It doesn't expire: it stays valid until the owner removes you.")
+        setupUser.setText(name)
+        newPw.setText("")
+        newPw2.setText("")
+        say(setupMsg, null)
+        newPw.requestFocus()
+    }
+
+    private fun showAccount() {
+        showCard(Card.ACCOUNT)
+        accName.setText(Login.name.orEmpty())
+        for (f in listOf(accPw, accNew, accNew2)) f.setText("")
+        say(accountMsg, null)
+        accPw.requestFocus()
+    }
+
+    private fun onAccount() {
+        if (Login.token == null) {
+            if (card == Card.LOGIN) showCard(Card.JOIN) else showLogin()
+            return
+        }
+        val owner = Login.token == OWNER
+        PopupMenu(this, acctBtn).apply {
+            // the owner changes name and password on the dashboard, which opens in the browser
+            menu.add(0, 1, 0, if (owner) "Owner dashboard" else "Name and password")
+            menu.add(0, 2, 1, "Log out")
+            setOnMenuItemClickListener { item ->
+                when {
+                    item.itemId == 2 -> logout()
+                    owner -> open(Site.BASE + "/owner")
+                    else -> showAccount()
+                }
+                true
+            }
+            show()
+        }
+    }
+
+    private fun logout() {
+        val token = Login.token
+        Login.set(prefs, null, null, false)
+        renderAccount()
+        setupKey = null
+        showCard(Card.JOIN) // back to the public front door, whatever card was open
+        Voice.joinMsg.value = null
+        if (token != null) { // the server forgets this device's login ("owner": signs the owner out here)
+            lifecycleScope.launch {
+                runCatching { Api.post(Site.JOIN, JSONObject().put("logout", token)) }
+                Cookies.clear()
+            }
+        }
+    }
+
+    private fun onLogin() {
+        val user = loginName.text.toString().trim()
+        val password = loginPw.text.toString()
+        Login.linkKey(user)?.let { openLink(it); return } // a personal link pasted here instead of opened
+        if (user.isEmpty()) { loginName.requestFocus(); return }
+        if (password.isEmpty()) { loginPw.requestFocus(); return }
+        say(loginMsg, T.CHECKING)
+        loginBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val j = Api.post(Site.JOIN, JSONObject().put("user", user).put("password", password).put("remember", loginRemember.isChecked))
+                Login.set(prefs, j.optString("login"), j.optString("name"), loginRemember.isChecked)
+                renderAccount()
+                loginPw.setText("")
+                commitAutofill()
+                showCard(Card.JOIN)
+                Voice.joinMsg.value = null
+            } catch (e: ApiError) {
+                say(loginMsg, if (e.status == 429) T.LIMITED else T.BAD_LOGIN, true)
+                loginPw.selectAll()
+            } catch (e: Exception) {
+                say(loginMsg, T.NETWORK, true)
+            }
+            loginBtn.isEnabled = true
+        }
+    }
+
+    private fun onSetup() {
+        val key = setupKey ?: return
+        val name = setupUser.text.toString().trim()
+        val pw = newPw.text.toString()
+        if (name.isEmpty() || name.length > 32) { say(setupMsg, T.BAD_NAME, true); setupUser.requestFocus(); return }
+        if (pw.isEmpty()) { say(setupMsg, T.PW_SHORT, true); newPw.requestFocus(); return }
+        if (pw != newPw2.text.toString()) { say(setupMsg, T.PW_MISMATCH, true); newPw2.selectAll(); return }
+        say(setupMsg, T.CHECKING)
+        setupBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val j = Api.post(Site.JOIN, JSONObject().put("setup", key).put("newpw", pw).put("name", name))
+                setupKey = null
+                newPw.setText("")
+                newPw2.setText("")
+                Login.set(prefs, j.optString("login"), j.optString("name"), setupRemember.isChecked)
+                renderAccount()
+                commitAutofill()
+                showCard(Card.JOIN)
+                Voice.joinMsg.value = Voice.Msg(T.PW_SAVED, false)
+            } catch (e: ApiError) {
+                when {
+                    e.status == 401 && e.code == "used" -> { setupKey = null; showLogin(e.body.optString("name"), T.LINK_USED) }
+                    e.status == 409 -> { say(setupMsg, T.NAME_TAKEN, true); setupUser.selectAll() }
+                    else -> say(
+                        setupMsg,
+                        when (e.status) {
+                            429 -> T.LIMITED
+                            400 -> if (e.code == "name") T.BAD_NAME else T.PW_SHORT
+                            401 -> T.BAD_LINK
+                            else -> T.SERVER
+                        },
+                        true,
+                    )
+                }
+            } catch (e: Exception) {
+                say(setupMsg, T.NETWORK, true)
+            }
+            setupBtn.isEnabled = true
+        }
+    }
+
+    /** Logged in: change your own name and / or password; the current password confirms it. */
+    private fun onAccountSave() {
+        val token = Login.token ?: return
+        val name = accName.text.toString().trim()
+        val current = accPw.text.toString()
+        val newpw = accNew.text.toString()
+        if (name.isEmpty() || name.length > 32) { say(accountMsg, T.BAD_NAME, true); accName.requestFocus(); return }
+        if (current.isEmpty()) { say(accountMsg, T.NEED_CURRENT, true); accPw.requestFocus(); return }
+        if (newpw != accNew2.text.toString()) { say(accountMsg, T.PW_MISMATCH, true); accNew2.selectAll(); return }
+        say(accountMsg, T.CHECKING)
+        accountBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val j = Api.post(
+                    Site.JOIN,
+                    JSONObject().put("account", token).put("password", current).put("name", name).put("newpw", newpw),
+                )
+                Login.set(prefs, token, j.optString("name"), Login.remembered) // keep remembered / session as chosen
+                renderAccount()
+                for (f in listOf(accPw, accNew, accNew2)) f.setText("")
+                val pwChanged = j.optJSONArray("changed")?.let { a -> (0 until a.length()).any { a.optString(it) == "password" } } ?: false
+                if (pwChanged) commitAutofill()
+                showCard(Card.JOIN)
+                Voice.joinMsg.value = Voice.Msg(if (pwChanged) T.SAVED_PW else T.SAVED, false)
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") {
+                    Login.set(prefs, null, null, false)
+                    renderAccount()
+                    showCard(Card.JOIN)
+                    Voice.joinMsg.value = Voice.Msg(T.LOGGED_OUT, true)
+                } else {
+                    say(
+                        accountMsg,
+                        when (e.status) {
+                            429 -> T.LIMITED
+                            409 -> T.NAME_TAKEN
+                            401 -> T.WRONG_CURRENT
+                            400 -> if (e.code == "name") T.BAD_NAME else T.PW_SHORT
+                            else -> T.SERVER
+                        },
+                        true,
+                    )
+                    if (e.status == 401) accPw.selectAll()
+                }
+            } catch (e: Exception) {
+                say(accountMsg, T.NETWORK, true)
+            }
+            accountBtn.isEnabled = true
+        }
+    }
+
+    /**
+     * A personal link: opened on this phone (https://voice.entrosana.com/#k=...) or
+     * pasted into the login. Unused, it asks for a password; used, it points to the login.
+     */
+    private fun openLink(key: String) {
+        if (Voice.phase.value != Voice.Phase.IDLE) return
+        showCard(Card.JOIN)
+        Voice.joinMsg.value = Voice.Msg(T.CHECKING, false)
+        lifecycleScope.launch {
+            try {
+                val j = Api.post(Site.JOIN, JSONObject().put("setup", key).put("check", true))
+                Voice.joinMsg.value = null
+                showSetup(key, j.optString("name"))
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "used") {
+                    Voice.joinMsg.value = null
+                    val name = e.body.optString("name")
+                    if (!(Login.token != null && Login.name == name)) showLogin(name, T.LINK_USED) // else: already logged in as them
+                } else {
+                    Voice.joinMsg.value = Voice.Msg(if (e.status == 429) T.LIMITED else T.BAD_LINK, true)
+                }
+            } catch (e: Exception) {
+                Voice.joinMsg.value = Voice.Msg(T.NETWORK, true)
+            }
+        }
+    }
+
+    private fun takeLink(i: Intent?) {
+        val u = i?.data ?: return
+        if (u.host != Site.HOST) return
+        val key = Regex("(?:^|&)k=([A-Za-z0-9_-]{20,64})").find(u.fragment.orEmpty())?.groupValues?.get(1) ?: return
+        i.data = null
+        openLink(key)
+    }
+
+    /** Lets the phone's password manager offer to save what was just typed. */
+    private fun commitAutofill() {
+        runCatching { getSystemService(AutofillManager::class.java)?.commit() }
+    }
+
+    private fun onJoin() {
+        if (Voice.phase.value != Voice.Phase.IDLE) return
+        val login = Login.token
+        val name = nameIn.text.toString().trim()
+        val pw = pwIn.text.toString()
+        if (login == null) {
+            if (name.isEmpty() || name.length > 32) {
+                Voice.joinMsg.value = Voice.Msg(T.BAD_NAME, true)
+                nameIn.requestFocus()
+                return
+            }
+            if (pw.isEmpty()) {
+                pwIn.requestFocus()
+                return
+            }
+        }
+        pending = Pending(login, name, pw)
+        micBlocked = false
+        val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        if (!prefs.askedOptional) {
+            if (Build.VERSION.SDK_INT >= 33) need += Manifest.permission.POST_NOTIFICATIONS
+            if (Build.VERSION.SDK_INT >= 31) need += Manifest.permission.BLUETOOTH_CONNECT
+            prefs.askedOptional = true
+        }
+        val missing = need.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) doJoin() else askPerms.launch(missing.toTypedArray())
+    }
+
+    private fun doJoin() {
+        val p = pending ?: return
+        pending = null
+        busy(true)
+        Voice.joinMsg.value = Voice.Msg(T.CHECKING, false)
+        lifecycleScope.launch {
+            val body = JSONObject().put("device", prefs.device)
+            when {
+                p.login == OWNER -> body.put("owner", true) // signed in as owner: the cookie proves it
+                p.login != null -> body.put("login", p.login)
+                else -> body.put("name", p.name).put("password", p.password)
+            }
+            val j = try {
+                Api.post(Site.JOIN, body)
+            } catch (e: ApiError) {
+                busy(false)
+                if (e.status == 401 && e.code == "login") {
+                    // revoked, or the owner gave a new link: log out and offer the other ways in
+                    Login.set(prefs, null, null, false)
+                    Cookies.clear()
+                    renderAccount()
+                    Voice.joinMsg.value = Voice.Msg(T.LOGGED_OUT, true)
+                } else {
+                    Voice.joinMsg.value = Voice.Msg(
+                        when {
+                            e.status == 401 -> T.WRONG_PW
+                            e.status == 429 -> T.LIMITED
+                            e.status == 400 && e.code == "name" -> T.BAD_NAME
+                            else -> T.SERVER
+                        },
+                        true,
+                    )
+                    if (e.status == 401) pwIn.selectAll()
+                }
+                return@launch
+            } catch (e: Exception) {
+                busy(false)
+                Voice.joinMsg.value = Voice.Msg(T.NETWORK, true)
+                return@launch
+            }
+            if (p.login != null) {
+                Login.set(prefs, p.login, j.optString("name"), Login.remembered) // keep remembered / session as chosen
+                renderAccount()
+            } else {
+                prefs.name = p.name
+            }
+            Voice.joinMsg.value = null
+            commitAutofill() // the phone's password manager may offer to save the room password
+            Voice.phase.value = Voice.Phase.JOINING // the room shows at once; the service takes over
+            try {
+                VoiceService.join(this@MainActivity, j)
+            } catch (e: Exception) {
+                Voice.phase.value = Voice.Phase.IDLE
+                Voice.joinMsg.value = Voice.Msg(T.CONNECT_FAIL, true)
+            }
+        }
+    }
+
+    private fun busy(on: Boolean) {
+        joinBtn.isEnabled = !on
+    }
+
+    private fun hasMic() = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
+        PackageManager.PERMISSION_GRANTED
+
+    private fun openAppSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+        }
+    }
+
+    private fun open(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    // ------------------------------------------------------- in-app update
+
+    private companion object {
+        var lastCheck = 0L
+    }
+
+    /** [asked]: the version line was tapped, so also say when there is nothing new. */
+    private fun checkUpdate(asked: Boolean) {
+        if (updating) return
+        lastCheck = System.currentTimeMillis()
+        if (asked) renderVersion("Checking for updates…")
+        lifecycleScope.launch {
+            val rem = runCatching { Updater.check() }.getOrNull()
+            renderVersion()
+            if (rem != null && rem.code > Updater.installedCode) {
+                offer = rem
+                showUpdate("Voice Room ${rem.name} is available.", false)
+            } else if (asked) {
+                renderVersion(if (rem == null) "Couldn't check for updates." else "Voice Room ${BuildConfig.VERSION_NAME} is the latest version.")
+                version.postDelayed({ renderVersion() }, 4000)
+            }
+        }
+    }
+
+    /** The version, always visible at the bottom; outside the room it is also the update check. */
+    private fun renderVersion(note: String? = null) {
+        val base = "Voice Room " + BuildConfig.VERSION_NAME
+        version.text = when {
+            note != null -> note
+            Voice.phase.value != Voice.Phase.IDLE -> base
+            else -> SpannableStringBuilder(base).append(" · ")
+                .append("Check for updates", UnderlineSpan(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun showUpdate(text: String, err: Boolean) {
+        updText.text = text
+        updText.setTextColor(getColor(if (err) R.color.warn else R.color.ink2))
+        updateCard.visibility = if (Voice.phase.value == Voice.Phase.IDLE) View.VISIBLE else View.GONE
+        updBtn.visibility = if (updating) View.GONE else View.VISIBLE
+    }
+
+    private fun runUpdate() {
+        val rem = offer ?: return
+        if (updating || Voice.phase.value != Voice.Phase.IDLE) return
+        if (!Updater.canInstall(this)) {
+            showUpdate("Allow Voice Room to install its updates (next screen), then tap Update again.", false)
+            Updater.openInstallPermission(this)
+            return
+        }
+        updating = true
+        showUpdate("Downloading Voice Room ${rem.name}…", false)
+        lifecycleScope.launch {
+            try {
+                val apk = Updater.download(this@MainActivity, rem) { p ->
+                    runOnUiThread { updText.text = "Downloading Voice Room ${rem.name}… $p %" }
+                }
+                showUpdate("Installing…", false)
+                Updater.install(this@MainActivity, apk)
+            } catch (e: Exception) {
+                updating = false
+                showUpdate("The update didn't download: ${e.message ?: "no connection"}. Tap Update to try again.", true)
+                return@launch
+            }
+            updating = false
+            updBtn.visibility = View.VISIBLE
+        }
+    }
+
+    // ------------------------------------------- "Tell me when someone joins"
+
+    private fun renderNotify() {
+        val can = Notify.available(this)
+        // outside the room only next to the join card, not over the log-in forms
+        val show = can && (Voice.phase.value != Voice.Phase.IDLE || card == Card.JOIN)
+        notifyCard.visibility = if (show) View.VISIBLE else View.GONE
+        notifyRow.visibility = if (can) View.VISIBLE else View.GONE
+        val on = can && Notify.isOn(this)
+        notifySwitch.isChecked = on
+        // 2.6: say what still keeps a closed app from being woken, with the way to fix it
+        val bg = Notify.background(this)
+        val auto = Notify.hasAutostart()
+        if (can) {
+            sayNotify(
+                when {
+                    !on -> "Off for this phone."
+                    !bg -> "On, but Android may hold them back while the app is closed."
+                    auto -> "On for this phone. On this brand, also switch on Autostart for Voice Room, or they only arrive while the app is open."
+                    else -> "On for this phone, even when the app is closed."
+                },
+                on && !bg,
+            )
+        } else {
+            nInfo.visibility = View.GONE
+        }
+        bgBtn.visibility = if (on && !bg) View.VISIBLE else View.GONE
+        autoBtn.visibility = if (on && auto) View.VISIBLE else View.GONE
+    }
+
+    private fun sayNotify(text: String, err: Boolean) {
+        nInfo.visibility = View.VISIBLE
+        nInfo.text = text
+        nInfo.setTextColor(getColor(if (err) R.color.warn else R.color.muted))
+    }
+
+    private fun onNotifySwitch() {
+        val on = notifySwitch.isChecked
+        if (on && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        switchNotify(on)
+    }
+
+    private fun switchNotify(on: Boolean) {
+        notifySwitch.isEnabled = false
+        sayNotify(T.CHECKING, false)
+        lifecycleScope.launch {
+            try {
+                if (on) Notify.enable(this@MainActivity) else Notify.disable(this@MainActivity)
+                renderNotify()
+                if (on && !Notify.background(this@MainActivity)) Notify.askBackground(this@MainActivity)
+            } catch (e: Notify.Fail) {
+                renderNotify()
+                sayNotify(e.text, true)
+            }
+            notifySwitch.isEnabled = true
+        }
+    }
+
+    // ------------------------------------------------------------- the room
+
+    private fun renderPhase(ph: Voice.Phase) {
+        val inRoom = ph != Voice.Phase.IDLE
+        topbar.visibility = if (inRoom) View.GONE else View.VISIBLE // log in / out only outside the room
+        roomCard.visibility = if (inRoom) View.VISIBLE else View.GONE
+        if (inRoom) {
+            for (v in listOf(joinCard, loginCard, setupCard, accountCard)) v.visibility = View.GONE
+        } else {
+            showCard(card)
+        }
+        updateCard.visibility = if (!inRoom && (offer != null || updating)) View.VISIBLE else View.GONE
+        renderVersion()
+        renderNotify()
+        when (ph) {
+            Voice.Phase.IDLE -> {
+                stopTicker()
+                clearRows()
+                logo.rest()
+                busy(false)
+                volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
+            }
+            Voice.Phase.JOINING -> setStatus(T.CONNECTING, false)
+            Voice.Phase.LIVE -> setStatus(T.CONNECTED, true)
+            Voice.Phase.RECONNECTING -> setStatus(T.RECONNECTING, false)
+        }
+        if (inRoom) {
+            volumeControlStream = AudioManager.STREAM_VOICE_CALL // volume keys set the room's volume
+            renderQuality()
+            startTicker()
+        }
+    }
+
+    private fun setStatus(text: String, ok: Boolean) {
+        status.text = text
+        dot.setColor(getColor(if (ok) R.color.verify else R.color.seal))
+    }
+
+    private fun startTicker() {
+        if (ticker?.isActive == true) return
+        ticker = lifecycleScope.launch {
+            while (isActive) {
+                tick()
+                delay(33) // ~30 fps is plenty for a level meter
+            }
+        }
+    }
+
+    private fun stopTicker() {
+        ticker?.cancel()
+        ticker = null
+    }
+
+    private fun tick() {
+        val r = Voice.room ?: return
+        Meters.sync(r)
+        val lp = r.localParticipant
+        val all = listOf<Participant>(lp) + r.remoteParticipants.values
+        roomLvl.fill(0f)
+        val seen = HashSet<String>()
+        var i = 0
+        for (p in all) {
+            val id = p.identity?.value ?: continue
+            seen += id
+            val row = rows.getOrPut(id) { makeRow() }
+            val muted = !p.isMicrophoneEnabled
+            val name = p.name?.takeIf { it.isNotBlank() } ?: id
+            val m = Meters.meter(id)
+            m?.update(muted)
+            if (m != null && !muted) {
+                for (k in 0 until Meter.HALF) if (m.lvl[k] > roomLvl[k]) roomLvl[k] = m.lvl[k]
+            }
+            bindRow(row, name, p === lp, muted, p.isSpeaking && !muted, m)
+            if (people.getChildAt(i) !== row.view) {
+                (row.view.parent as? ViewGroup)?.removeView(row.view)
+                people.addView(row.view, i)
+            }
+            i++
+        }
+        val gone = rows.keys.filter { it !in seen }
+        for (id in gone) rows.remove(id)?.let { people.removeView(it.view) }
+        var sum = 0f
+        for (k in 0 until Meter.HALF) sum += roomLvl[k]
+        logo.feed(roomLvl, sum / Meter.HALF)
+        renderMute(lp.isMicrophoneEnabled)
+    }
+
+    private fun makeRow(): Row {
+        val v = layoutInflater.inflate(R.layout.row_person, people, false)
+        return Row(v, v.findViewById(R.id.ring), v.findViewById(R.id.pname), v.findViewById(R.id.pstate))
+    }
+
+    private fun bindRow(r: Row, name: String, me: Boolean, muted: Boolean, speaking: Boolean, m: Meter?) {
+        val key = "$name|$me"
+        if (r.key != key) {
+            r.key = key
+            r.initials = initials(name)
+            r.name.text = if (me) {
+                SpannableStringBuilder(name).append(
+                    " (${T.YOU})", ForegroundColorSpan(getColor(R.color.muted)), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+                )
+            } else {
+                name
+            }
+        }
+        if (r.speaking != speaking) { // speaking = the row's frame lights up cyan
+            r.speaking = speaking
+            r.view.setBackgroundResource(if (speaking) R.drawable.bg_row_speaking else R.drawable.bg_row)
+            r.view.setPaddingRelative(dp(2), dp(2), dp(12), dp(2))
+        }
+        if (r.muted != muted) {
+            r.muted = muted
+            r.state.text = if (muted) T.MUTED else ""
+        }
+        r.ring.show(r.initials, muted, m)
+    }
+
+    private fun clearRows() {
+        people.removeAllViews()
+        rows.clear()
+        Meters.clear()
+        muteShown = null
+    }
+
+    private fun initials(s: String): String {
+        val parts = s.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = if (parts.size > 1) listOf(parts.first(), parts.last()) else listOf(parts.firstOrNull() ?: "?")
+        return words.joinToString("") { w -> String(Character.toChars(w.codePointAt(0))) }.uppercase()
+    }
+
+    private fun renderMute(on: Boolean) {
+        if (muteShown == on) return
+        muteShown = on
+        val color = getColor(if (on) R.color.ink else R.color.warn)
+        muteBtn.text = if (on) T.MUTE else T.UNMUTE
+        muteBtn.setCompoundDrawablesRelativeWithIntrinsicBounds(if (on) R.drawable.ic_mic else R.drawable.ic_mic_off, 0, 0, 0)
+        muteBtn.compoundDrawableTintList = ColorStateList.valueOf(color)
+        muteBtn.setTextColor(color)
+        muteBtn.setBackgroundResource(if (on) R.drawable.pill_ghost else R.drawable.pill_warn)
+    }
+
+    /** "Your microphone" (Gianson 2026-11-11: «include a microphone selection seeable in the
+     *  active voice room», then «Not readble from phone»): the device in use in full words. */
+    private fun renderOutput() {
+        val now = Voice.output.value
+        micBtn.text = now
+        micBtn.contentDescription = "Your microphone: $now. Tap to choose another."
+        micRow.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** Everything the phone offers right now, the one in use ticked. Own radio buttons, not
+     *  the dialog's built-in list: that one measures a row as one line, so a name wrapping
+     *  onto two lines at large text was cut off at the bottom. */
+    private fun pickMic() {
+        val all = Voice.outputs.value
+        if (all.isEmpty()) return
+        val dp = resources.displayMetrics.density
+        val list = RadioGroup(this).apply { setPadding((16 * dp).toInt(), (8 * dp).toInt(), (24 * dp).toInt(), 0) }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Your microphone")
+            .setView(list)
+            .setNegativeButton("Cancel", null)
+            .create()
+        for (name in all) {
+            list.addView(MaterialRadioButton(this).apply {
+                id = View.generateViewId()
+                text = name
+                textSize = 16f
+                minHeight = (48 * dp).toInt()
+                setPadding((12 * dp).toInt(), (8 * dp).toInt(), 0, (8 * dp).toInt())
+                isChecked = name == Voice.output.value
+                setOnClickListener {
+                    VoiceService.pickOutput(this@MainActivity, name)
+                    dialog.dismiss()
+                }
+            })
+        }
+        dialog.show()
+    }
+
+    private fun pickQuality(q: Quality) {
+        if (q == prefs.quality) return
+        prefs.quality = q
+        renderQuality()
+        if (Voice.phase.value != Voice.Phase.IDLE) VoiceService.send(this, VoiceService.ACTION_QUALITY)
+    }
+
+    private fun renderQuality() {
+        val q = prefs.quality
+        Quality.values().forEachIndexed { i, x ->
+            val on = x == q
+            seg[i].setBackgroundResource(if (on) R.drawable.pill_on else R.drawable.pill_ghost)
+            seg[i].setTextColor(getColor(if (on) R.color.sealInk else R.color.ink2))
+        }
+        val down = Voice.phase.value != Voice.Phase.IDLE && Voice.degraded.value
+        val now = if (Voice.bitrate.value > 0) Voice.bitrate.value else q.high
+        qInfo.text = if (down) "${kbps(now)} for now: your connection is weak (${kbps(q.high)} when it recovers)" else kbps(now)
+        qInfo.setTextColor(getColor(if (down) R.color.warn else R.color.muted))
+    }
+
+    private fun kbps(bps: Int) = "${(bps + 500) / 1000} kbit/s"
+
+    private fun say(tv: TextView, text: String?, err: Boolean = false) {
+        tv.text = text.orEmpty()
+        tv.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+        tv.setTextColor(getColor(if (err) R.color.warn else R.color.muted))
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}

@@ -1,0 +1,388 @@
+<?php
+/**
+ * POST /join.php
+ *   {"name": "...", "password": "...", "device": "..."}   room password (the public front door)
+ *   {"login": "...", "device": "..."}                     personal login (a device login from below)
+ *   200 {url, token, room, identity, name, person, red, grant, vapid, room_id, room_name, e2ee}
+ *                                            join token for one room, mic only
+ *   Any join may name a room (since 2026-11-11): "room": "<id>" (none = the main room).
+ *     main room: as above. An owner room with its own password: "password" = that one, for
+ *     guests and individual logins (the owner needs none); without one: like the main room.
+ *     A private room: "auth" (from the password, see lib.php ROOMS_FILE) for everyone, the
+ *     owner too; e2ee: true. 404 {error: "room"} closed or gone · 401 {error: "password"|"auth"}
+ *
+ * Rooms (2026-11-11):
+ *   {"rooms": true, "login"?: "...", "owner"?: true, "want"?: "<id>"}   the room picker:
+ *                                            200 {rooms: [{id, name, kind, pw, own, mine, people}], private: bool, iter}
+ *   {"unlock": "<private room id>"}          200 {salt, iter}: what a device needs to derive "auth" and the key
+ *   {"private": "get"|"set"|"delete", "login": "..."}   an individual login's own private room:
+ *                                            get 200 {room: {id, name, link, people} | null, iter}
+ *                                            set {salt, iter, auth} creates it or gives it a new password
+ *                                            (everyone in it is disconnected then) · delete removes it
+ *
+ * Personal logins (owner, 2026-11-09: people choose their own password, no expiry, valid until removed):
+ *   {"setup": "<link key>", "check": true}   200 {name, setup: true} · 401 {error: "used", name} once a password was chosen
+ *   {"setup": "<link key>", "newpw": "...", "name": "..."}   the person chooses their password (and may change
+ *                                            their name): 200 {name, person, login}; the link is used up · 409 name taken
+ *   {"user": "<name>", "password": "...", "remember": bool}   log in on any device: 200 {name, person, login};
+ *                                            the owner's username + password work here too (one login, owner
+ *                                            2026-11-09): that signs this browser in as owner, login = "owner"
+ *   {"owner": true, "device": "..."}         join as the owner (owner cookie), no room password
+ *   {"account": "<login>", "password": "<current>", "name": "...", "newpw": "..."}   change own name and/or
+ *                                            password: 200 {name, changed}; a new password logs out the other devices
+ *   {"logout": "<login>" | "owner"}          204: that device's login stops working / owner signed out here
+ *   {"peek": "<grant>"}                      who is in the room now, for the Windows app's tray:
+ *                                            200 {people: [{name, id, person}]} · 401 {error: "grant"}
+ *   {"feed": "<grant>", "after": n}          joins announced after number n (-1: just the current number),
+ *                                            for the Windows app's notifications: 200 {n, joins: [{n, t, name, person}]}
+ *
+ *   401 wrong password, unknown or revoked link / login · 429 too many failures from this address · 4xx bad request
+ *
+ * The record is DNS-only (no Cloudflare in front), so REMOTE_ADDR is the real
+ * client and nothing forwarded is trusted.
+ */
+declare(strict_types=1);
+
+require dirname(__DIR__) . '/voice-data/lib.php';
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store');
+header('X-Content-Type-Options: nosniff');
+header('X-Robots-Tag: noindex, nofollow');
+
+function reply(int $code, array $body): void
+{
+    http_response_code($code);
+    echo json_encode($body, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    exit;
+}
+
+/** Who is in the room (name, identity, person), asked from LiveKit at most every 10 s however many tray apps poll. */
+function peek_people(array $cfg): ?array
+{
+    $f = VOICE_DATA . '/state/peek.json';
+    $c = json_decode((string)@file_get_contents($f), true);
+    if (is_array($c) && isset($c['people']) && time() - (int)($c['at'] ?? 0) < 10) {
+        return $c['people'];
+    }
+    $people = room_people($cfg);
+    if ($people === null) {
+        return null;
+    }
+    $out = [];
+    foreach ($people as $p) {
+        $out[] = ['name' => $p['name'] !== '' ? $p['name'] : $p['identity'], 'id' => $p['identity'], 'person' => $p['person']];
+    }
+    @file_put_contents($f, json_encode(['at' => time(), 'people' => $out], JSON_UNESCAPED_UNICODE), LOCK_EX);
+    return $out;
+}
+
+$cfg = voice_cfg();
+
+if (($_SERVER['REQUEST_METHOD'] ?? '') !== 'POST') {
+    header('Allow: POST');
+    reply(405, ['error' => 'method']);
+}
+$origin = $_SERVER['HTTP_ORIGIN'] ?? '';
+if ($origin !== '' && $origin !== $cfg['origin']) {
+    reply(403, ['error' => 'origin']);
+}
+$raw = file_get_contents('php://input', false, null, 0, 16384);   // room for long passwords
+$in = json_decode((string)$raw, true);
+if (!is_array($in)) {
+    reply(400, ['error' => 'bad_request']);
+}
+/** A string field of the request ('' if missing, not a string, or longer than $max bytes). */
+$str = function (string $k, int $max = 256) use ($in): string {
+    $v = $in[$k] ?? '';
+    return is_string($v) && strlen($v) <= $max ? $v : '';
+};
+
+$ip = (string)($_SERVER['REMOTE_ADDR'] ?? '?');
+$device = $str('device', 40);
+$device = preg_match('/^[A-Za-z0-9_-]{8,40}$/', $device) ? $device : '';
+
+if (isset($in['logout'])) {   // also when rate-limited: logging out never hurts
+    if ($str('logout', 64) === 'owner') {
+        if (owner_cookie_ok($_COOKIE[OWNER_COOKIE] ?? null)) {
+            join_log("OWNER sign-out (room page) ip=$ip");
+        }
+        owner_cookie_clear();
+    } else {
+        $who = person_logout($str('logout', 64));
+        if ($who !== null) {
+            join_log("LOGOUT ip=$ip person=$who");
+        }
+    }
+    http_response_code(204);
+    exit;
+}
+
+// ---- the Windows app's tray (owner, 2026-11-09; WebView2 has no Web Push). Only for a device
+// that joined within 90 days (the join proof the page keeps), a guest only if the room password
+// has not changed since, a person only while not revoked.
+$trayAllowed = function (string $grant): bool {
+    $g = grant_read($grant, 90 * 86400);
+    if ($g === null) {
+        return false;
+    }
+    if ($g['p'] === '') {
+        return $g['t'] >= (int)@filemtime(VOICE_DATA . '/password.hash');
+    }
+    if ($g['p'] === 'owner') {
+        return true;
+    }
+    $pp = people_load()[$g['p']] ?? null;
+    return is_array($pp) && empty($pp['revoked']);
+};
+// joins as they are announced (lib.php feed_add): the app notifies within 3 s
+if (isset($in['feed'])) {
+    if (!$trayAllowed($str('feed', 2048))) {
+        reply(401, ['error' => 'grant']);
+    }
+    $f = json_decode((string)@file_get_contents(FEED_FILE), true);
+    $n = (int)($f['n'] ?? 0);
+    $after = is_int($in['after'] ?? null) ? $in['after'] : -1;
+    $joins = $after < 0 ? [] : array_values(array_filter((array)($f['joins'] ?? []), function ($j) use ($after) {
+        return (int)($j['n'] ?? 0) > $after;
+    }));
+    reply(200, ['n' => $n, 'joins' => $joins]);
+}
+// who is in the room now: the icon's tooltip
+if (isset($in['peek'])) {
+    if (!$trayAllowed($str('peek', 2048))) {
+        reply(401, ['error' => 'grant']);
+    }
+    $now = peek_people($cfg);
+    if ($now === null) {
+        reply(503, ['error' => 'unavailable']);
+    }
+    reply(200, ['people' => $now]);
+}
+
+/** Who is asking, without counting anything: ['owner'|'person'|'guest', person id, person record]. */
+$caller = function () use ($in, $str): array {
+    if (!empty($in['owner']) && owner_cookie_ok($_COOKIE[OWNER_COOKIE] ?? null)) {
+        return ['owner', 'owner', null];
+    }
+    if (isset($in['login'])) {
+        $p = person_by_login($str('login', 64));
+        if ($p !== null) {
+            return ['person', $p['id'], $p];
+        }
+    }
+    return ['guest', '', null];
+};
+/** A private room as its owner sees it on the page. */
+$ownRoom = function (array $cfg, ?array $r): ?array {
+    if ($r === null) {
+        return null;
+    }
+    $now = rooms_now($cfg);
+    return ['id' => $r['id'], 'name' => $r['name'], 'link' => rtrim($cfg['origin'], '/') . '/#r=' . $r['id'],
+        'people' => $now === null ? null : (int)($now[room_lk($cfg, $r['id'])] ?? 0)];
+};
+
+// ---- the room picker (several rooms since 2026-11-11)
+if (isset($in['rooms'])) {
+    [$as, $pid] = $caller();
+    $want = $str('want', 16);
+    reply(200, ['rooms' => rooms_for($cfg, $as, $as === 'person' ? $pid : '', room_id_valid($want) ? $want : ''),
+        'private' => $as === 'person', 'iter' => PRIVATE_ITER]);
+}
+// ---- what a device needs to turn a private room's password into its proof and key: public, random per password
+if (isset($in['unlock'])) {
+    $r = room_get($str('unlock', 16));
+    if ($r === null || $r['kind'] !== 'private') {
+        reply(404, ['error' => 'room']);
+    }
+    reply(200, ['salt' => (string)$r['salt'], 'iter' => (int)$r['iter']]);
+}
+
+$max = (int)$cfg['rl_max_fail'];
+$fail = function (string $what, string $code, string $name = '', string $extra = '') use ($cfg, $ip) {
+    rl_update($cfg, $ip, function (array $fails) {
+        $fails[] = time();
+        return [$fails, null];
+    });
+    join_log("$what ip=$ip" . ($name !== '' ? ' name=' . json_encode($name) : '') . $extra);
+    usleep(400000);
+    reply(401, ['error' => $code]);
+};
+$blocked = rl_update($cfg, $ip, function (array $fails) use ($max) {
+    return [$fails, count($fails) >= $max];
+});
+if ($blocked) {
+    join_log("LIMITED ip=$ip");
+    header('Retry-After: ' . (int)$cfg['rl_window']);
+    reply(429, ['error' => 'rate_limited']);
+}
+
+// ---- an individual login's own private room (2026-11-11): create, new password, delete
+if (isset($in['private'])) {
+    $p = person_by_login($str('login', 64));
+    if ($p === null) {
+        $fail('BADLOGIN', 'login');   // logged out on the server, revoked, or given a new link
+    }
+    $op = $str('private', 8);
+    $mine = private_id_of($p['id']);
+    if ($op === 'get') {
+        reply(200, ['room' => $ownRoom($cfg, $mine !== '' ? room_get($mine) : null), 'iter' => PRIVATE_ITER]);
+    }
+    if ($op === 'delete') {
+        if ($mine !== '') {
+            room_forget($mine);
+            room_empty($cfg, $mine);
+            join_log("PRIVATE deleted room=$mine person={$p['id']} ip=$ip");
+        }
+        reply(200, ['room' => null]);
+    }
+    if ($op !== 'set') {
+        reply(400, ['error' => 'bad_request']);
+    }
+    $salt = $str('salt', 32);
+    $auth = $str('auth', 64);
+    $iter = is_int($in['iter'] ?? null) ? $in['iter'] : 0;
+    if (!preg_match('/^[A-Za-z0-9_-]{22}$/', $salt) || !preg_match('/^[A-Za-z0-9_-]{43}$/', $auth)
+        || $iter < PRIVATE_ITER_MIN || $iter > PRIVATE_ITER_MAX) {
+        reply(400, ['error' => 'bad_request']);
+    }
+    [$rid, $existed] = private_set($p['id'], $salt, $iter, $auth);
+    if ($existed) {
+        room_empty($cfg, $rid);   // everyone in it still has the old key: out, in again with the new password
+    }
+    join_log('PRIVATE ' . ($existed ? 'new password' : 'created') . " room=$rid person={$p['id']} ip=$ip");
+    reply(200, ['room' => $ownRoom($cfg, room_get($rid))]);
+}
+
+// ---- the personal link: check it, then choose the password with it (once)
+if (isset($in['setup'])) {
+    $key = $str('setup', 64);
+    $p = person_by_key($key);
+    if ($p === null) {
+        $fail('BADKEY', 'key');
+    }
+    if ($p['used']) {
+        reply(401, ['error' => 'used', 'name' => (string)$p['name']]);
+    }
+    if (!empty($in['check'])) {
+        reply(200, ['name' => (string)$p['name'], 'setup' => true]);
+    }
+    $pw = $str('newpw', PW_MAX_BYTES);
+    if (!pw_acceptable($pw)) {
+        reply(400, ['error' => 'weak']);   // only an empty password
+    }
+    $newName = clean_name($str('name'));
+    if (isset($in['name']) && $newName === '') {
+        reply(400, ['error' => 'name']);
+    }
+    $r = person_choose_password($key, $pw, $newName);
+    if (isset($r['error'])) {
+        reply($r['error'] === 'taken' ? 409 : 401, ['error' => $r['error'], 'name' => (string)$p['name']]);
+    }
+    join_log("PASSWORD chosen ip=$ip person={$r['id']}" . ($r['name'] !== $p['name'] ? ' renamed=' . json_encode($r['name']) : ''));
+    reply(200, ['name' => $r['name'], 'person' => $r['id'], 'login' => $r['login']]);
+}
+
+// ---- logged in: change own name and/or password; the current password confirms it
+if (isset($in['account'])) {
+    $newName = clean_name($str('name'));
+    if (isset($in['name']) && $newName === '') {
+        reply(400, ['error' => 'name']);
+    }
+    $r = person_update_self($str('account', 64), $str('password', PW_MAX_BYTES), $newName, $str('newpw', PW_MAX_BYTES));
+    if (isset($r['error'])) {
+        if ($r['error'] === 'password' || $r['error'] === 'login') {   // these count toward the limit
+            $fail($r['error'] === 'password' ? 'BADPW account' : 'BADLOGIN', $r['error']);
+        }
+        reply($r['error'] === 'taken' ? 409 : 400, ['error' => $r['error']]);
+    }
+    join_log("ACCOUNT ip=$ip person={$r['id']} changed=" . ($r['changed'] ? implode(',', $r['changed']) : 'nothing')
+        . (in_array('name', $r['changed'], true) ? ' name=' . json_encode($r['name']) : ''));
+    reply(200, ['name' => $r['name'], 'changed' => $r['changed']]);
+}
+
+// ---- log in with name + own password: a new device login
+if (isset($in['user'])) {
+    $name = clean_name($str('user'));
+    $pw = $str('password', PW_MAX_BYTES);
+    $r = $name !== '' ? person_password_login($name, $pw) : null;
+    if ($r === null && $name !== '' && owner_user() !== '' && owner_login_ok($name, $pw)) {
+        owner_cookie_set(!empty($in['remember']));   // the same sign-in as on the owner page
+        join_log("OWNER sign-in (room page) ip=$ip");
+        reply(200, ['name' => owner_user(), 'person' => 'owner', 'login' => 'owner']);
+    }
+    if ($r === null) {
+        $fail('BADLOGIN', 'login', $name);
+    }
+    join_log("LOGIN ip=$ip person={$r['id']}");
+    reply(200, ['name' => $r['name'], 'person' => $r['id'], 'login' => $r['login']]);
+}
+
+// ---- join: with a device login, or name + room password; in the main room or the one asked for
+$personId = '';
+$loginHash = '';
+if (!empty($in['owner'])) {   // the owner, signed in on this device: no room password
+    if (!owner_cookie_ok($_COOKIE[OWNER_COOKIE] ?? null)) {
+        reply(401, ['error' => 'login']);   // signed out meanwhile; nothing to guess here (the cookie is signed)
+    }
+    $as = 'owner';
+    $personId = 'owner';
+    $name = owner_user() !== '' ? owner_user() : 'Owner';
+} elseif (isset($in['login'])) {
+    $p = person_by_login($str('login', 64));
+    if ($p === null) {
+        $fail('BADLOGIN', 'login');   // logged out on the server, revoked, or given a new link
+    }
+    $as = 'person';
+    $personId = $p['id'];
+    $loginHash = $p['login_hash'];
+    $name = (string)$p['name'];
+} else {
+    $as = 'guest';
+    $name = clean_name($str('name'));
+    if ($name === '') {
+        reply(400, ['error' => 'name']);
+    }
+}
+$roomId = isset($in['room']) ? $str('room', 16) : 'main';
+$room = room_id_valid($roomId) ? room_get($roomId) : null;
+if ($room === null || $room['closed']) {
+    reply(404, ['error' => 'room']);   // closed by the owner, deleted, or never there
+}
+$private = $room['kind'] === 'private';
+$pw = $str('password', PW_MAX_BYTES);
+$auth = $str('auth', 64);
+if ($private ? $auth === '' : ($pw === '' && room_admit($room, $as, '', '') !== '')) {
+    reply(401, ['error' => $private ? 'auth' : 'password']);   // nothing typed yet: not a failure
+}
+$why = room_admit($room, $as, $pw, $auth);
+if ($why !== '') {
+    // a private room's guests stay unnamed in the log, as when they get in
+    $fail($private ? 'WRONG private' : 'WRONG', $why, $private ? '' : $name, $roomId !== 'main' ? " room=$roomId" : '');
+}
+if ($as === 'person') {
+    person_seen($personId, $loginHash);
+}
+
+// Same name twice must not kick the first person out (LiveKit drops the older
+// connection on a duplicate identity), so the identity gets a random tail.
+$identity = mb_substr(preg_replace('/[^\p{L}\p{N}_.-]+/u', '-', $name), 0, 24) . '~' . bin2hex(random_bytes(3));
+join_log($private ? "OK private room=$roomId ip=$ip"
+    : 'OK ip=' . $ip . ' name=' . json_encode($name) . " identity=$identity" . ($personId !== '' ? " person=$personId" : '') . ($roomId !== 'main' ? " room=$roomId" : ''));
+
+reply(200, [
+    'url' => $cfg['ws_url'],
+    'token' => join_token($cfg, $identity, $name, ['person' => $personId, 'device' => $device], room_lk($cfg, $roomId)),
+    'room' => room_lk($cfg, $roomId),
+    'room_id' => $roomId,
+    'room_name' => $room['name'],
+    'e2ee' => $private,   // a private room: the page encrypts with the key from its password
+    'identity' => $identity,
+    'name' => $name,
+    'person' => $personId !== '' ? $personId : null,
+    'red' => !empty($cfg['red']),
+    // for notifications: proof of this join, and the key browsers subscribe with
+    'grant' => grant_make($personId, $device, $identity, $roomId),
+    'vapid' => vapid_public(),
+]);
