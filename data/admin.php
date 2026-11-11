@@ -155,8 +155,9 @@ switch ($cmd) {
         }
         break;
 
-    case 'sample':   // cron, every minute: count who is in the room, Metanet SFU load
+    case 'sample':   // cron, every minute: count who is in the rooms, Metanet SFU load
         usage_sample();
+        ip_scrub();   // the join log's IP addresses, once a day even on days nobody joins
         break;
 
     case 'usage':
@@ -230,6 +231,10 @@ switch ($cmd) {
         echo "owner password updated (existing /switch sign-ins are logged out)\n";
         break;
 
+    case 'ipscrub':   // remove IP addresses older than IP_KEEP_DAYS from the join log now (also runs once a day by itself)
+        echo ip_scrub(true) . ' line(s) changed; IP addresses older than ' . IP_KEEP_DAYS . " days are now ip=-\n";
+        break;
+
     case 'log':
         $n = max(1, (int)($argv[2] ?? 20));
         $f = VOICE_DATA . '/state/joins.log';
@@ -238,6 +243,6 @@ switch ($cmd) {
         break;
 
     default:
-        fwrite(STDERR, "usage: admin.php who | rooms | kick <identity|all> | backend [set metanet|cloud [--force]] | person [add <name>|list|newlink <id|name>|revoke <id|name>] | log [n] | setpw | setowner\n");
+        fwrite(STDERR, "usage: admin.php who | rooms | ipscrub | kick <identity|all> | backend [set metanet|cloud [--force]] | person [add <name>|list|newlink <id|name>|revoke <id|name>] | log [n] | setpw | setowner\n");
         exit(2);
 }

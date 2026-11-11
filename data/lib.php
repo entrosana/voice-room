@@ -12,7 +12,7 @@
  *   password.hash   bcrypt of the room password (`voice-room passwd`)
  *   owner.hash      bcrypt of the owner password for /switch (`voice-room ownerpw`)
  *   owner.secret    HMAC key for the owner's sign-in cookie
- *   state/          rate limit + join log
+ *   state/          rate limit + join log (IP addresses removed after IP_KEEP_DAYS)
  */
 declare(strict_types=1);
 
@@ -1794,6 +1794,10 @@ function spent_label(int $minutes): string
     return $h ? ($m ? sprintf('%d h %02d min', $h, $m) : "$h h") : "$m min";
 }
 
+// IP addresses stay in the join log for this many days, then become "ip=-" (security fix the owner
+// approved 2026-11-11, relayed by the Apps session; 14 days was the suggestion, no period named).
+const IP_KEEP_DAYS = 14;
+
 function join_log(string $line): void
 {
     $f = VOICE_DATA . '/state/joins.log';
@@ -1801,4 +1805,55 @@ function join_log(string $line): void
         @rename($f, "$f.1");
     }
     @file_put_contents($f, date('c') . " $line\n", FILE_APPEND | LOCK_EX);
+    ip_scrub();
+}
+
+/**
+ * Once a day (or when $force): in joins.log and joins.log.1, every line older than IP_KEEP_DAYS
+ * gets "ip=-" instead of its address. Names and times stay until the size rotation; the "ip="
+ * field stays too, recent_guests() reads lines by it. Returns how many lines were changed.
+ */
+function ip_scrub(bool $force = false): int
+{
+    $stamp = VOICE_DATA . '/state/ip-scrub.stamp';
+    if (!$force && time() - (int)@filemtime($stamp) < 86400) {
+        return 0;
+    }
+    @touch($stamp);
+    $cut = time() - IP_KEEP_DAYS * 86400;
+    $n = 0;
+    foreach ([VOICE_DATA . '/state/joins.log.1', VOICE_DATA . '/state/joins.log'] as $f) {
+        if (!is_file($f) || ($fh = @fopen($f, 'r+')) === false) {
+            continue;
+        }
+        flock($fh, LOCK_EX);   // join_log appends with LOCK_EX on the same file
+        $lines = explode("\n", (string)stream_get_contents($fh));
+        $changed = false;
+        foreach ($lines as $i => $l) {
+            if (strpos($l, ' ip=') === false) {
+                continue;
+            }
+            $t = strtotime((string)strstr($l, ' ', true));
+            if ($t !== false && $t < $cut) {
+                // the real field only: a quoted name (JSON) may itself contain " ip=", and is left alone
+                $new = (string)preg_replace_callback('/"(?:[^"\\\\]|\\\\.)*"|( ip=)(?!-(?:\s|$))[^\s"]+/', function (array $m): string {
+                    return isset($m[1]) && $m[1] !== '' ? ' ip=-' : $m[0];
+                }, $l);
+                if ($new !== $l) {
+                    $lines[$i] = $new;
+                    $changed = true;
+                    $n++;
+                }
+            }
+        }
+        if ($changed) {
+            ftruncate($fh, 0);
+            rewind($fh);
+            fwrite($fh, implode("\n", $lines));
+            fflush($fh);
+        }
+        flock($fh, LOCK_UN);
+        fclose($fh);
+    }
+    return $n;
 }

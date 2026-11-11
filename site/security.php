@@ -6,8 +6,10 @@
 // against the code (data/lib.php, site/join.php, windows/, android/) and the
 // live server (TLS versions and ciphers on 443 and 50443, DNS, headers, files
 // in ~/voice-data). When one of those facts changes, change this page too.
-// No scripts here. The one live part: which media server is active
-// (voice-data/backend, read the way voice_backend() in lib.php reads it).
+// No scripts here. The live parts: which media server is active (voice-data/backend,
+// read the way voice_backend() in lib.php reads it), and the Android version on offer
+// (download/version.json): from 2.7 the app registers with Google only once
+// notifications are on. Rooms and private rooms since 2026-11-11 (tested on the bench).
 declare(strict_types=1);
 
 header('Content-Type: text/html; charset=utf-8');
@@ -25,6 +27,9 @@ $cloud = trim((string)@file_get_contents(dirname(__DIR__) . '/voice-data/backend
 $v = function (string $f): string {
     return htmlspecialchars($f . '?v=' . (string)@filemtime(__DIR__ . '/' . $f), ENT_QUOTES);
 };
+// Android 2.7+ (download/version.json, written by android/publish.sh): no Firebase registration before notifications are on
+$apk = json_decode((string)@file_get_contents(__DIR__ . '/download/version.json'), true);
+$lazyFcm = is_array($apk) && version_compare((string)($apk['versionName'] ?? '0'), '2.7', '>=');
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
 ?><!doctype html>
 <html lang="en">
@@ -66,7 +71,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
     <ul class="points no">
       <li>The main room and the owner's rooms are not end-to-end encrypted: whoever runs the audio server could technically listen there.</li>
       <li>The general login is one shared password, and names typed there are not checked.</li>
-      <li>Every join and login attempt is logged with time, IP address and name (for private rooms without the name).</li>
+      <li>Every join and login attempt is logged with time, IP address and name (for private rooms without the name). The IP address is removed after 14 days.</li>
       <li>The page and the apps come from this server, so even in a private room you trust the code as it is delivered.</li>
       <li>A small private service: no security team, no independent audit.</li>
     </ul>
@@ -106,7 +111,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
   <section class="card" aria-labelledby="in">
     <h2 id="in" class="h2">Getting in</h2>
     <ul class="facts">
-      <li><span class="k">General login</span> One shared room password. Anyone who has it can join, under any name: names typed there are not checked, so a guest could use someone else's name. If the password gets out, others can join until the owner changes it.</li>
+      <li><span class="k">General login</span> One shared password per room: the main room's, or a room's own password. Anyone who has it can join that room, under any name: names typed there are not checked, so a guest could use someone else's name. If a password gets out, others can join until the owner changes it.</li>
       <li><span class="k">Individual login</span> The owner gives you a personal link. It works once, to choose your own password; after that you log in with your name and password. Names are unique. There is no minimum length or other password rule, so the strength is up to you.</li>
       <li><span class="k">Rooms</span> Besides the main room, the owner can open rooms. A room with its own password needs that password from everyone but the owner; a room without one lets in whoever the main room lets in. A private room needs its password from everyone, the owner included, and this server only ever sees the proof made from it.</li>
       <li><span class="k">Staying logged in</span> Each login is a random device token with no expiry. With “Remember me” it stays in this browser's storage, otherwise it ends when you close the tab or app. Anyone who can use this device and browser can use it too. Log out ends it on the server, and a new password logs out your other devices.</li>
@@ -121,7 +126,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
     <ul class="points plain">
       <li>See who is in the main room and in the owner's rooms, mute anyone there and remove anyone there.</li>
       <li>Switch someone's microphone back on only after muting it, and only while that mute stands. If you muted yourself, only you can unmute.</li>
-      <li>Read the join log (time, IP address and name of every join and login attempt; for private rooms time and IP address only), see when each person was last in, how long people spent in the rooms, and who has notifications on.</li>
+      <li>Read the join log (time, IP address and name of every join and login attempt; for private rooms time and IP address only; IP addresses only for the last 14 days), see when each person was last in, how long people spent in the rooms, and who has notifications on.</li>
       <li>Create, rename, close and delete rooms and set their passwords, change the main room password, create and revoke individual logins, and choose the media server.</li>
       <li>See that a private room exists, whose it is and how many are in it, and delete it (everyone in it is disconnected). Not enter it or hear it without its password.</li>
     </ul>
@@ -133,7 +138,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
     <dl class="rows">
       <div>
         <dt>Join log</dt>
-        <dd>Time, IP address and name of every join and login attempt, successful or not, plus the owner's actions. For private rooms only the time, the IP address and the room, no name. On the Metanet server.<span class="kept">Kept: no fixed date. The log is rotated by size, so the latest 1 to 2&nbsp;MB stay.</span></dd>
+        <dd>Time, IP address and name of every join and login attempt, successful or not, plus the owner's actions. For private rooms only the time, the IP address and the room, no name. On the Metanet server.<span class="kept">Kept: IP addresses for 14 days, then they are removed from the log (checked once a day). Names and times have no fixed date: the log is rotated by size, so the latest 1 to 2&nbsp;MB stay.</span></dd>
       </div>
       <div>
         <dt>Individual logins</dt>
@@ -178,7 +183,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
     <h2 id="notes" class="h2">Join notifications</h2>
     <ul class="facts">
       <li><span class="k">In the browser</span> Web Push. The message is encrypted for your device (RFC 8291) and signed by this server (VAPID). Your browser's push service (Google, Mozilla, Apple or Microsoft) delivers it without being able to read it, but it sees that and when a message goes to your device.</li>
-      <li><span class="k">Android app</span> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”) in readable form.</li>
+      <li><span class="k">Android app</span> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”, and the room's name for rooms other than the main one) in readable form.</li>
       <li><span class="k">Windows app</span> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
       <li><span class="k">Which joins</span> Joins to the main room and the owner's rooms go to everyone who has notifications on (with the room's name, except for the main room). A join to a private room goes only to that room's owner, and to nobody else.</li>
     </ul>
@@ -187,7 +192,7 @@ $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" 
   <section class="card" aria-labelledby="apps">
     <h2 id="apps" class="h2">The apps</h2>
     <ul class="facts">
-      <li><span class="k">Android</span> Downloaded from this site, not from Google Play, so Google does not review it. It is signed with Voice Room's own key: in-app updates are checked against a SHA-256 hash, and Android only installs an update signed with the same key. It asks for the microphone, notifications, Bluetooth (for headsets) and permission to install its own updates, and keeps the phone awake while you are in the room. It contains Google's Firebase messaging library, which registers the phone with Google when the app starts, even if notifications stay off. No analytics or advertising libraries.</li>
+      <li><span class="k">Android</span> Downloaded from this site, not from Google Play, so Google does not review it. It is signed with Voice Room's own key: in-app updates are checked against a SHA-256 hash, and Android only installs an update signed with the same key. It asks for the microphone, notifications, Bluetooth (for headsets) and permission to install its own updates, and keeps the phone awake while you are in the room. With notifications on, it also asks once to always run in the background (Android's battery optimisation off), so a join notification can wake it; on some brands it offers to open their Autostart setting. <?php if ($lazyFcm): ?>It contains Google's Firebase messaging library, which registers the phone with Google only when you switch notifications on; switching them off deletes that registration. Versions 2.6 and older still register when the app starts, until they are updated.<?php else: ?>It contains Google's Firebase messaging library, which registers the phone with Google when the app starts, even if notifications stay off.<?php endif; ?> No analytics or advertising libraries.</li>
       <li><span class="k">Windows</span> Downloaded from this site and not code-signed, which is why Windows SmartScreen warns on the first start. It shows only voice.entrosana.com, in Microsoft's Edge WebView2, and lets that page use the microphone without asking each time. Updates are checked against a size and SHA-256 hash published on this same server: that catches a broken download, not a compromised server.</li>
     </ul>
   </section>

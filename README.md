@@ -201,6 +201,15 @@ voice room with a own password i can not access unless i have the pw».
   but no password got no audio (no decodable frames), a wrong key only decryption errors,
   closing a room removes people, a new private password disconnects everyone.
 
+## Join log: IP addresses for 14 days (since 2026-11-11)
+
+Security fix Gianson approved 2026-11-11 (relayed by the Apps session, period not named; 14 days
+as suggested, `IP_KEEP_DAYS` in lib.php): `ip_scrub()` turns `ip=<address>` into `ip=-` on lines
+older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (stamp
+`state/ip-scrub.stamp`), from `join_log()` and from the every-minute `admin.php sample` cron;
+`admin.php ipscrub` forces it. Quoted names are left alone; the `ip=` field stays because
+`recent_guests()` parses it. Names and times still go only with the 1 MB size rotation.
+
 ## "Someone joined" notifications (since 2026-11-09)
 
 - In the room: "Tell me when someone joins" (per device). On = browser
