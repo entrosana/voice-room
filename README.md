@@ -201,6 +201,16 @@ voice room with a own password i can not access unless i have the pw».
   but no password got no audio (no decodable frames), a wrong key only decryption errors,
   closing a room removes people, a new private password disconnects everyone.
 
+## Unique names (since 2026-11-11)
+
+Gianson: «did you make sure that no room can be labeled twice the same name? same for usernames of
+indiviual accounts or main room accesess». Rooms: no two owner rooms with the same name or the same
+link name, never "Main room", never someone's private-room label ("<name>'s room"). Individual
+logins: unique among themselves and against the owner's username (both directions: the dashboard
+refuses an owner username an individual login has). Guests (general login, open and private rooms):
+join.php answers 409 `name_login` for an individual login's or the owner's name and 409 `name_used`
+for a name someone else in that room uses right now (the same browser, by device id, may rejoin).
+
 ## Join log: IP addresses for 14 days (since 2026-11-11)
 
 Security fix Gianson approved 2026-11-11 (relayed by the Apps session, period not named; 14 days

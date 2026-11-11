@@ -78,8 +78,8 @@ switch ($cmd) {
                 continue;
             }
             $how = $r['kind'] === 'private' ? 'private, end-to-end encrypted'
-                : ($r['closed'] ? 'CLOSED' : ($r['own_pw'] ? 'own password' : 'main room rules'));
-            printf("  %-12s %-24s %s\n", $id, $r['name'], "$how · " . $count((string)$id) . ' in it');
+                : ($r['closed'] ? 'CLOSED' : ($r['own_pw'] ? 'own password' : 'open, no password'));
+            printf("  %-12s %-24s %s\n", $id, $r['name'], "$how · " . $count((string)$id) . ' in it · ' . room_link($cfg, $r));
         }
         break;
 

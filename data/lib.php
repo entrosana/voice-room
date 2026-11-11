@@ -312,10 +312,25 @@ function person_pw_verify(string $pw, string $hash): bool
     return $hash !== '' && password_verify(base64_encode(hash('sha256', $pw, true)), $hash);
 }
 
-/** Inside people_update: is $name taken by another active person? (case-insensitive) */
+/**
+ * Inside people_update: is $name taken? By another active person, or by the owner's username
+ * (owner 2026-11-11: «make sure … no room can be labeled twice the same name? same for usernames
+ * of individual accounts or main room accesses»). For a person with a private room also when one
+ * of the owner's rooms is already called "<name>'s room". Case-insensitive.
+ */
 function person_name_taken(array $all, string $name, string $self): bool
 {
     $want = mb_strtolower($name);
+    if (owner_user() !== '' && mb_strtolower(owner_user()) === $want) {
+        return true;
+    }
+    if ($self !== '' && private_id_of($self) !== '') {
+        foreach (rooms_load() as $r) {
+            if (($r['kind'] ?? '') === 'owner' && mb_strtolower((string)($r['name'] ?? '')) === mb_strtolower($name . "'s room")) {
+                return true;
+            }
+        }
+    }
     foreach ($all as $id => $p) {
         if ((string)$id !== $self && empty($p['revoked']) && mb_strtolower((string)$p['name']) === $want) {
             return true;
@@ -540,9 +555,11 @@ function json_update(string $file, callable $fn)
 // rooms.json {"rooms": {id: room}}. The main room ('main', LiveKit room = config 'room') is not
 // in it: it always exists, with the room password (password.hash) as before.
 //   owner rooms   'r' + 10 hex, LiveKit room "room-<id>": kind owner, name, pw_hash ('' = no
-//                 own password: whoever may enter the main room may enter it), created, pw_set,
-//                 closed, closed_at. Closing removes everyone in it and hides it; it can be
-//                 opened again or deleted.
+//                 password: open, anyone who opens the page can join it under any name; owner
+//                 2026-11-11 «if i put no pw it should not ask for one»), created, pw_set,
+//                 closed, closed_at, aliases (its earlier link names). Closing removes everyone
+//                 in it and hides it; it can be opened again or deleted. Its link carries its
+//                 name: https://voice.entrosana.com/#<name> (room_link).
 //   private rooms 'x' + 10 hex, LiveKit room "private-<id>": kind private, owner (person id),
 //                 salt, iter, verifier, created, pw_set. One per individual login; its owner
 //                 sets the password, changes it or deletes the room. Revoking them deletes it.
@@ -636,8 +653,8 @@ function room_get(string $id, ?array $rooms = null, ?array $people = null): ?arr
 
 /**
  * May this caller go into $room? $as: 'guest' (name + password), 'person' (individual login)
- * or 'owner'. $pw: the password typed (a guest: the room's own one, or the main room password
- * for the main room and for an owner room without its own); $auth: a private room's proof.
+ * or 'owner'. $pw: the password typed (the room's own one; the main room's for the main room);
+ * an owner room without a password is open to all. $auth: a private room's proof.
  * Returns '' for yes, else join.php's error: 'password' or 'auth' (both count as failures).
  */
 function room_admit(array $room, string $as, string $pw, string $auth): string
@@ -648,11 +665,14 @@ function room_admit(array $room, string $as, string $pw, string $auth): string
     if ($as === 'owner') {
         return '';   // the owner's own rooms
     }
-    if ($room['kind'] === 'owner' && $room['own_pw']) {
+    if ($room['kind'] === 'owner') {
+        if (!$room['own_pw']) {
+            return '';   // no password: open to anyone (owner, 2026-11-11)
+        }
         return ($pw !== '' && person_pw_verify($pw, (string)$room['pw_hash'])) ? '' : 'password';
     }
     if ($as === 'person') {
-        return '';   // an individual login enters the main room and the rooms without their own password
+        return '';   // an individual login enters the main room without a password
     }
     return ($pw !== '' && password_ok($pw)) ? '' : 'password';
 }
@@ -717,19 +737,133 @@ function room_empty(array $cfg, string $id): int
     return $st;
 }
 
-/** Is $name taken by the main room or another owner room? (case-insensitive) */
-function room_name_taken(array $rooms, string $name, string $self): bool
+/**
+ * A room name as it appears in its link (owner, 2026-11-11: «can you resemble the name of the room
+ * in the link?»): lower case, umlauts and accents spelled out, apostrophes dropped, everything else
+ * that is not a letter or digit becomes "-". "Board Games" -> board-games, "Anna's room" -> annas-room,
+ * "Grüezi" -> grueezi. '' when nothing is left (a name of only emoji, say): then the link uses the id.
+ */
+function room_slug(string $name): string
 {
-    $want = mb_strtolower($name);
-    if ($want === mb_strtolower(ROOM_MAIN_NAME)) {
-        return true;
+    $s = mb_strtolower($name);
+    $s = strtr($s, ['ä' => 'ae', 'ö' => 'oe', 'ü' => 'ue', 'ß' => 'ss', 'à' => 'a', 'á' => 'a', 'â' => 'a', 'ã' => 'a',
+        'å' => 'a', 'æ' => 'ae', 'ç' => 'c', 'è' => 'e', 'é' => 'e', 'ê' => 'e', 'ë' => 'e', 'ì' => 'i', 'í' => 'i',
+        'î' => 'i', 'ï' => 'i', 'ñ' => 'n', 'ò' => 'o', 'ó' => 'o', 'ô' => 'o', 'õ' => 'o', 'ø' => 'o', 'œ' => 'oe',
+        'ù' => 'u', 'ú' => 'u', 'û' => 'u', 'ý' => 'y', 'ÿ' => 'y', "'" => '', '’' => '', '`' => '']);
+    $s = trim((string)preg_replace('/[^a-z0-9]+/', '-', $s), '-');
+    return trim(substr($s, 0, 40), '-');
+}
+
+/** Could this link name be read as something else (the main room, an id, a private room's link)? */
+function room_slug_reserved(string $slug): bool
+{
+    return $slug === '' || $slug === 'main' || $slug === 'main-room' || room_id_valid($slug)
+        || preg_match('/(?:^|-)x[0-9a-f]{10}$/', $slug) === 1;
+}
+
+/**
+ * The link to a room: an owner room by its name (https://voice.entrosana.com/#games), a private
+ * room by its name plus its random id (…/#annas-room-x0123456789: the id keeps it unguessable),
+ * the main room as the plain address. Falls back to #r=<id> when the name gives no usable link name.
+ */
+function room_link(array $cfg, array $room): string
+{
+    $home = rtrim((string)$cfg['origin'], '/') . '/';
+    if ($room['id'] === 'main') {
+        return $home;
     }
-    foreach ($rooms as $id => $r) {
-        if ((string)$id !== $self && ($r['kind'] ?? '') === 'owner' && mb_strtolower((string)($r['name'] ?? '')) === $want) {
-            return true;
+    $slug = room_slug((string)$room['name']);
+    if ($room['kind'] === 'private') {
+        return $home . '#' . ($slug !== '' ? $slug . '-' : '') . $room['id'];
+    }
+    return $home . '#' . (room_slug_reserved($slug) ? 'r=' . $room['id'] : $slug);
+}
+
+/**
+ * Which room a link means (what follows the #): an id ("r=…" already stripped), a private room's
+ * name-id, or an owner room's link name, now or before a rename (aliases). null if none.
+ */
+function room_from_link(string $token, ?array $rooms = null): ?string
+{
+    $t = strtolower(trim($token));
+    if ($t === 'main' || $t === 'main-room') {
+        return 'main';
+    }
+    if (room_id_valid($t)) {
+        return $t;
+    }
+    if (preg_match('/(?:^|-)(x[0-9a-f]{10})$/', $t, $m)) {
+        return $m[1];
+    }
+    if ($t === '' || !preg_match('/^[a-z0-9-]{1,64}$/', $t)) {
+        return null;
+    }
+    $alias = null;
+    foreach ($rooms ?? rooms_load() as $id => $r) {
+        if (($r['kind'] ?? '') !== 'owner') {
+            continue;
+        }
+        if (room_slug((string)($r['name'] ?? '')) === $t) {
+            return (string)$id;   // a room's present name wins over an old one
+        }
+        if (in_array($t, (array)($r['aliases'] ?? []), true)) {
+            $alias = (string)$id;
         }
     }
-    return false;
+    return $alias;
+}
+
+/**
+ * The name of the room $name would clash with ('' if none): the main room, or another owner room
+ * with the same name or the same link name ("Board games" and "board-games" would share a link).
+ */
+function room_name_clash(array $rooms, string $name, string $self): string
+{
+    $want = mb_strtolower($name);
+    $slug = room_slug($name);
+    if ($want === mb_strtolower(ROOM_MAIN_NAME) || $slug === 'main' || $slug === 'main-room') {
+        return ROOM_MAIN_NAME;
+    }
+    foreach ($rooms as $id => $r) {
+        $n = (string)($r['name'] ?? '');
+        if ((string)$id !== $self && ($r['kind'] ?? '') === 'owner'
+            && (mb_strtolower($n) === $want || ($slug !== '' && room_slug($n) === $slug))) {
+            return $n;
+        }
+    }
+    foreach (array_keys($rooms) as $id) {   // someone's private room is called "<their name>'s room"
+        $r = ($rooms[$id]['kind'] ?? '') === 'private' ? room_get((string)$id, $rooms) : null;
+        if ($r !== null && mb_strtolower($r['name']) === $want) {
+            return $r['name'];
+        }
+    }
+    return '';
+}
+
+/**
+ * A guest's name (general login, open rooms, private rooms) may not be an individual login's
+ * name or the owner's username, nor the name of someone else in that room right now (the same
+ * browser coming back, $device, is not someone else). Returns '' if fine, else join.php's error:
+ * 'name_login' or 'name_used'.
+ */
+function guest_name_problem(array $cfg, string $roomId, string $name, string $device): string
+{
+    if (person_name_taken(people_load(), $name, '')) {
+        return 'name_login';
+    }
+    $want = mb_strtolower($name);
+    foreach (room_people($cfg, room_lk($cfg, $roomId)) ?? [] as $p) {
+        if (mb_strtolower((string)$p['name']) === $want && ($device === '' || $p['device'] !== $device)) {
+            return 'name_used';
+        }
+    }
+    return '';
+}
+
+/** Is $name taken by the main room or another owner room (also: the same link name)? */
+function room_name_taken(array $rooms, string $name, string $self): bool
+{
+    return room_name_clash($rooms, $name, $self) !== '';
 }
 
 /** A new owner room: name 1-32 characters and not taken, password optional ('' = none). Returns its id. */
@@ -740,8 +874,10 @@ function room_add(string $name, string $pw): string
         throw new InvalidArgumentException('The room name must be 1 to 32 characters.');
     }
     $hash = $pw !== '' ? person_pw_hash($pw) : '';   // slow on purpose, so outside the lock
-    $id = rooms_update(function (array $rooms) use ($name, $hash) {
-        if (room_name_taken($rooms, $name, '')) {
+    $clash = '';
+    $id = rooms_update(function (array $rooms) use ($name, $hash, &$clash) {
+        $clash = room_name_clash($rooms, $name, '');
+        if ($clash !== '') {
             return [$rooms, ''];
         }
         do {
@@ -752,7 +888,8 @@ function room_add(string $name, string $pw): string
         return [$rooms, $id];
     });
     if ($id === '') {
-        throw new InvalidArgumentException("There is already a room called $name.");
+        throw new InvalidArgumentException(mb_strtolower($clash) === mb_strtolower($name)
+            ? "There is already a room called $clash." : "That name is too close to $clash: both would get the same link.");
     }
     return $id;
 }
@@ -806,7 +943,7 @@ function rooms_now(array $cfg, bool $fresh = false): ?array
  * The rooms one caller may choose from (join.php "rooms"): the main room, the open owner rooms,
  * and private rooms, these only for logged-in callers (a guest sees one only through its link,
  * $want). $as: guest|person|owner. Per room: id, name, kind, pw (this caller has to type a
- * password), own (the room has a password of its own; else a guest types the main room's),
+ * password), own (the room has a password of its own; an owner room without one is open),
  * mine (their own private room), people (how many are in it now; only for logged-in callers,
  * and for a private room only for its owner).
  */
@@ -835,7 +972,8 @@ function rooms_for(array $cfg, string $as, string $person, string $want = ''): a
     $list = [];
     foreach (array_merge([room_get('main')], $owner, $private) as $r) {
         $mine = $r['kind'] === 'private' && $person !== '' && ($r['owner'] ?? '') === $person;
-        $pw = $r['kind'] === 'private' || $as === 'guest' || ($as === 'person' && $r['kind'] === 'owner' && $r['own_pw']);
+        $pw = $r['kind'] === 'private' || ($r['kind'] === 'main' && $as === 'guest')
+            || ($r['kind'] === 'owner' && $r['own_pw'] && $as !== 'owner');
         $n = ($now !== null && ($r['kind'] !== 'private' || $mine)) ? (int)($now[room_lk($cfg, $r['id'])] ?? 0) : null;
         $list[] = ['id' => $r['id'], 'name' => $r['name'], 'kind' => $r['kind'], 'pw' => $pw, 'own' => (bool)$r['own_pw'], 'mine' => $mine, 'people' => $n];
     }
@@ -1114,7 +1252,7 @@ function notify_joined(array $cfg, array $g): int
         'title' => $first . ' Joined' . ($room['id'] === 'main' ? '' : ' · ' . ($private ? 'your private room' : $room['name'])),
         'body' => '',
         'tag' => 'voice-room-join' . ($room['id'] === 'main' ? '' : '-' . $room['id']),
-        'url' => $room['id'] === 'main' ? '/' : '/#r=' . $room['id'],
+        'url' => $room['id'] === 'main' ? '/' : '/' . (string)strstr(room_link($cfg, $room), '#'),   // the room's link: opens with it chosen
     ];
     $who = mb_strtolower((string)$joiner['name']);
     $onlyFor = $private ? (string)$room['owner'] : '';

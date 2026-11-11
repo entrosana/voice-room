@@ -10,10 +10,14 @@
  *     guests and individual logins (the owner needs none); without one: like the main room.
  *     A private room: "auth" (from the password, see lib.php ROOMS_FILE) for everyone, the
  *     owner too; e2ee: true. 404 {error: "room"} closed or gone · 401 {error: "password"|"auth"}
+ *     409 {error: "name_login"} a guest's name is an individual login's or the owner's ·
+ *     409 {error: "name_used"} someone else in that room already goes by it
  *
  * Rooms (2026-11-11):
- *   {"rooms": true, "login"?: "...", "owner"?: true, "want"?: "<id>"}   the room picker:
- *                                            200 {rooms: [{id, name, kind, pw, own, mine, people}], private: bool, iter}
+ *   {"rooms": true, "login"?: "...", "owner"?: true, "want"?: "<link #part>"}   the room picker:
+ *                                            200 {rooms: [{id, name, kind, pw, own, mine, people}], private: bool, iter,
+ *                                            want: the room id that link means, or null}. A link's #part is the room's
+ *                                            name (#games), a private room's name-id (#annas-room-x0123456789) or r=<id>
  *   {"unlock": "<private room id>"}          200 {salt, iter}: what a device needs to derive "auth" and the key
  *   {"private": "get"|"set"|"delete", "login": "..."}   an individual login's own private room:
  *                                            get 200 {room: {id, name, link, people} | null, iter}
@@ -179,16 +183,16 @@ $ownRoom = function (array $cfg, ?array $r): ?array {
         return null;
     }
     $now = rooms_now($cfg);
-    return ['id' => $r['id'], 'name' => $r['name'], 'link' => rtrim($cfg['origin'], '/') . '/#r=' . $r['id'],
+    return ['id' => $r['id'], 'name' => $r['name'], 'link' => room_link($cfg, $r),
         'people' => $now === null ? null : (int)($now[room_lk($cfg, $r['id'])] ?? 0)];
 };
 
 // ---- the room picker (several rooms since 2026-11-11)
 if (isset($in['rooms'])) {
     [$as, $pid] = $caller();
-    $want = $str('want', 16);
-    reply(200, ['rooms' => rooms_for($cfg, $as, $as === 'person' ? $pid : '', room_id_valid($want) ? $want : ''),
-        'private' => $as === 'person', 'iter' => PRIVATE_ITER]);
+    $want = room_from_link($str('want', 64)) ?? '';   // a room link's #part: an id, a private room's name-id, an owner room's name
+    reply(200, ['rooms' => rooms_for($cfg, $as, $as === 'person' ? $pid : '', $want),
+        'private' => $as === 'person', 'iter' => PRIVATE_ITER, 'want' => $want !== '' ? $want : null]);
 }
 // ---- what a device needs to turn a private room's password into its proof and key: public, random per password
 if (isset($in['unlock'])) {
@@ -360,6 +364,12 @@ $why = room_admit($room, $as, $pw, $auth);
 if ($why !== '') {
     // a private room's guests stay unnamed in the log, as when they get in
     $fail($private ? 'WRONG private' : 'WRONG', $why, $private ? '' : $name, $roomId !== 'main' ? " room=$roomId" : '');
+}
+if ($as === 'guest') {   // unique names (owner, 2026-11-11): not a login's name, not someone else's in that room
+    $clash = guest_name_problem($cfg, $roomId, $name, $device);
+    if ($clash !== '') {
+        reply(409, ['error' => $clash]);
+    }
 }
 if ($as === 'person') {
     person_seen($personId, $loginHash);

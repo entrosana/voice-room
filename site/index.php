@@ -87,8 +87,10 @@ $dl = function (string $file, string $label, string $ver): string {
       <div id="pwFields">
         <label for="name">Your name</label>
         <input id="name" name="username" autocomplete="nickname" maxlength="32" autocapitalize="words" spellcheck="false" required>
-        <label for="password">Room password</label>
-        <input id="password" name="password" type="password" autocomplete="current-password" required>
+        <div id="guestPwRow">
+          <label for="password">Room password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </div>
       </div>
       <!-- logged in: only a room with its own password (or a private room) asks -->
       <div id="roomPwFields" hidden>

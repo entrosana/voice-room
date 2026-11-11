@@ -40,7 +40,9 @@
     unlocking: 'Unlocking…',
     noE2ee: "This browser can't join private rooms: it has no end-to-end encryption. Use a current Chrome, Edge, Firefox or Safari, or the app.",
     privNote: 'Private room, end-to-end encrypted: its password never leaves this device.',
-    mainPwNote: 'This room uses the main room password.',
+    openNote: 'Open room: no password needed.',
+    nameLogin: 'That name belongs to an individual login. Log in with it, or choose another name.',
+    nameUsed: 'Someone in that room already uses that name. Choose another one.',
     privMade: 'Your private room is ready. Send its link and password to whoever you want in it.',
     privChanged: 'New password set. Everyone who was in your room was disconnected.',
     privGone: 'Your private room is deleted.',
@@ -125,8 +127,9 @@
     } catch (_) { return; }
     rooms = j.rooms;
     if (j.iter) privIter = j.iter;
-    if (wantRoom) {
-      if (roomById(wantRoom)) { roomId = wantRoom; store.set('voice.room', roomId); }
+    if (wantRoom) {   // join.php says which room the link means (its name, or its id)
+      const id = j.want && roomById(j.want) ? j.want : null;
+      if (id) { roomId = id; store.set('voice.room', roomId); }
       else if (!room) msg('joinMsg', T.roomGone, true);
       wantRoom = '';
     }
@@ -144,9 +147,9 @@
     }
     sel.value = roomId;
     const r = chosen();
-    $('roomPwFields').hidden = !login || !r.pw;   // guests type the room password anyway (pwFields)
-    // a guest picking an owner room without its own password types the main room's password
-    const note = r.kind === 'private' ? T.privNote : (!login && r.kind === 'owner' && r.own === false) ? T.mainPwNote : '';
+    $('roomPwFields').hidden = !login || !r.pw;   // logged in: only where the room asks
+    $('guestPwRow').hidden = !!login || !r.pw;     // a guest: not for an open room (owner, 2026-11-11)
+    const note = r.kind === 'private' ? T.privNote : (r.kind === 'owner' && !r.own) ? T.openNote : '';
     $('roomNote').hidden = note === '';
     $('roomNote').textContent = note;
   }
@@ -160,14 +163,18 @@
   // refresh now and then while the picker is in view (how many are in each room)
   setInterval(() => { if (!room && !$('join').hidden && document.visibilityState === 'visible') loadRooms(); }, 30000);
 
-  // A room link: https://voice.entrosana.com/#r=<id> (the owner's dashboard and a private
-  // room's owner hand them out). The #fragment never reaches a server log.
+  // A room link: https://voice.entrosana.com/#games (an owner room by its name, owner 2026-11-11:
+  // «can you resemble the name of the room in the link?»), #annas-room-x0123456789 (a private room:
+  // its owner's name plus its random id), or the older #r=<id>. join.php resolves it ("want").
+  // The #fragment never reaches a server log.
   function takeRoomFromHash() {
-    const m = /(?:^#|&)r=(main|[rx][0-9a-f]{10})(?:&|$)/.exec(location.hash);
-    if (!m) return;
+    const h = location.hash.replace(/^#/, '');
+    const m = /(?:^|&)r=(main|[rx][0-9a-f]{10})(?:&|$)/.exec(h);
+    const token = m ? m[1] : (/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(h) ? h.toLowerCase() : '');
+    if (!token) return;
     history.replaceState(null, '', location.pathname + location.search);
     if (room) return;   // in a room already: not now
-    wantRoom = m[1];
+    wantRoom = token;
     setupKey = null;
     showCard('join');
     loadRooms();
@@ -545,7 +552,7 @@
     const roomPw = login ? $('roomPw').value : password;   // the chosen room's password (guests: the one field)
     if (!login) {
       if (!name || name.length > 32) { msg('joinMsg', T.badName, true); $('name').focus(); return; }
-      if (!password) { $('password').focus(); return; }
+      if (where.pw && !password) { $('password').focus(); return; }
     } else if (where.pw && !roomPw) {
       $('roomPw').focus();
       return;
@@ -570,8 +577,8 @@
         const d = await derive(roomPw, ju.salt, ju.iter);
         body.auth = d.auth;
         key = d.key;
-      } else if (!login || where.pw) {
-        body.password = roomPw;
+      } else if (where.pw) {
+        body.password = roomPw;   // an open room needs none
       }
       let r;
       [r, j] = await post(body);
@@ -581,6 +588,12 @@
           setLogin(null);
           msg('joinMsg', T.loggedOut, true);
           busy(false);
+          return;
+        }
+        if (r.status === 409 && (j.error === 'name_login' || j.error === 'name_used')) {   // names are unique (2026-11-11)
+          msg('joinMsg', j.error === 'name_login' ? T.nameLogin : T.nameUsed, true);
+          busy(false);
+          $('name').select();
           return;
         }
         if (r.status === 404 && j.error === 'room') {   // closed or deleted meanwhile

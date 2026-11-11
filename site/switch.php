@@ -127,6 +127,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $amsg = 'Wrong current password.';
         } elseif ($rawUser !== '' && $newUser === '') {
             $amsg = 'The username must be 1 to 32 characters.';
+        } elseif ($newUser !== '' && mb_strtolower($newUser) !== mb_strtolower(owner_user()) && person_name_taken(people_load(), $newUser, '')) {
+            $amsg = 'An individual login already has that name. Choose another username.';
         } elseif ($newPw !== (string)($_POST['newpw2'] ?? '')) {
             $amsg = "The two new passwords don't match.";
         } else {
@@ -160,7 +162,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $rid = room_add((string)($_POST['name'] ?? ''), (string)($_POST['password'] ?? ''));
             join_log("ROOM added $rid by owner ip=$ip");
             back('Room ' . (string)(room_get($rid)['name'] ?? '') . ' created.' . ((string)($_POST['password'] ?? '') !== ''
-                ? ' It has its own password.' : ' No own password: everyone the main room lets in can join it.'));
+                ? ' It has its own password.' : ' No password: it is open, anyone who opens the page can join it.'));
         } catch (InvalidArgumentException $ex) {
             $rmsg = $ex->getMessage();
         }
@@ -181,16 +183,25 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $text = "New password for $label. Whoever is in it now stays; new joins need the new password.";
         } elseif ($action === 'roomnopw') {
             $err = room_change($rid, function (array $x) { $x['pw_hash'] = ''; $x['pw_set'] = 0; return $x; });
-            $text = "$label has no own password now: everyone the main room lets in can join it.";
+            $text = "$label has no password now: it is open, anyone who opens the page can join it.";
         } elseif ($action === 'roomname') {
             $new = clean_name((string)($_POST['name'] ?? ''));
             if ($new === '') {
                 back('The room name must be 1 to 32 characters.', true);
             }
             $err = room_change($rid, function (array $x, array $all) use ($rid, $new) {
-                return room_name_taken($all, $new, $rid) ? "There is already a room called $new." : ['name' => $new] + $x;
+                $clash = room_name_clash($all, $new, $rid);
+                if ($clash !== '') {
+                    return mb_strtolower($clash) === mb_strtolower($new) ? "There is already a room called $clash."
+                        : "That name is too close to $clash: both would get the same link.";
+                }
+                // the old link keeps working: its link name stays as an alias
+                $old = room_slug((string)$x['name']);
+                $aliases = array_values(array_unique(array_filter(array_merge((array)($x['aliases'] ?? []), [$old]),
+                    function ($a) use ($new) { return $a !== '' && $a !== room_slug($new); })));
+                return ['name' => $new, 'aliases' => array_slice($aliases, -10)] + $x;
             });
-            $text = "$label is now called $new.";
+            $text = "$label is now called $new. Its old link still works.";
         } elseif ($action === 'closeroom') {
             $err = room_change($rid, function (array $x) { $x['closed'] = true; $x['closed_at'] = time(); return $x; });
             if ($err === '') {
@@ -301,7 +312,7 @@ $inRoom = function (string $rid) use ($roomsNow, $cfg): ?int {
 $nIn = function (?int $n): string {
     return $n === null ? 'not reachable' : ($n === 0 ? 'empty' : ($n === 1 ? '1 in it now' : "$n in it now"));
 };
-$roomLink = function (string $rid) use ($cfg): string { return rtrim($cfg['origin'], '/') . '/#r=' . $rid; };
+$roomLink = function (array $r) use ($cfg): string { return room_link($cfg, $r); };   // the room's name in the link (2026-11-11)
 $usage = $authed ? usage_load() : [];
 $about = [
     'metanet' => 'Self-hosted on Metanet. Audio over TCP only.',
@@ -392,14 +403,14 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
 
   <section class="card card-gap">
     <h2 class="h2">Rooms</h2>
-    <p class="occ">Everyone picks a room before joining. A room with its own password needs it, from individual logins too; you never need one. A room without its own password lets in everyone the main room lets in. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link that opens the page with that room chosen.</p>
+    <p class="occ">Everyone picks a room before joining. A room with a password needs it, from individual logins too; you never need one. A room without a password is open: anyone who opens the page can join it, under any name. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link with its name that opens the page with that room chosen; after a rename the old link still works.</p>
     <ul class="plist rooms">
       <li>
         <span class="pn"><?= $e(ROOM_MAIN_NAME) ?><small>room password (general login) · individual logins need none · <?= $e($nIn($inRoom('main'))) ?></small></span>
       </li>
       <?php foreach ($ownerRooms as $r): $rid = $r['id']; ?>
       <li class="<?= $r['closed'] ? 'shut' : '' ?>">
-        <span class="pn"><?= $e($r['name']) ?><small><?= $r['closed'] ? 'closed since ' . $e($when((int)($r['closed_at'] ?? 0))) : ($r['own_pw'] ? 'own password' : 'no own password: main room rules') . ' · ' . $e($nIn($inRoom($rid))) ?></small></span>
+        <span class="pn"><?= $e($r['name']) ?><small><?= $r['closed'] ? 'closed since ' . $e($when((int)($r['closed_at'] ?? 0))) : ($r['own_pw'] ? 'own password' : 'open, no password') . ' · ' . $e($nIn($inRoom($rid))) ?></small></span>
         <span class="acts">
           <?php if ($r['closed']): ?>
           <form method="post" action="owner"><input type="hidden" name="action" value="openroom"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="ctl small" type="submit">Open</button></form>
@@ -412,12 +423,12 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
           <summary>Password, name, link</summary>
           <form method="post" action="owner" class="inline">
             <input type="hidden" name="action" value="roompw"><input type="hidden" name="id" value="<?= $e($rid) ?>">
-            <label for="rpw-<?= $e($rid) ?>"><?= $r['own_pw'] ? 'New password' : 'Give it its own password' ?></label>
+            <label for="rpw-<?= $e($rid) ?>"><?= $r['own_pw'] ? 'New password' : 'Give it a password' ?></label>
             <input id="rpw-<?= $e($rid) ?>" name="password" type="password" autocomplete="new-password" required>
             <button class="ctl small" type="submit">Set password</button>
           </form>
           <?php if ($r['own_pw']): ?>
-          <form method="post" action="owner" class="inline"><input type="hidden" name="action" value="roomnopw"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="linkbtn" type="submit">Remove its own password (then the main room rules apply)</button></form>
+          <form method="post" action="owner" class="inline"><input type="hidden" name="action" value="roomnopw"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="linkbtn" type="submit">Remove its password (then it is open to anyone)</button></form>
           <?php endif; ?>
           <form method="post" action="owner" class="inline">
             <input type="hidden" name="action" value="roomname"><input type="hidden" name="id" value="<?= $e($rid) ?>">
@@ -426,7 +437,7 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
             <button class="ctl small" type="submit">Rename</button>
           </form>
           <label for="rln-<?= $e($rid) ?>">Link to this room</label>
-          <input id="rln-<?= $e($rid) ?>" class="link" type="text" readonly value="<?= $e($roomLink($rid)) ?>">
+          <input id="rln-<?= $e($rid) ?>" class="link" type="text" readonly value="<?= $e($roomLink($r)) ?>">
         </details>
       </li>
       <?php endforeach; ?>
@@ -435,8 +446,8 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
       <input type="hidden" name="action" value="addroom">
       <label for="rname">New room</label>
       <input id="rname" name="name" maxlength="32" autocomplete="off" required placeholder="Name, e.g. Games">
-      <label for="rpass">Its own password (optional)</label>
-      <input id="rpass" name="password" type="password" autocomplete="new-password" placeholder="Empty: main room rules">
+      <label for="rpass">Password (optional)</label>
+      <input id="rpass" name="password" type="password" autocomplete="new-password" placeholder="Empty: open to anyone">
       <button class="primary" type="submit">Create room</button>
       <?php if ($rmsg !== ''): ?><p class="msg err" role="alert"><?= $e($rmsg) ?></p><?php endif; ?>
     </form>
