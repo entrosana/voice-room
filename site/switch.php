@@ -44,6 +44,25 @@ if ($authed && ($_SERVER['REQUEST_METHOD'] ?? '') === 'GET') {
 }
 $e = function ($s) { return htmlspecialchars((string)$s, ENT_QUOTES); };
 
+/**
+ * An end-to-end encrypted owner room (2026-11-12): owner.js turned the password into salt + iter +
+ * auth in the browser and dropped the password itself. [] when the box was not ticked.
+ */
+function enc_from_post(): array
+{
+    if (empty($_POST['e2ee'])) {
+        return [];
+    }
+    $salt = (string)($_POST['salt'] ?? '');
+    $auth = (string)($_POST['auth'] ?? '');
+    $iter = (int)($_POST['iter'] ?? 0);
+    if (!preg_match('/^[A-Za-z0-9_-]{22}$/', $salt) || !preg_match('/^[A-Za-z0-9_-]{43}$/', $auth)
+        || $iter < PRIVATE_ITER_MIN || $iter > PRIVATE_ITER_MAX) {
+        throw new InvalidArgumentException("The encryption is done in your browser by this page's script, and it didn't run. Reload the page and try again.");
+    }
+    return ['salt' => $salt, 'iter' => $iter, 'auth' => $auth];
+}
+
 /** Post/redirect/get; the result message rides along signed, so nobody can put text on this page via a link. */
 function back(string $text = '', bool $isErr = false): void
 {
@@ -87,6 +106,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         if (owner_key_ok((string)($_POST['key'] ?? ''))) {
             owner_cookie_set(true);
             join_log("OWNER link sign-in ip=$ip");
+            owner_pw_unlock('owner link', $ip);   // the link reopens a paused password sign-in
             http_response_code(204);
             exit;
         }
@@ -98,12 +118,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         if ($limited()) {
             $msg = 'Too many wrong attempts. Try again in 15 minutes.';
             $err = true;
+        } elseif (owner_pw_locked()) {   // after too many wrong owner passwords from anywhere (lib.php owner_pw_*)
+            join_log("OWNER refused (password sign-in paused) ip=$ip");
+            $msg = 'Signing in with the password is paused after too many wrong tries. Use your owner link: it opens password sign-in again.';
+            $err = true;
         } elseif (owner_login_ok((string)($_POST['username'] ?? ''), (string)($_POST['password'] ?? ''))) {
             owner_cookie_set(!empty($_POST['remember']));
             join_log("OWNER sign-in ip=$ip");
             back();
         } else {
             $strike();
+            owner_pw_failed($ip);   // counted for the owner account too, from every address together
             join_log("OWNER wrong password ip=$ip");
             $msg = owner_user() !== '' ? 'Wrong username or password.' : 'Wrong owner password.';
             $err = true;
@@ -111,6 +136,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     } elseif (!$authed) {
         $msg = 'Please sign in again.';
         $err = true;
+    } elseif ($action === 'pwreopen') {   // signed in already: reopen a paused owner password sign-in
+        owner_pw_unlock('owner page', $ip);
+        back('Signing in with the password works again.');
     } elseif ($action === 'logout') {   // back to the public front door (owner, 2026-11-09)
         owner_cookie_clear();
         header('Location: /', true, 303);
@@ -127,8 +155,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
             $amsg = 'Wrong current password.';
         } elseif ($rawUser !== '' && $newUser === '') {
             $amsg = 'The username must be 1 to 32 characters.';
-        } elseif ($newUser !== '' && mb_strtolower($newUser) !== mb_strtolower(owner_user()) && person_name_taken(people_load(), $newUser, '')) {
+        } elseif ($newUser !== '' && mb_strtolower($newUser) !== mb_strtolower(owner_user()) && people_name_clash($newUser) !== '') {
             $amsg = 'An individual login already has that name. Choose another username.';
+        } elseif ($newUser !== '' && room_name_clash(rooms_load(), $newUser, '') !== '') {
+            $amsg = 'A room has that name. Rooms and people need different names.';
         } elseif ($newPw !== (string)($_POST['newpw2'] ?? '')) {
             $amsg = "The two new passwords don't match.";
         } else {
@@ -159,35 +189,75 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
         back($text, !$ok);
     } elseif ($action === 'addroom') {   // rooms (owner, 2026-11-11: «create, close and set passwords for specific rooms»)
         try {
-            $rid = room_add((string)($_POST['name'] ?? ''), (string)($_POST['password'] ?? ''));
-            join_log("ROOM added $rid by owner ip=$ip");
-            back('Room ' . (string)(room_get($rid)['name'] ?? '') . ' created.' . ((string)($_POST['password'] ?? '') !== ''
-                ? ' It has its own password.' : ' No password: it is open, anyone who opens the page can join it.'));
+            $enc = enc_from_post();
+            $rid = room_add((string)($_POST['name'] ?? ''), $enc ? '' : (string)($_POST['password'] ?? ''), $enc, !empty($_POST['listed']));
+            join_log("ROOM added $rid by owner ip=$ip" . ($enc ? ' e2ee' : ''));
+            back('Room ' . (string)(room_get($rid)['name'] ?? '') . ' created.' . ($enc
+                ? ' It is end-to-end encrypted: its password never reached this server, and you need it too to join.'
+                : ((string)($_POST['password'] ?? '') !== '' ? ' It has its own password.' : ' No password: it is open, anyone who opens the page can join it.')));
         } catch (InvalidArgumentException $ex) {
             $rmsg = $ex->getMessage();
         }
-    } elseif (in_array($action, ['roompw', 'roomnopw', 'roomname', 'closeroom', 'openroom', 'deleteroom'], true)) {
+    } elseif (in_array($action, ['roompw', 'roomnopw', 'roomname', 'closeroom', 'openroom', 'deleteroom', 'roomlisted'], true)) {
         $rid = (string)($_POST['id'] ?? '');
         $r = room_id_valid($rid) ? room_get($rid) : null;
         if ($r === null || $r['kind'] !== 'owner') {
             back('That room no longer exists.', true);
         }
         $label = $r['name'];
+        $wasEnc = !empty($r['e2ee']);
         if ($action === 'roompw') {
-            $pw = (string)($_POST['password'] ?? '');
-            if ($pw === '' || strlen($pw) > PW_MAX_BYTES) {
-                back("Type a password for $label, or remove its password.", true);
+            try {
+                $enc = enc_from_post();
+            } catch (InvalidArgumentException $ex) {
+                back($ex->getMessage(), true);
             }
-            $hash = person_pw_hash($pw);
-            $err = room_change($rid, function (array $x) use ($hash) { $x['pw_hash'] = $hash; $x['pw_set'] = time(); return $x; });
-            $text = "New password for $label. Whoever is in it now stays; new joins need the new password.";
+            if ($enc) {   // end-to-end encrypted: only the browser's proof is kept; everyone in it has the old key
+                $err = room_change($rid, function (array $x) use ($enc) {
+                    return ['pw_hash' => '', 'e2ee' => true, 'salt' => $enc['salt'], 'iter' => $enc['iter'],
+                        'verifier' => private_verifier($enc['auth']), 'pw_set' => time()] + $x;
+                });
+                if ($err === '') {
+                    room_empty($cfg, $rid);
+                }
+                $text = "$label is end-to-end encrypted with the new password. Everyone who was in it was disconnected; you need the password too.";
+            } else {
+                $pw = (string)($_POST['password'] ?? '');
+                if ($pw === '' || strlen($pw) > PW_MAX_BYTES) {
+                    back("Type a password for $label, or remove its password.", true);
+                }
+                $hash = person_pw_hash($pw);
+                $err = room_change($rid, function (array $x) use ($hash) {
+                    unset($x['e2ee'], $x['salt'], $x['iter'], $x['verifier']);
+                    $x['pw_hash'] = $hash;
+                    $x['pw_set'] = time();
+                    return $x;
+                });
+                if ($err === '' && $wasEnc) {
+                    room_empty($cfg, $rid);   // they were on encrypted audio: out, in again without
+                }
+                $text = "New password for $label." . ($wasEnc ? ' It is no longer end-to-end encrypted; everyone who was in it was disconnected.'
+                    : ' Whoever is in it now stays; new joins need the new password.');
+            }
         } elseif ($action === 'roomnopw') {
-            $err = room_change($rid, function (array $x) { $x['pw_hash'] = ''; $x['pw_set'] = 0; return $x; });
-            $text = "$label has no password now: it is open, anyone who opens the page can join it.";
+            $err = room_change($rid, function (array $x) {
+                unset($x['e2ee'], $x['salt'], $x['iter'], $x['verifier']);
+                $x['pw_hash'] = '';
+                $x['pw_set'] = 0;
+                return $x;
+            });
+            if ($err === '' && $wasEnc) {
+                room_empty($cfg, $rid);
+            }
+            $text = "$label has no password now: it is open, anyone who opens the page can join it." . ($wasEnc ? ' It is no longer encrypted; everyone who was in it was disconnected.' : '');
         } elseif ($action === 'roomname') {
             $new = clean_name((string)($_POST['name'] ?? ''));
             if ($new === '') {
                 back('The room name must be 1 to 32 characters.', true);
+            }
+            $who = people_name_clash($new);
+            if ($who !== '') {
+                back("$who is the name of a person. Rooms and people need different names.", true);
             }
             $err = room_change($rid, function (array $x, array $all) use ($rid, $new) {
                 $clash = room_name_clash($all, $new, $rid);
@@ -202,6 +272,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
                 return ['name' => $new, 'aliases' => array_slice($aliases, -10)] + $x;
             });
             $text = "$label is now called $new. Its old link still works.";
+        } elseif ($action === 'roomlisted') {   // in the room list for everyone, or only through its link (2026-11-12)
+            $on = !empty($_POST['listed']);
+            $err = room_change($rid, function (array $x) use ($on) { $x['listed'] = $on; return $x; });
+            $text = $on ? "$label is listed: everyone sees it in the room list." : "$label is unlisted: only people with its link find it. Its link now carries a random part, so the old one by name no longer works.";
         } elseif ($action === 'closeroom') {
             $err = room_change($rid, function (array $x) { $x['closed'] = true; $x['closed_at'] = time(); return $x; });
             if ($err === '') {
@@ -386,12 +460,13 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
         <li>
           <span class="pn"><?= $e($p['name'] !== '' ? $p['name'] : $p['identity']) ?><small>since <?= $e($when($p['joined_at'])) ?> · <?= $e($p['mic']) ?><?= $p['person'] === 'owner' ? ' · owner' : ($p['person'] !== '' ? ' · individual login' : ' · general login') ?></small></span>
           <span class="acts">
-            <?php if ($p['mic'] === 'talking'): ?>
+            <?php if ($p['person'] === 'owner'): ?>
+            <?php elseif ($p['mic'] === 'talking'): ?>
             <form method="post" action="owner"><input type="hidden" name="action" value="mute"><input type="hidden" name="room" value="<?= $e($rid) ?>"><input type="hidden" name="identity" value="<?= $e($p['identity']) ?>"><button class="ctl small" type="submit">Mute</button></form>
             <?php elseif (in_array($p['identity'], $ownerMuted, true)): ?>
             <form method="post" action="owner"><input type="hidden" name="action" value="unmute"><input type="hidden" name="room" value="<?= $e($rid) ?>"><input type="hidden" name="identity" value="<?= $e($p['identity']) ?>"><button class="ctl small" type="submit">Unmute</button></form>
             <?php endif; ?>
-            <form method="post" action="owner"><input type="hidden" name="action" value="kick"><input type="hidden" name="room" value="<?= $e($rid) ?>"><input type="hidden" name="identity" value="<?= $e($p['identity']) ?>"><button class="ctl small danger" type="submit">Remove</button></form>
+            <?php if ($p['person'] !== 'owner'): ?><form method="post" action="owner"><input type="hidden" name="action" value="kick"><input type="hidden" name="room" value="<?= $e($rid) ?>"><input type="hidden" name="identity" value="<?= $e($p['identity']) ?>"><button class="ctl small danger" type="submit">Remove</button></form><?php endif; ?>
           </span>
         </li>
         <?php endforeach; ?>
@@ -403,14 +478,14 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
 
   <section class="card card-gap">
     <h2 class="h2">Rooms</h2>
-    <p class="occ">Everyone picks a room before joining. A room with a password needs it, from individual logins too; you never need one. A room without a password is open: anyone who opens the page can join it, under any name. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link with its name that opens the page with that room chosen; after a rename the old link still works.</p>
+    <p class="occ">Everyone picks a room before joining. A room with a password needs it, from individual logins too; you never need one. A room without a password is open: anyone who opens the page can join it, under any name. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link with its name that opens the page with that room chosen; after a rename the old link still works. A room with a password can also be end-to-end encrypted: then its password never reaches this server and nobody can listen without it, you included, though you can still mute and remove people there.</p>
     <ul class="plist rooms">
       <li>
         <span class="pn"><?= $e(ROOM_MAIN_NAME) ?><small>room password (general login) · individual logins need none · <?= $e($nIn($inRoom('main'))) ?></small></span>
       </li>
       <?php foreach ($ownerRooms as $r): $rid = $r['id']; ?>
       <li class="<?= $r['closed'] ? 'shut' : '' ?>">
-        <span class="pn"><?= $e($r['name']) ?><small><?= $r['closed'] ? 'closed since ' . $e($when((int)($r['closed_at'] ?? 0))) : ($r['own_pw'] ? 'own password' : 'open, no password') . ' · ' . $e($nIn($inRoom($rid))) ?></small></span>
+        <span class="pn"><?= $e($r['name']) ?><small><?= $r['closed'] ? 'closed since ' . $e($when((int)($r['closed_at'] ?? 0))) : (!empty($r['e2ee']) ? 'end-to-end encrypted' : ($r['own_pw'] ? 'own password' : 'open, no password')) . ($r['listed'] ? '' : ' · unlisted') . ' · ' . $e($nIn($inRoom($rid))) ?></small></span>
         <span class="acts">
           <?php if ($r['closed']): ?>
           <form method="post" action="owner"><input type="hidden" name="action" value="openroom"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="ctl small" type="submit">Open</button></form>
@@ -421,14 +496,16 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
         </span>
         <details class="redit">
           <summary>Password, name, link</summary>
-          <form method="post" action="owner" class="inline">
+          <form method="post" action="owner" class="inline pwform">
             <input type="hidden" name="action" value="roompw"><input type="hidden" name="id" value="<?= $e($rid) ?>">
             <label for="rpw-<?= $e($rid) ?>"><?= $r['own_pw'] ? 'New password' : 'Give it a password' ?></label>
             <input id="rpw-<?= $e($rid) ?>" name="password" type="password" autocomplete="new-password" required>
+            <label class="check e2ee-opt" hidden><input type="checkbox" name="e2ee" value="1"<?= !empty($r['e2ee']) ? ' checked' : '' ?>> End-to-end encrypted (the password stays in this browser; you need it too)</label>
+            <input type="hidden" name="salt"><input type="hidden" name="iter"><input type="hidden" name="auth">
             <button class="ctl small" type="submit">Set password</button>
           </form>
           <?php if ($r['own_pw']): ?>
-          <form method="post" action="owner" class="inline"><input type="hidden" name="action" value="roomnopw"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="linkbtn" type="submit">Remove its password (then it is open to anyone)</button></form>
+          <form method="post" action="owner" class="inline"><input type="hidden" name="action" value="roomnopw"><input type="hidden" name="id" value="<?= $e($rid) ?>"><button class="linkbtn" type="submit">Remove its password (then it is open to anyone<?= !empty($r['e2ee']) ? ' and no longer encrypted' : '' ?>)</button></form>
           <?php endif; ?>
           <form method="post" action="owner" class="inline">
             <input type="hidden" name="action" value="roomname"><input type="hidden" name="id" value="<?= $e($rid) ?>">
@@ -436,18 +513,25 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
             <input id="rnm-<?= $e($rid) ?>" name="name" maxlength="32" autocomplete="off" value="<?= $e($r['name']) ?>" required>
             <button class="ctl small" type="submit">Rename</button>
           </form>
+          <form method="post" action="owner" class="inline">
+            <input type="hidden" name="action" value="roomlisted"><input type="hidden" name="id" value="<?= $e($rid) ?>"><input type="hidden" name="listed" value="<?= $r['listed'] ? '' : '1' ?>">
+            <button class="linkbtn" type="submit"><?= $r['listed'] ? 'Unlist it (only people with its link find it)' : 'List it (everyone sees it in the room list)' ?></button>
+          </form>
           <label for="rln-<?= $e($rid) ?>">Link to this room</label>
           <input id="rln-<?= $e($rid) ?>" class="link" type="text" readonly value="<?= $e($roomLink($r)) ?>">
         </details>
       </li>
       <?php endforeach; ?>
     </ul>
-    <form method="post" action="owner" class="padd">
+    <form method="post" action="owner" class="padd pwform">
       <input type="hidden" name="action" value="addroom">
       <label for="rname">New room</label>
       <input id="rname" name="name" maxlength="32" autocomplete="off" required placeholder="Name, e.g. Games">
       <label for="rpass">Password (optional)</label>
       <input id="rpass" name="password" type="password" autocomplete="new-password" placeholder="Empty: open to anyone">
+      <label class="check e2ee-opt" hidden><input type="checkbox" name="e2ee" value="1"> End-to-end encrypted: the password stays in this browser, the server keeps only a proof of it, and you need it too to join (it can't be recovered, only replaced)</label>
+      <input type="hidden" name="salt"><input type="hidden" name="iter"><input type="hidden" name="auth">
+      <label class="check"><input type="checkbox" name="listed" value="1" checked> Listed: everyone sees it in the room list (unticked: only people with its link find it)</label>
       <button class="primary" type="submit">Create room</button>
       <?php if ($rmsg !== ''): ?><p class="msg err" role="alert"><?= $e($rmsg) ?></p><?php endif; ?>
     </form>
@@ -467,12 +551,12 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
 
   <section class="card card-gap">
     <h2 class="h2">Private rooms</h2>
-    <p class="occ">Every individual login can have one private room with a password of its own. It is end-to-end encrypted: the password never reaches this server, so nobody can listen in without it, not you, not Metanet, not LiveKit. You see whose room it is and how many are in it, not who. You can delete one (everyone in it is disconnected; its owner can make a new one), but not enter it without its password.</p>
+    <p class="occ">Every individual login can have one private room. With a password it is end-to-end encrypted: the password never reaches this server, so nobody can listen in without it, not you, not Metanet, not LiveKit. Without a password it is open: anyone with its link can join, and it is not encrypted. You see whose room it is and how many are in it, not who. You can delete one (everyone in it is disconnected; its owner can make a new one), but not enter a locked one without its password.</p>
     <?php if ($privRooms): ?>
     <ul class="plist">
       <?php foreach ($privRooms as $r): ?>
       <li>
-        <span class="pn"><?= $e($r['name']) ?><small>since <?= $e($when((int)($r['created'] ?? 0))) ?> · <?= $e($nIn($inRoom($r['id']))) ?></small></span>
+        <span class="pn"><?= $e($r['name']) ?><small><?= $r['own_pw'] ? 'end-to-end encrypted' : 'open, not encrypted' ?> · since <?= $e($when((int)($r['created'] ?? 0))) ?> · <?= $e($nIn($inRoom($r['id']))) ?></small></span>
         <span class="acts">
           <form method="post" action="owner"><input type="hidden" name="action" value="closeprivate"><input type="hidden" name="id" value="<?= $e($r['id']) ?>"><button class="ctl small danger" type="submit">Delete</button></form>
         </span>
@@ -612,6 +696,13 @@ $when = function (int $t) { return $t ? date(date('Y-m-d', $t) === date('Y-m-d')
 
   <section class="card card-gap">
     <h2 class="h2">Your owner account</h2>
+    <?php $opw = owner_pw_state(); ?>
+    <p class="occ">Signing in with the password: <?= $opw['locked']
+        ? 'paused since ' . $e($when($opw['locked'])) . ', after too many wrong tries. Your owner link also reopens it.'
+        : 'open' . ($opw['fails'] ? ', ' . (int)$opw['fails'] . ' wrong in the last 24 hours (it pauses at ' . OWNER_PW_MAX_FAILS . ').' : '.') ?></p>
+    <?php if ($opw['locked']): ?>
+    <form method="post" action="owner"><input type="hidden" name="action" value="pwreopen"><button class="ctl small" type="submit">Reopen password sign-in</button></form>
+    <?php endif; ?>
     <form method="post" action="owner">
       <input type="hidden" name="action" value="account">
       <label for="acu">Username</label>

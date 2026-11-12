@@ -11,17 +11,26 @@
  *     A private room: "auth" (from the password, see lib.php ROOMS_FILE) for everyone, the
  *     owner too; e2ee: true. 404 {error: "room"} closed or gone · 401 {error: "password"|"auth"}
  *     409 {error: "name_login"} a guest's name is an individual login's or the owner's ·
- *     409 {error: "name_used"} someone else in that room already goes by it
+ *     409 {error: "name_room"} it is a room's name · 409 {error: "name_used"} someone else in any
+ *     room goes by it right now (one namespace for rooms, logins and guests, 2026-11-12)
  *
  * Rooms (2026-11-11):
  *   {"rooms": true, "login"?: "...", "owner"?: true, "want"?: "<link #part>"}   the room picker:
- *                                            200 {rooms: [{id, name, kind, pw, own, mine, people}], private: bool, iter,
+ *                                            200 {rooms: [{id, name, kind, pw, own, e2ee, mine, people, link}], private: bool, iter,
  *                                            want: the room id that link means, or null}. A link's #part is the room's
  *                                            name (#games), a private room's name-id (#annas-room-x0123456789) or r=<id>
- *   {"unlock": "<private room id>"}          200 {salt, iter}: what a device needs to derive "auth" and the key
+ *   {"unlock": "<room id>"}                  200 {salt, iter} for an end-to-end encrypted room (a private room with a
+ *                                            password, or an owner room made encrypted): to derive "auth" and the key
  *   {"private": "get"|"set"|"delete", "login": "..."}   an individual login's own private room:
- *                                            get 200 {room: {id, name, link, people} | null, iter}
- *                                            set {salt, iter, auth} creates it or gives it a new password
+ *                                            get 200 {room: {id, name, link, open, people} | null, iter}
+ *                                            set {salt, iter, auth} creates it or gives it a new password;
+ *                                            set {open: true}: no password (open to anyone with the link, not encrypted)
+ *                                            name {name}: its own name ('' = "<name>'s room"): 200 {room} · 409 {error, message}
+ *                                            listed {listed: bool}: in the room list for everyone, or only via its link
+ *                                            (set takes "listed" too, when it creates the room; unlisted by default)
+ *   {"mutes": "<room id>", "login": "..."}   its owner, in their private room: 200 {muted: [identities they may unmute]}
+ *   {"moderate": "mute"|"unmute"|"kick", "login", "room", "identity"}   its owner acts on someone in it:
+ *                                            200 {ok, message} · 409 {ok: false, message} · 403 not their room
  *                                            (everyone in it is disconnected then) · delete removes it
  *
  * Personal logins (owner, 2026-11-09: people choose their own password, no expiry, valid until removed):
@@ -30,7 +39,8 @@
  *                                            their name): 200 {name, person, login}; the link is used up · 409 name taken
  *   {"user": "<name>", "password": "...", "remember": bool}   log in on any device: 200 {name, person, login};
  *                                            the owner's username + password work here too (one login, owner
- *                                            2026-11-09): that signs this browser in as owner, login = "owner"
+ *                                            2026-11-09): that signs this browser in as owner, login = "owner";
+ *                                            423 {error: "owner_locked"} while owner password sign-in is paused
  *   {"owner": true, "device": "..."}         join as the owner (owner cookie), no room password
  *   {"account": "<login>", "password": "<current>", "name": "...", "newpw": "..."}   change own name and/or
  *                                            password: 200 {name, changed}; a new password logs out the other devices
@@ -183,7 +193,8 @@ $ownRoom = function (array $cfg, ?array $r): ?array {
         return null;
     }
     $now = rooms_now($cfg);
-    return ['id' => $r['id'], 'name' => $r['name'], 'link' => room_link($cfg, $r),
+    return ['id' => $r['id'], 'name' => $r['name'], 'label' => (string)($r['label'] ?? ''), 'link' => room_link($cfg, $r), 'open' => !$r['own_pw'],
+        'listed' => (bool)$r['listed'],
         'people' => $now === null ? null : (int)($now[room_lk($cfg, $r['id'])] ?? 0)];
 };
 
@@ -191,14 +202,17 @@ $ownRoom = function (array $cfg, ?array $r): ?array {
 if (isset($in['rooms'])) {
     [$as, $pid] = $caller();
     $want = room_from_link($str('want', 64)) ?? '';   // a room link's #part: an id, a private room's name-id, an owner room's name
-    reply(200, ['rooms' => rooms_for($cfg, $as, $as === 'person' ? $pid : '', $want),
-        'private' => $as === 'person', 'iter' => PRIVATE_ITER, 'want' => $want !== '' ? $want : null]);
+    $list = rooms_for($cfg, $as, $as === 'person' ? $pid : '', $want);
+    if (!in_array($want, array_column($list, 'id'), true)) {
+        $want = '';   // closed, deleted, or never there: the link means no room
+    }
+    reply(200, ['rooms' => $list, 'private' => $as === 'person', 'iter' => PRIVATE_ITER, 'want' => $want !== '' ? $want : null]);
 }
 // ---- what a device needs to turn a private room's password into its proof and key: public, random per password
 if (isset($in['unlock'])) {
     $r = room_get($str('unlock', 16));
-    if ($r === null || $r['kind'] !== 'private') {
-        reply(404, ['error' => 'room']);
+    if ($r === null || empty($r['e2ee'])) {
+        reply(404, ['error' => 'room']);   // no such room, or one that isn't end-to-end encrypted (nothing to unlock)
     }
     reply(200, ['salt' => (string)$r['salt'], 'iter' => (int)$r['iter']]);
 }
@@ -233,6 +247,29 @@ if (isset($in['private'])) {
     if ($op === 'get') {
         reply(200, ['room' => $ownRoom($cfg, $mine !== '' ? room_get($mine) : null), 'iter' => PRIVATE_ITER]);
     }
+    if ($op === 'name') {   // its own name (2026-11-12): shown in the room list and in its link; '' = "<name>'s room"
+        if ($mine === '') {
+            reply(404, ['error' => 'room']);
+        }
+        $err = private_label($p['id'], $str('name', 256));
+        if ($err !== '') {
+            reply(409, ['error' => 'name', 'message' => $err]);
+        }
+        join_log("PRIVATE named room=$mine person={$p['id']} ip=$ip");
+        reply(200, ['room' => $ownRoom($cfg, room_get($mine))]);
+    }
+    if ($op === 'listed') {   // in the room list for everyone, or only through its link (2026-11-12)
+        if ($mine === '') {
+            reply(404, ['error' => 'room']);
+        }
+        $on = !empty($in['listed']);
+        rooms_update(function (array $rooms) use ($mine, $on) {
+            $rooms[$mine]['listed'] = $on;
+            return [$rooms, null];
+        });
+        join_log('PRIVATE ' . ($on ? 'listed' : 'unlisted') . " room=$mine person={$p['id']} ip=$ip");
+        reply(200, ['room' => $ownRoom($cfg, room_get($mine))]);
+    }
     if ($op === 'delete') {
         if ($mine !== '') {
             room_forget($mine);
@@ -244,19 +281,41 @@ if (isset($in['private'])) {
     if ($op !== 'set') {
         reply(400, ['error' => 'bad_request']);
     }
-    $salt = $str('salt', 32);
-    $auth = $str('auth', 64);
-    $iter = is_int($in['iter'] ?? null) ? $in['iter'] : 0;
-    if (!preg_match('/^[A-Za-z0-9_-]{22}$/', $salt) || !preg_match('/^[A-Za-z0-9_-]{43}$/', $auth)
-        || $iter < PRIVATE_ITER_MIN || $iter > PRIVATE_ITER_MAX) {
+    $open = !empty($in['open']);   // no password: an open room, not end-to-end encrypted (2026-11-11)
+    $salt = $open ? '' : $str('salt', 32);
+    $auth = $open ? '' : $str('auth', 64);
+    $iter = $open ? 0 : (is_int($in['iter'] ?? null) ? $in['iter'] : 0);
+    if (!$open && (!preg_match('/^[A-Za-z0-9_-]{22}$/', $salt) || !preg_match('/^[A-Za-z0-9_-]{43}$/', $auth)
+        || $iter < PRIVATE_ITER_MIN || $iter > PRIVATE_ITER_MAX)) {
         reply(400, ['error' => 'bad_request']);
     }
-    [$rid, $existed] = private_set($p['id'], $salt, $iter, $auth);
+    [$rid, $existed] = private_set($p['id'], $salt, $iter, $auth, !empty($in['listed']));   // listed: only when it is created
     if ($existed) {
-        room_empty($cfg, $rid);   // everyone in it still has the old key: out, in again with the new password
+        room_empty($cfg, $rid);   // everyone in it still has the old key (or none): out, in again
     }
-    join_log('PRIVATE ' . ($existed ? 'new password' : 'created') . " room=$rid person={$p['id']} ip=$ip");
+    join_log('PRIVATE ' . ($existed ? ($open ? 'now open' : 'new password') : ($open ? 'created open' : 'created')) . " room=$rid person={$p['id']} ip=$ip");
     reply(200, ['room' => $ownRoom($cfg, room_get($rid))]);
+}
+
+// ---- the owner of a private room, in it (2026-11-12): whom they muted, and mute / unmute / remove
+if (isset($in['moderate']) || isset($in['mutes'])) {
+    $p = person_by_login($str('login', 64));
+    if ($p === null) {
+        $fail('BADLOGIN', 'login');
+    }
+    $r = room_get($str(isset($in['mutes']) ? 'mutes' : 'room', 16));
+    if ($r === null || $r['kind'] !== 'private' || ($r['owner'] ?? '') !== $p['id']) {
+        reply(403, ['error' => 'not_yours']);   // only the room's owner, and only in their own private room
+    }
+    if (isset($in['mutes'])) {
+        reply(200, ['muted' => private_muted($r['id'], room_people($cfg, room_lk($cfg, $r['id'])) ?? [])]);
+    }
+    $act = $str('moderate', 8);
+    if (!in_array($act, ['mute', 'unmute', 'kick'], true)) {
+        reply(400, ['error' => 'action']);
+    }
+    [$ok, $message] = private_act($cfg, $act, $str('identity', 64), $r);
+    reply($ok ? 200 : 409, ['ok' => $ok, 'message' => $message]);
 }
 
 // ---- the personal link: check it, then choose the password with it (once)
@@ -311,12 +370,22 @@ if (isset($in['user'])) {
     $name = clean_name($str('user'));
     $pw = $str('password', PW_MAX_BYTES);
     $r = $name !== '' ? person_password_login($name, $pw) : null;
-    if ($r === null && $name !== '' && owner_user() !== '' && owner_login_ok($name, $pw)) {
+    // the owner's username: also counted for the owner account, from every address together, and
+    // refused while owner password sign-in is paused (lib.php owner_pw_*; SECURITY-HARDENING.md item 1)
+    $ownerName = $r === null && $name !== '' && owner_user() !== '' && mb_strtolower($name) === mb_strtolower(owner_user());
+    if ($ownerName && owner_pw_locked()) {
+        join_log("OWNER refused (password sign-in paused) ip=$ip");
+        reply(423, ['error' => 'owner_locked']);
+    }
+    if ($ownerName && owner_login_ok($name, $pw)) {
         owner_cookie_set(!empty($in['remember']));   // the same sign-in as on the owner page
         join_log("OWNER sign-in (room page) ip=$ip");
         reply(200, ['name' => owner_user(), 'person' => 'owner', 'login' => 'owner']);
     }
     if ($r === null) {
+        if ($ownerName) {
+            owner_pw_failed($ip);
+        }
         $fail('BADLOGIN', 'login', $name);
     }
     join_log("LOGIN ip=$ip person={$r['id']}");
@@ -355,10 +424,11 @@ if ($room === null || $room['closed']) {
     reply(404, ['error' => 'room']);   // closed by the owner, deleted, or never there
 }
 $private = $room['kind'] === 'private';
+$e2ee = !empty($room['e2ee']);   // a private room with a password, or an encrypted owner room (2026-11-12)
 $pw = $str('password', PW_MAX_BYTES);
 $auth = $str('auth', 64);
-if ($private ? $auth === '' : ($pw === '' && room_admit($room, $as, '', '') !== '')) {
-    reply(401, ['error' => $private ? 'auth' : 'password']);   // nothing typed yet: not a failure
+if ($e2ee ? $auth === '' : ($pw === '' && room_admit($room, $as, '', '') !== '')) {
+    reply(401, ['error' => $e2ee ? 'auth' : 'password']);   // nothing typed yet: not a failure
 }
 $why = room_admit($room, $as, $pw, $auth);
 if ($why !== '') {
@@ -375,6 +445,8 @@ if ($as === 'person') {
     person_seen($personId, $loginHash);
 }
 
+@unlink(VOICE_DATA . '/state/rooms-now.json');   // someone is about to be in a room: the next room list counts afresh
+
 // Same name twice must not kick the first person out (LiveKit drops the older
 // connection on a duplicate identity), so the identity gets a random tail.
 $identity = mb_substr(preg_replace('/[^\p{L}\p{N}_.-]+/u', '-', $name), 0, 24) . '~' . bin2hex(random_bytes(3));
@@ -387,7 +459,7 @@ reply(200, [
     'room' => room_lk($cfg, $roomId),
     'room_id' => $roomId,
     'room_name' => $room['name'],
-    'e2ee' => $private,   // a private room: the page encrypts with the key from its password
+    'e2ee' => $e2ee,   // a private room with a password: the page encrypts with the key from it
     'identity' => $identity,
     'name' => $name,
     'person' => $personId !== '' ? $personId : null,

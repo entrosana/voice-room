@@ -261,7 +261,9 @@ function person_add(string $name): array
         return [$all, true];
     });
     if (!$added) {
-        throw new InvalidArgumentException("Someone already has the name $name. Choose another name, or give them a new link.");
+        throw new InvalidArgumentException(room_name_clash(rooms_load(), $name, '') !== ''
+            ? "A room is called $name. Rooms and people need different names."
+            : "Someone already has the name $name. Choose another name, or give them a new link.");
     }
     return [$id, $key];
 }
@@ -330,6 +332,11 @@ function person_name_taken(array $all, string $name, string $self): bool
                 return true;
             }
         }
+    }
+    // one namespace for rooms and people (owner, 2026-11-12: «each name for room, user, individual
+    // account has to be unique»): no person may be called like a room
+    if (room_name_clash(rooms_load(), $name, '') !== '') {
+        return true;
     }
     foreach ($all as $id => $p) {
         if ((string)$id !== $self && empty($p['revoked']) && mb_strtolower((string)$p['name']) === $want) {
@@ -561,11 +568,14 @@ function json_update(string $file, callable $fn)
 //                 in it and hides it; it can be opened again or deleted. Its link carries its
 //                 name: https://voice.entrosana.com/#<name> (room_link).
 //   private rooms 'x' + 10 hex, LiveKit room "private-<id>": kind private, owner (person id),
-//                 salt, iter, verifier, created, pw_set. One per individual login; its owner
-//                 sets the password, changes it or deletes the room. Revoking them deletes it.
+//                 salt, iter, verifier, created, pw_set; or open = true (no password, owner
+//                 2026-11-11 «individual rooms should also be able to be without pw»: then anyone
+//                 with the link can join and it is NOT end-to-end encrypted). One per individual
+//                 login; its owner sets or removes the password, or deletes the room. Revoking
+//                 them deletes it.
 //
 // A private room is end-to-end encrypted, and its password never reaches this server. The page
-// (and the Android app) derive master = PBKDF2-HMAC-SHA256(password, "voice-room|<id>|<salt>",
+// (and the Android app) derive master = PBKDF2-HMAC-SHA256(password, "voice-room-private|<salt>",
 // iter, 32 bytes), then auth = HMAC-SHA256(master, "auth") and key = HMAC-SHA256(master, "e2ee"),
 // both base64url. auth goes to join.php, which keeps only sha256 of it (verifier) and admits
 // whoever proves it. key stays on the device: LiveKit's frame encryption key. So neither this
@@ -628,7 +638,7 @@ function room_of_lk(array $cfg, string $lk): ?string
 function room_get(string $id, ?array $rooms = null, ?array $people = null): ?array
 {
     if ($id === 'main') {
-        return ['id' => 'main', 'kind' => 'main', 'name' => ROOM_MAIN_NAME, 'own_pw' => true, 'closed' => false];
+        return ['id' => 'main', 'kind' => 'main', 'name' => ROOM_MAIN_NAME, 'own_pw' => true, 'closed' => false, 'listed' => true];
     }
     if (!room_id_valid($id)) {
         return null;
@@ -642,13 +652,22 @@ function room_get(string $id, ?array $rooms = null, ?array $people = null): ?arr
         if (!is_array($p) || !empty($p['revoked'])) {
             return null;
         }
-        return ['id' => $id, 'kind' => 'private', 'name' => (string)$p['name'] . "'s room", 'own_pw' => true, 'closed' => false] + $r;
+        $locked = empty($r['open']);   // with a password: end-to-end encrypted; without: open, not encrypted
+        $label = trim((string)($r['label'] ?? ''));   // its owner's own name for it (2026-11-12), else "<name>'s room"
+        // in the room list for everyone only when its owner chose so (owner, 2026-11-12: «it can be listed if
+        // public it can be listed if private but must not be listed either way»); unlisted by default
+        return ['id' => $id, 'kind' => 'private', 'name' => $label !== '' ? $label : (string)$p['name'] . "'s room",
+            'own_pw' => $locked, 'e2ee' => $locked, 'closed' => false, 'listed' => !empty($r['listed'])] + $r;
     }
     if (($r['kind'] ?? '') !== 'owner') {
         return null;
     }
+    // end-to-end encrypted (owner, 2026-11-12: «owner room need to have the capacity to open end to end
+    // encrypted rooms»): salt, iter, verifier like a private room, no pw_hash; the owner needs the password too
+    $enc = !empty($r['e2ee']);
     return ['id' => $id, 'kind' => 'owner', 'name' => (string)($r['name'] ?? 'Room'),
-        'own_pw' => (string)($r['pw_hash'] ?? '') !== '', 'closed' => !empty($r['closed'])] + $r;
+        'own_pw' => $enc || (string)($r['pw_hash'] ?? '') !== '', 'e2ee' => $enc, 'closed' => !empty($r['closed']),
+        'listed' => !array_key_exists('listed', $r) || !empty($r['listed'])] + $r;   // the owner's rooms: listed unless he unticks it
 }
 
 /**
@@ -660,7 +679,13 @@ function room_get(string $id, ?array $rooms = null, ?array $people = null): ?arr
 function room_admit(array $room, string $as, string $pw, string $auth): string
 {
     if ($room['kind'] === 'private') {
+        if (!$room['own_pw']) {
+            return '';   // an open private room: no password, no encryption
+        }
         return private_auth_ok($room, $auth) ? '' : 'auth';   // everyone, the owner too
+    }
+    if ($room['kind'] === 'owner' && !empty($room['e2ee'])) {
+        return private_auth_ok($room, $auth) ? '' : 'auth';   // encrypted: everyone, the owner too (the key comes from the password)
     }
     if ($as === 'owner') {
         return '';   // the owner's own rooms
@@ -701,21 +726,37 @@ function private_id_of(string $person, ?array $rooms = null): string
 
 /**
  * Create the person's private room, or give it a new password: salt, iter and auth come from
- * their device (see ROOMS_FILE). Returns [room id, true if it existed already]; then the caller
- * empties it, since everyone in it still uses the old key.
+ * their device (see ROOMS_FILE); all three '' = no password, an open room. Returns [room id,
+ * true if it existed already]; then the caller empties it, since everyone in it has the old key.
  */
-function private_set(string $person, string $salt, int $iter, string $auth): array
+function private_set(string $person, string $salt, int $iter, string $auth, bool $listed = false): array
 {
-    return rooms_update(function (array $rooms) use ($person, $salt, $iter, $auth) {
+    return rooms_update(function (array $rooms) use ($person, $salt, $iter, $auth, $listed) {
+        if ($auth === '') {   // open: no password, nothing to verify, no encryption
+            $id = private_id_of($person, $rooms);
+            $existed = $id !== '';
+            if (!$existed) {
+                do {
+                    $id = 'x' . bin2hex(random_bytes(5));
+                } while (isset($rooms[$id]));
+                $rooms[$id] = ['kind' => 'private', 'owner' => $person, 'created' => time(), 'listed' => $listed];
+            }
+            $r = $rooms[$id];
+            unset($r['salt'], $r['iter'], $r['verifier']);
+            $rooms[$id] = ['open' => true, 'pw_set' => 0] + $r;
+            return [$rooms, [$id, $existed]];
+        }
         $id = private_id_of($person, $rooms);
         $existed = $id !== '';
         if (!$existed) {
             do {
                 $id = 'x' . bin2hex(random_bytes(5));
             } while (isset($rooms[$id]));
-            $rooms[$id] = ['kind' => 'private', 'owner' => $person, 'created' => time()];
+            $rooms[$id] = ['kind' => 'private', 'owner' => $person, 'created' => time(), 'listed' => $listed];
         }
-        $rooms[$id] = ['salt' => $salt, 'iter' => $iter, 'verifier' => private_verifier($auth), 'pw_set' => time()] + $rooms[$id];
+        $r = $rooms[$id];
+        unset($r['open']);
+        $rooms[$id] = ['salt' => $salt, 'iter' => $iter, 'verifier' => private_verifier($auth), 'pw_set' => time()] + $r;
         return [$rooms, [$id, $existed]];
     });
 }
@@ -758,7 +799,7 @@ function room_slug(string $name): string
 function room_slug_reserved(string $slug): bool
 {
     return $slug === '' || $slug === 'main' || $slug === 'main-room' || room_id_valid($slug)
-        || preg_match('/(?:^|-)x[0-9a-f]{10}$/', $slug) === 1;
+        || preg_match('/(?:^|-)[rx][0-9a-f]{10}$/', $slug) === 1;
 }
 
 /**
@@ -773,7 +814,7 @@ function room_link(array $cfg, array $room): string
         return $home;
     }
     $slug = room_slug((string)$room['name']);
-    if ($room['kind'] === 'private') {
+    if ($room['kind'] === 'private' || empty($room['listed'])) {   // a private or unlisted room: name + its random id
         return $home . '#' . ($slug !== '' ? $slug . '-' : '') . $room['id'];
     }
     return $home . '#' . (room_slug_reserved($slug) ? 'r=' . $room['id'] : $slug);
@@ -786,22 +827,25 @@ function room_link(array $cfg, array $room): string
 function room_from_link(string $token, ?array $rooms = null): ?string
 {
     $t = strtolower(trim($token));
+    if (strncmp($t, 'r=', 2) === 0) {
+        $t = substr($t, 2);   // the old link form, sent as it stands
+    }
     if ($t === 'main' || $t === 'main-room') {
         return 'main';
     }
     if (room_id_valid($t)) {
         return $t;
     }
-    if (preg_match('/(?:^|-)(x[0-9a-f]{10})$/', $t, $m)) {
-        return $m[1];
+    if (preg_match('/(?:^|-)([rx][0-9a-f]{10})$/', $t, $m)) {
+        return $m[1];   // a private or unlisted room's link: name + id, the id decides
     }
     if ($t === '' || !preg_match('/^[a-z0-9-]{1,64}$/', $t)) {
         return null;
     }
     $alias = null;
     foreach ($rooms ?? rooms_load() as $id => $r) {
-        if (($r['kind'] ?? '') !== 'owner') {
-            continue;
+        if (($r['kind'] ?? '') !== 'owner' || (array_key_exists('listed', $r) && empty($r['listed']))) {
+            continue;   // an unlisted room is not found by its name, only by its link with the id
         }
         if (room_slug((string)($r['name'] ?? '')) === $t) {
             return (string)$id;   // a room's present name wins over an old one
@@ -831,30 +875,95 @@ function room_name_clash(array $rooms, string $name, string $self): string
             return $n;
         }
     }
-    foreach (array_keys($rooms) as $id) {   // someone's private room is called "<their name>'s room"
-        $r = ($rooms[$id]['kind'] ?? '') === 'private' ? room_get((string)$id, $rooms) : null;
+    foreach (array_keys($rooms) as $id) {   // a private room: its own name, or "<owner's name>'s room"
+        $r = ((string)$id !== $self && ($rooms[$id]['kind'] ?? '') === 'private') ? room_get((string)$id, $rooms) : null;
         if ($r !== null && mb_strtolower($r['name']) === $want) {
             return $r['name'];
+        }
+    }
+    foreach (people_load() as $p) {   // the name anyone's private room gets by default, also before it exists
+        if (empty($p['revoked']) && mb_strtolower((string)$p['name'] . "'s room") === $want) {
+            return (string)$p['name'] . "'s room";
         }
     }
     return '';
 }
 
 /**
- * A guest's name (general login, open rooms, private rooms) may not be an individual login's
- * name or the owner's username, nor the name of someone else in that room right now (the same
- * browser coming back, $device, is not someone else). Returns '' if fine, else join.php's error:
- * 'name_login' or 'name_used'.
+ * The owner of a private room names it (owner, 2026-11-12: «label the chat with a custom name, which
+ * is resembled in the link»); '' gives back the default "<name>'s room". The name must be free like
+ * any room name. Its link becomes …/#<name>-<id>: the random id keeps it unguessable, old links keep
+ * working (the id decides). Returns '' or an error message.
+ */
+function private_label(string $person, string $raw): string
+{
+    $label = clean_name($raw);
+    if (trim($raw) !== '' && $label === '') {
+        return 'The name must be 1 to 32 characters.';
+    }
+    return rooms_update(function (array $rooms) use ($person, $label) {
+        $id = private_id_of($person, $rooms);
+        if ($id === '') {
+            return [$rooms, 'You have no private room yet.'];
+        }
+        if ($label !== '') {
+            $who = people_name_clash($label);
+            if ($who !== '') {
+                return [$rooms, "$who is the name of a person. Rooms and people need different names."];
+            }
+            $mineDefault = mb_strtolower((string)(people_load()[$person]['name'] ?? '') . "'s room");
+            $clash = mb_strtolower($label) === $mineDefault ? '' : room_name_clash($rooms, $label, $id);
+            if ($clash !== '') {
+                return [$rooms, "There is already a room called $clash."];
+            }
+            $rooms[$id]['label'] = $label;
+        } else {
+            unset($rooms[$id]['label']);
+        }
+        return [$rooms, ''];
+    });
+}
+
+/** The owner's username or an active individual login's name (other than $self) equal to $name; '' if none. */
+function people_name_clash(string $name, string $self = ''): string
+{
+    $want = mb_strtolower($name);
+    if (owner_user() !== '' && mb_strtolower(owner_user()) === $want) {
+        return owner_user();
+    }
+    foreach (people_load() as $id => $p) {
+        if ((string)$id !== $self && empty($p['revoked']) && mb_strtolower((string)$p['name']) === $want) {
+            return (string)$p['name'];
+        }
+    }
+    return '';
+}
+
+/**
+ * A guest's name (general login, open rooms, private rooms) may not be an individual login's name
+ * or the owner's username ('name_login'), nor a room's name ('name_room'), nor the name of someone
+ * else in any room right now ('name_used'; the same browser coming back, $device, is not someone
+ * else). One namespace for everybody (owner, 2026-11-12). Returns '' if fine, else the error.
  */
 function guest_name_problem(array $cfg, string $roomId, string $name, string $device): string
 {
-    if (person_name_taken(people_load(), $name, '')) {
+    if (people_name_clash($name) !== '') {
         return 'name_login';
     }
+    if (room_name_clash(rooms_load(), $name, '') !== '') {
+        return 'name_room';
+    }
     $want = mb_strtolower($name);
-    foreach (room_people($cfg, room_lk($cfg, $roomId)) ?? [] as $p) {
-        if (mb_strtolower((string)$p['name']) === $want && ($device === '' || $p['device'] !== $device)) {
-            return 'name_used';
+    // every room that exists, whatever count ListRooms gives: its participant count lags a few seconds
+    $lks = array_keys(rooms_now($cfg, true, false) ?? []);
+    if (!in_array(room_lk($cfg, $roomId), $lks, true)) {
+        $lks[] = room_lk($cfg, $roomId);
+    }
+    foreach ($lks as $lk) {
+        foreach (room_people($cfg, (string)$lk) ?? [] as $p) {
+            if (mb_strtolower((string)$p['name']) === $want && ($device === '' || $p['device'] !== $device)) {
+                return 'name_used';
+            }
         }
     }
     return '';
@@ -867,15 +976,24 @@ function room_name_taken(array $rooms, string $name, string $self): bool
 }
 
 /** A new owner room: name 1-32 characters and not taken, password optional ('' = none). Returns its id. */
-function room_add(string $name, string $pw): string
+/**
+ * A new owner room: name 1-32 characters and not taken, password optional ('' = none). With $enc
+ * (salt, iter, auth from the owner's browser) it is end-to-end encrypted instead: the password never
+ * reached this server. Returns its id.
+ */
+function room_add(string $name, string $pw, array $enc = [], bool $listed = true): string
 {
     $name = clean_name($name);
     if ($name === '') {
         throw new InvalidArgumentException('The room name must be 1 to 32 characters.');
     }
     $hash = $pw !== '' ? person_pw_hash($pw) : '';   // slow on purpose, so outside the lock
+    $who = people_name_clash($name);
+    if ($who !== '') {
+        throw new InvalidArgumentException("$who is the name of a person. Rooms and people need different names.");
+    }
     $clash = '';
-    $id = rooms_update(function (array $rooms) use ($name, $hash, &$clash) {
+    $id = rooms_update(function (array $rooms) use ($name, $hash, $enc, $listed, &$clash) {
         $clash = room_name_clash($rooms, $name, '');
         if ($clash !== '') {
             return [$rooms, ''];
@@ -884,7 +1002,11 @@ function room_add(string $name, string $pw): string
             $id = 'r' . bin2hex(random_bytes(5));
         } while (isset($rooms[$id]));
         $rooms[$id] = ['kind' => 'owner', 'name' => $name, 'pw_hash' => $hash, 'created' => time(),
-            'pw_set' => $hash !== '' ? time() : 0, 'closed' => false, 'closed_at' => 0];
+            'pw_set' => $hash !== '' ? time() : 0, 'closed' => false, 'closed_at' => 0, 'listed' => $listed];
+        if ($enc) {
+            $rooms[$id] = ['pw_hash' => '', 'e2ee' => true, 'salt' => $enc['salt'], 'iter' => $enc['iter'],
+                'verifier' => private_verifier($enc['auth']), 'pw_set' => time()] + $rooms[$id];
+        }
         return [$rooms, $id];
     });
     if ($id === '') {
@@ -918,13 +1040,14 @@ function main_set_password(string $pw): void
 
 /**
  * How many are in each LiveKit room on the active media server: [LiveKit room name => n], or
- * null when it could not be asked. Asked at most every 10 s however many pages ask, unless $fresh.
+ * null when it could not be asked. Asked at most every 5 s however many pages ask, unless $fresh;
+ * !$keep: not remembered (a join request's count, from before the joiner connects). A join clears it.
  */
-function rooms_now(array $cfg, bool $fresh = false): ?array
+function rooms_now(array $cfg, bool $fresh = false, bool $keep = true): ?array
 {
     $f = VOICE_DATA . '/state/rooms-now.json';
     $c = json_decode((string)@file_get_contents($f), true);
-    if (!$fresh && is_array($c) && ($c['backend'] ?? '') === $cfg['backend'] && time() - (int)($c['at'] ?? 0) < 10 && is_array($c['n'] ?? null)) {
+    if (!$fresh && is_array($c) && ($c['backend'] ?? '') === $cfg['backend'] && time() - (int)($c['at'] ?? 0) < 5 && is_array($c['n'] ?? null)) {
         return $c['n'];
     }
     [$st, $body] = twirp($cfg, 'ListRooms', []);
@@ -933,9 +1056,15 @@ function rooms_now(array $cfg, bool $fresh = false): ?array
     }
     $n = [];
     foreach ($body['rooms'] ?? [] as $r) {
-        $n[(string)($r['name'] ?? '')] = (int)($r['num_participants'] ?? 0);
+        // ListRooms' own count lags a few seconds behind joins and leaves (seen 2026-11-12): count
+        // each room's participants instead, and fall back to it only if that cannot be asked
+        $lk = (string)($r['name'] ?? '');
+        $ps = room_people($cfg, $lk);
+        $n[$lk] = $ps !== null ? count($ps) : (int)($r['num_participants'] ?? 0);
     }
-    @file_put_contents($f, json_encode(['at' => time(), 'backend' => $cfg['backend'], 'n' => (object)$n]), LOCK_EX);
+    if ($keep) {   // not from a join request: its count is taken before the joiner is connected
+        @file_put_contents($f, json_encode(['at' => time(), 'backend' => $cfg['backend'], 'n' => (object)$n]), LOCK_EX);
+    }
     return $n;
 }
 
@@ -943,9 +1072,11 @@ function rooms_now(array $cfg, bool $fresh = false): ?array
  * The rooms one caller may choose from (join.php "rooms"): the main room, the open owner rooms,
  * and private rooms, these only for logged-in callers (a guest sees one only through its link,
  * $want). $as: guest|person|owner. Per room: id, name, kind, pw (this caller has to type a
- * password), own (the room has a password of its own; an owner room without one is open),
+ * password), own (the room has a password of its own; a room without one is open), e2ee (a
+ * private room with a password: end-to-end encrypted),
  * mine (their own private room), people (how many are in it now; only for logged-in callers,
- * and for a private room only for its owner).
+ * and for a private room only for its owner), link (to copy: every room's, a private room's only
+ * for its owner, else null).
  */
 function rooms_for(array $cfg, string $as, string $person, string $want = ''): array
 {
@@ -959,9 +1090,14 @@ function rooms_for(array $cfg, string $as, string $person, string $want = ''): a
         if ($r === null || $r['closed']) {
             continue;
         }
+        // listed: everyone sees it; unlisted: only its owner, everybody else through its link ($want)
+        $own = $r['kind'] === 'owner' ? $as === 'owner' : ($person !== '' && ($r['owner'] ?? '') === $person);
+        if (!$r['listed'] && !$own && $r['id'] !== $want) {
+            continue;
+        }
         if ($r['kind'] === 'owner') {
             $owner[] = $r;
-        } elseif ($as !== 'guest' || $r['id'] === $want) {
+        } else {
             $private[] = $r;
         }
     }
@@ -972,10 +1108,15 @@ function rooms_for(array $cfg, string $as, string $person, string $want = ''): a
     $list = [];
     foreach (array_merge([room_get('main')], $owner, $private) as $r) {
         $mine = $r['kind'] === 'private' && $person !== '' && ($r['owner'] ?? '') === $person;
-        $pw = $r['kind'] === 'private' || ($r['kind'] === 'main' && $as === 'guest')
+        $pw = !empty($r['e2ee']) || ($r['kind'] === 'private' && $r['own_pw']) || ($r['kind'] === 'main' && $as === 'guest')
             || ($r['kind'] === 'owner' && $r['own_pw'] && $as !== 'owner');
         $n = ($now !== null && ($r['kind'] !== 'private' || $mine)) ? (int)($now[room_lk($cfg, $r['id'])] ?? 0) : null;
-        $list[] = ['id' => $r['id'], 'name' => $r['name'], 'kind' => $r['kind'], 'pw' => $pw, 'own' => (bool)$r['own_pw'], 'mine' => $mine, 'people' => $n];
+        // its link, to copy (owner, 2026-11-12: «a copy link option for each group, visible for the owner
+        // of the group if private and for everybody if public»): a private room's only for its owner
+        $link = $r['kind'] === 'private' && !$mine ? null
+            : ($r['id'] === 'main' ? rtrim((string)$cfg['origin'], '/') . '/#main-room' : room_link($cfg, $r));
+        $list[] = ['id' => $r['id'], 'name' => $r['name'], 'kind' => $r['kind'], 'pw' => $pw, 'own' => (bool)$r['own_pw'],
+            'e2ee' => !empty($r['e2ee']), 'mine' => $mine, 'people' => $n, 'link' => $link, 'listed' => (bool)$r['listed']];
     }
     return $list;
 }
@@ -1000,8 +1141,8 @@ function people_everywhere(array $cfg): ?array
     }
     foreach ($ids as $id) {
         $lk = room_lk($cfg, $id);
-        if (empty($now[$lk])) {
-            continue;
+        if (!array_key_exists($lk, $now)) {
+            continue;   // no such LiveKit room right now (its count can lag, so a 0 is still asked)
         }
         foreach (room_people($cfg, $lk) ?? [] as $p) {
             $out[] = $p + ['room' => $id];
@@ -1557,6 +1698,98 @@ function owner_muted(array $people): array
     });
 }
 
+// The owner of a private room moderates it (owner, 2026-11-12: «a individual account can mute and
+// remove members from his chat»): mute, unmute only whom they muted while that mute stands, remove.
+// The site owner still cannot act in private rooms. Their mutes: state/private-muted.json per room.
+const PRIVATE_MUTED_FILE = VOICE_DATA . '/state/private-muted.json';
+
+/** In one private room: the identities its owner muted whose mute still stands ($people = that room's room_people). */
+function private_muted(string $roomId, array $people): array
+{
+    $mics = [];
+    foreach ($people as $p) {
+        if ($p['mic'] === 'muted' && $p['mic_sid'] !== '') {
+            $mics[$p['identity']] = $p['mic_sid'];
+        }
+    }
+    return json_update(PRIVATE_MUTED_FILE, function (array $st) use ($roomId, $mics) {
+        $keep = [];
+        foreach ((array)($st[$roomId] ?? []) as $id => $m) {
+            if (isset($mics[$id]) && $mics[$id] === (string)($m['sid'] ?? '')) {
+                $keep[$id] = $m;
+            }
+        }
+        if ($keep) {
+            $st[$roomId] = $keep;
+        } else {
+            unset($st[$roomId]);
+        }
+        return [$st, array_map('strval', array_keys($keep))];
+    });
+}
+
+/** The owner of private room $room acts on someone in it: mute, unmute, kick. Returns [ok, message]. Logged without names. */
+function private_act(array $cfg, string $action, string $identity, array $room): array
+{
+    $lk = room_lk($cfg, $room['id']);
+    $people = room_people($cfg, $lk) ?? [];
+    $p = null;
+    foreach ($people as $x) {
+        if ($x['identity'] === $identity) {
+            $p = $x;
+        }
+    }
+    if ($p === null) {
+        return [false, 'That person is no longer in the room.'];
+    }
+    if ($p['person'] === 'owner') {   // owner, 2026-11-12: «the muting and removing is never applicable to the owner account»
+        return [false, "The owner of Voice Room can't be muted or removed."];
+    }
+    $label = $p['name'] !== '' ? $p['name'] : 'them';
+    if ($action === 'mute') {
+        if ($p['mic_sid'] === '' || $p['mic'] === 'muted') {
+            return [true, "$label is already muted."];
+        }
+        [$st] = twirp($cfg, 'MutePublishedTrack', ['room' => $lk, 'identity' => $identity, 'track_sid' => $p['mic_sid'], 'muted' => true]);
+        join_log("PRIVATE mute room={$room['id']} status=$st");
+        if ($st === 200) {
+            json_update(PRIVATE_MUTED_FILE, function (array $s) use ($room, $identity, $p) {
+                $s[$room['id']] = (array)($s[$room['id']] ?? []);
+                $s[$room['id']][$identity] = ['sid' => $p['mic_sid'], 't' => time()];
+                return [$s, null];
+            });
+        }
+        return [$st === 200, $st === 200 ? "Muted $label. You can unmute them again, and they can unmute themselves." : "Could not mute $label ($st)."];
+    }
+    if ($action === 'unmute') {
+        if ($p['mic_sid'] === '' || $p['mic'] !== 'muted') {
+            return [true, "$label is not muted."];
+        }
+        if (!in_array($identity, private_muted($room['id'], $people), true)) {
+            return [false, "$label muted themselves, so only they can unmute."];
+        }
+        [$st, $body] = twirp($cfg, 'MutePublishedTrack', ['room' => $lk, 'identity' => $identity, 'track_sid' => $p['mic_sid'], 'muted' => false]);
+        join_log("PRIVATE unmute room={$room['id']} status=$st");
+        if ($st === 200) {
+            json_update(PRIVATE_MUTED_FILE, function (array $s) use ($room, $identity) {
+                unset($s[$room['id']][$identity]);
+                return [$s, null];
+            });
+            return [true, "Unmuted $label."];
+        }
+        $why = is_array($body) ? (string)($body['msg'] ?? '') : '';
+        return [false, "LiveKit did not allow unmuting $label ($st" . ($why !== '' ? ": $why" : '') . ').'];
+    }
+    if ($action === 'kick') {
+        [$st] = twirp($cfg, 'RemoveParticipant', ['room' => $lk, 'identity' => $identity]);
+        join_log("PRIVATE remove room={$room['id']} status=$st");
+        return [$st === 200, $st === 200 ? "Removed $label from your room." . ($room['own_pw']
+            ? ' To keep them out, give your room a new password.' : ' To keep them out, give your room a password.')
+            : "Could not remove $label ($st)."];
+    }
+    return [false, 'Unknown action.'];
+}
+
 /** Owner actions on someone in a room (not a private one): mute or unmute their microphone, or remove them. Returns [ok, message]. */
 function owner_act(array $cfg, string $action, string $identity, string $roomId = 'main'): array
 {
@@ -1574,6 +1807,9 @@ function owner_act(array $cfg, string $action, string $identity, string $roomId 
     }
     if ($p === null) {
         return [false, 'That person is no longer in the room.'];
+    }
+    if ($p['person'] === 'owner') {   // never the owner account, not even from another of its devices
+        return [false, "That is you (the owner account): it can't be muted or removed."];
     }
     $label = $p['name'] !== '' ? $p['name'] : $identity;
     if ($action === 'mute') {
@@ -1683,6 +1919,63 @@ function owner_cookie_clear(): void
     setcookie(OWNER_COOKIE, '', ['expires' => time() - 3600, 'path' => '/', 'secure' => true, 'httponly' => true, 'samesite' => 'Strict']);
 }
 
+// ------------------------------------------------------------- owner password: one cap for all addresses
+// SECURITY-HARDENING.md item 1 (owner, 2026-11-11: «Yes, build 1 and 2»). The per-address limit
+// (rl_update) alone lets a pool of addresses keep guessing the owner password. So wrong owner
+// passwords are also counted for the owner account, from every address together: after
+// OWNER_PW_MAX_FAILS within 24 h, signing in as owner with the password pauses (owner page and room
+// page), even with the right password. Devices already signed in stay signed in and the owner link
+// keeps working; signing in with it reopens password sign-in, as do "Reopen password sign-in" on the
+// owner page and `voice-room ownerunlock`. e14's voice-owner-watch tells the owner by Telegram.
+const OWNER_FAILS_FILE = VOICE_DATA . '/state/owner-fails.json';
+const OWNER_PW_MAX_FAILS = 20;
+const OWNER_PW_WINDOW = 86400;
+
+/** ['fails' => wrong owner passwords within 24 h, 'locked' => when password sign-in paused, 0 = open] */
+function owner_pw_state(): array
+{
+    $st = json_decode((string)@file_get_contents(OWNER_FAILS_FILE), true);
+    $cut = time() - OWNER_PW_WINDOW;
+    $fails = array_filter((array)($st['fails'] ?? []), function ($t) use ($cut) { return (int)$t > $cut; });
+    return ['fails' => count($fails), 'locked' => (int)($st['locked'] ?? 0)];
+}
+
+function owner_pw_locked(): bool
+{
+    return owner_pw_state()['locked'] > 0;
+}
+
+/** A wrong owner password from $ip: counted for the account; at the cap, password sign-in pauses. */
+function owner_pw_failed(string $ip): void
+{
+    $nowLocked = json_update(OWNER_FAILS_FILE, function (array $st) {
+        $cut = time() - OWNER_PW_WINDOW;
+        $st['fails'] = array_values(array_filter((array)($st['fails'] ?? []), function ($t) use ($cut) { return (int)$t > $cut; }));
+        $st['fails'][] = time();
+        $st['locked'] = (int)($st['locked'] ?? 0);
+        if ($st['locked'] === 0 && count($st['fails']) >= OWNER_PW_MAX_FAILS) {
+            $st['locked'] = time();
+            return [$st, true];
+        }
+        return [$st, false];
+    });
+    if ($nowLocked) {
+        join_log('OWNER LOCKED password sign-in paused after ' . OWNER_PW_MAX_FAILS . " wrong owner passwords within 24 h, the last from ip=$ip");
+    }
+}
+
+/** Reopen owner password sign-in (owner link, the owner page, the CLI). True if it was paused. */
+function owner_pw_unlock(string $how, string $ip = ''): bool
+{
+    $was = json_update(OWNER_FAILS_FILE, function (array $st) {
+        return [['fails' => [], 'locked' => 0], !empty($st['locked'])];
+    });
+    if ($was) {
+        join_log("OWNER password sign-in reopened ($how)" . ($ip !== '' ? " ip=$ip" : ''));
+    }
+    return $was;
+}
+
 /** "Sign out on all devices": every owner sign-in so far stops working (the owner link and password stay). */
 function owner_signout_all(): void
 {
@@ -1779,10 +2072,7 @@ function usage_sample(): void
         $n = 0;
         $bytes = 0;
         $here = [];
-        foreach ($now as $lk => $count) {
-            if ($count < 1) {
-                continue;
-            }
+        foreach (array_keys($now) as $lk) {   // ListRooms' counts lag a few seconds: ask each room
             $ps = room_people($c, (string)$lk);
             if ($ps === null) {
                 continue;

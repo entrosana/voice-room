@@ -45,6 +45,76 @@ like v1 (the Trusted Web Activity), so v2 installs as an update; minSdk 26.
   button in the card until it is allowed. On brands with their own Autostart switch
   (Xiaomi, Huawei/Honor, Oppo/Realme/OnePlus, Vivo, Asus) an "Open Autostart
   settings" button opens it; that switch can't be read, so the button stays.
+- Rooms (2.7, Gianson 2026-11-11: «can you enable different chat rooms? ... every user, also can
+  have one private voice room with a own password i can not access unless i have the pw»). The
+  join card has a "Room" chooser (hidden while there is only the main room) with join.php
+  `{"rooms": true}`'s list for this caller. 2.8: the web page's drop-down (`RoomPicker.kt`; Gianson:
+  «make it a dropdown but a good one», «scrollable if its more than 4 rooms», «in exe and app also»):
+  a field with the chosen room's name, who is in it (green dot when someone is) and its badges; a
+  panel anchored under it with a check mark on the chosen room, at most 4 rooms in view (fewer when
+  the screen is too short; the page scrolls up first so the panel never covers the field), the rest
+  scrolling with a thin scrollbar and a fade at the bottom; badges drawn as outlined mono spans
+  (`BadgeSpan`) in the web colours. The choice is kept on the phone (main room when it is gone). The password field shows only where the chosen room asks for
+  one (join.php `pw`; an owner room without a password is open to everyone, "Open room: no password
+  needed."); a join sends `room`. Names are unique for guests (409 `name_login` / `name_used`).
+  The owner opens, closes and sets passwords for rooms on the dashboard, not in the app.
+- Private rooms (2.7): one per individual login, account menu "Your private room": create (password
+  twice), link with Share / Copy, change the password (disconnects everyone in it), delete. The
+  password never leaves the phone: `Rooms.kt` `PrivateKey` derives
+  master = PBKDF2-HMAC-SHA256(password, "voice-room-private|" + salt, iter, 32 bytes) with
+  `javax.crypto.Mac` over UTF-8 bytes, auth = base64url(HMAC(master, "auth")) for join.php and
+  key = base64url(HMAC(master, "e2ee")), LiveKit's shared frame key (kept in memory, handed to
+  `VoiceService` without an Intent). Joining asks `{"unlock": id}` for salt and rounds (the app
+  refuses fewer than 100000), shows "Unlocking…" while PBKDF2 runs (1.4 to 2.7 s for 310000 rounds
+  on e14's emulator), then joins with `auth`. E2EE as the web page (livekit-client 2.22.2
+  `ExternalE2EEKeyProvider` + `setKey`): `BaseKeyProvider` shared key, ratchetWindowSize 0 (2.28.1's
+  default is 16), failureTolerance -1, salt "LKFrameEncryptionKey", magic "LK-ROCKS", PBKDF2, frames
+  dropped while not ready. In the room: the room's name (not for the main room) and "End-to-end
+  encrypted"; the notification says "2 people in Games". `app/src/test/.../PrivateKeyTest.kt`
+  (JVM: `gradle testDebugUnitTest`) checks the server side's vectors.
+- Open private rooms (2.8, Gianson: «individual rooms should also be able to be without pw»): a
+  private room may have no password. join.php's `e2ee` (true only for a private room with a
+  password) decides: unlock, PBKDF2 and E2EE only then; an open one is a plain join ("private,
+  open", "Open room: no password needed. Not end-to-end encrypted.", no "End-to-end encrypted" line
+  in the room). "Your private room" says which it is ("Right now your room is open: ..." / "... has a
+  password and is end-to-end encrypted."); an empty password makes it open after a confirmation
+  (`{"private": "set", "open": true}`), "Nothing changed." when it already is; any change disconnects
+  everyone in it. Encrypted rooms are published without RED, as the web page and livekit-client do.
+- Also in 2.8 (Gianson 2026-11-12): a private room's owner can name it («label the chat with a
+  custom name, which is resembled in the link»: "Your private room" → "Save name", join.php
+  `{"private": "name"}`; the link becomes `#movie-night-<id>`, the old one keeps working), and in
+  their own private room (rooms entry `mine`) mute, unmute and remove the others («a individual
+  account can mute and remove members from his chat»): Mute / Remove on the others' rows, Unmute only
+  for whom they muted (`{"mutes": id}`, asked again ~0.7 s after mutes, as the web page), Remove after
+  "Remove <name> from the room?", join.php's message under the room (`{"moderate": ...}`). Never on
+  your own row, never for the site owner in a private room. One namespace for names: a guest may get
+  409 `name_room` ("That name belongs to a room. ..."), `name_used` covers every room.
+- And (2.8, 2026-11-12): every room of join.php's list may carry its `link` ("Copy link to this room"
+  under the picker and in the room; a private room's only for its owner); the owner's row (participant
+  attribute `person` = owner) never gets Mute / Remove; owner rooms can be end-to-end encrypted too
+  (`e2ee`: unlock, PBKDF2, E2EE as a private room); rooms are listed or not (`listed`: an unlisted
+  one shows only to its owner, "Unlisted", and through its link). A new private room is unlisted
+  unless "Show it in the room list for everyone" is ticked; the card switches it later
+  (`{"private": "listed"}`). The picker uses the web page's words: Private · Encrypted / Private ·
+  Open, Encrypted / Password / Open, Unlisted, Yours, and "Nobody in it" / "N people in it".
+- Room links (2.7): `https://voice.entrosana.com/#games` (an owner room's name),
+  `#annas-room-x0123456789` (a private room) or the older `#r=<id>`; the app sends the #part as
+  `want` and chooses the room join.php names (a guest sees a private room only that way), else
+  "That room is closed or no longer exists." Only a link's room is sent as `want` (as the web page;
+  prefs `linkRoom`, kept across app starts for a guest), never a room merely remembered; logging out
+  forgets it, so an unlisted room chosen while logged in drops out of the list.
+- Google (Firebase) only while notifications are on (2.7, Gianson): the manifest switches FCM
+  auto-init and analytics off, so starting the app registers nothing. Switching on fetches a
+  token and turns auto-init on (Firebase keeps it); switching off (or a refused switch-on) turns it
+  off, deletes the token and the Firebase installation. Phones updating with notifications on keep
+  working (auto-init on at start); with them off, the first 2.7 start drops the old registration
+  once (`notify` prefs `fcm27`, retried while `fcmDrop`).
+- Test server (debug builds only): `./build.sh --debug-x86 -Psite=http://10.0.2.2:8791` points the
+  app (join.php, notify.php, updates) at a bench; release builds are fixed to
+  https://voice.entrosana.com. `src/debug/DebugHooks.kt` (`src/release` has empty stand-ins):
+  `am start -n com.entrosana.voiceroom/.DebugJoinActivity --ez fake_voice true` sends a test sound
+  instead of the emulator's silent microphone, `--ez selftest true` checks the key derivation on the
+  device, and in a room the log (tag VoiceRoomDebug) shows every 3 s what arrives from whom.
 - In-app update: the app reads `https://voice.entrosana.com/download/version.json`
   (on start, at most every 30 min, or via "Voice Room x.y · Check for updates" at the bottom), downloads
   the APK, checks its SHA-256 and hands it to PackageInstaller (Android asks to

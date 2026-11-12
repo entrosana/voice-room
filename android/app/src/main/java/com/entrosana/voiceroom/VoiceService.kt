@@ -27,6 +27,9 @@ import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
 import io.livekit.android.audio.AudioSwitchHandler
+import io.livekit.android.e2ee.BaseKeyProvider
+import io.livekit.android.e2ee.E2EEOptions
+import io.livekit.android.e2ee.E2EEState
 import io.livekit.android.events.DisconnectReason
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
@@ -42,6 +45,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import livekit.org.webrtc.FrameCryptorKeyDerivationAlgorithm
 import org.json.JSONObject
 
 /**
@@ -91,6 +95,7 @@ class VoiceService : LifecycleService() {
     private var events: Job? = null
     private var watch: Job? = null
     private var upgrade: Job? = null
+    private var debugStats: Job? = null
     private val mic = Mutex() // one microphone change at a time
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
@@ -122,21 +127,31 @@ class VoiceService : LifecycleService() {
             Voice.phase.value = Voice.Phase.IDLE
             return
         }
+        // a private room: its frame key, from memory (MainActivity derived it from the password)
+        val key = Voice.key
+        Voice.key = null
+        if (Voice.where.value.e2ee && key.isNullOrEmpty()) {
+            Voice.joinMsg.value = Voice.Msg(T.SERVER, true) // never into a private room unencrypted
+            Voice.phase.value = Voice.Phase.IDLE
+            return
+        }
         active = true
-        red = i.getBooleanExtra("red", false)
+        // RED (a backup copy of the previous packet) as join.php says, but never with encryption: the
+        // web page and livekit-client leave it off there too (the SFU can't read encrypted RED blocks)
+        red = i.getBooleanExtra("red", false) && !Voice.where.value.e2ee
         grant = i.getStringExtra("grant").orEmpty()
         hold()
         Voice.phase.value = Voice.Phase.JOINING
         Voice.roomMsg.value = null
         Voice.degraded.value = false
-        val r = createRoom()
+        val r = createRoom(key.takeIf { Voice.where.value.e2ee })
         room = r
         Voice.room = r
         events = lifecycleScope.launch { r.events.collect { onEvent(r, it) } }
         lifecycleScope.launch { connect(r, url, token) }
     }
 
-    private fun createRoom(): Room {
+    private fun createRoom(key: String?): Room {
         val r = LiveKit.create(
             applicationContext,
             options = RoomOptions(
@@ -170,8 +185,30 @@ class VoiceService : LifecycleService() {
             AudioDevice.Speakerphone::class.java,
             AudioDevice.Earpiece::class.java,
         )
+        if (key != null) r.e2eeOptions = E2EEOptions(keyProvider = sharedKey(key))
         return r
     }
+
+    /**
+     * A private room is end-to-end encrypted (2.7): every frame with AES-GCM under a key only the
+     * people with the room's password have. The same settings as the web page, which uses
+     * livekit-client 2.22.2's ExternalE2EEKeyProvider with setKey(key): one shared key (sharedKey),
+     * no ratcheting (ratchetWindowSize 0), a key that fails never thrown away (failureTolerance -1),
+     * the SDKs' salt "LKFrameEncryptionKey" and magic bytes "LK-ROCKS", and PBKDF2 from the key
+     * string to the AES key. (livekit-android 2.28.1's defaults differ in ratchetWindowSize: 16.)
+     * Frames are dropped, never sent in the clear, while the encryption is not ready. Set on the
+     * room after LiveKit.create(): the key provider is native WebRTC code.
+     */
+    private fun sharedKey(key: String) = BaseKeyProvider(
+        ratchetSalt = "LKFrameEncryptionKey",
+        uncryptedMagicBytes = "LK-ROCKS",
+        ratchetWindowSize = 0,
+        enableSharedKey = true,
+        failureTolerance = -1,
+        keyRingSize = 16,
+        discardFrameWhenCryptorNotReady = true,
+        keyDerivationAlgorithm = FrameCryptorKeyDerivationAlgorithm.PBKDF2,
+    ).also { it.setSharedKey(key) }
 
     private suspend fun connect(r: Room, url: String, token: String) {
         try {
@@ -200,6 +237,7 @@ class VoiceService : LifecycleService() {
         Notify.saveGrant(applicationContext, grant) // lets "Tell me when someone joins" register for 30 days
         Notify.refresh(applicationContext) // Firebase may have handed out a new token since
         openMic(r)
+        debugStats = DebugHooks.stats(lifecycleScope, r) // debug builds: what arrives from whom, in the log
         watch = lifecycleScope.launch {
             while (isActive && room === r) {
                 refresh(r)
@@ -240,7 +278,19 @@ class VoiceService : LifecycleService() {
             is RoomEvent.ConnectionQualityChanged ->
                 if (ev.participant === r.localParticipant) adapt(r, ev.quality)
             is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected -> refresh(r)
+            is RoomEvent.TrackE2EEStateEvent -> onEncryption(r, ev)
             else -> {}
+        }
+    }
+
+    /** A private room: the SDK reports per track when encrypting / decrypting starts to work (OK) or
+     *  fails. (With failureTolerance -1, as on the web page, a remote key that doesn't fit is never
+     *  reported: its frames are just dropped, so that person stays silent.) */
+    private fun onEncryption(r: Room, ev: RoomEvent.TrackE2EEStateEvent) {
+        val me = ev.participant === r.localParticipant
+        Log.i(TAG, "e2ee ${if (me) "own microphone" else ev.participant.identity?.value}: ${ev.state}")
+        if (me && (ev.state == E2EEState.ENCRYPTION_FAILED || ev.state == E2EEState.MISSING_KEY || ev.state == E2EEState.INTERNAL_ERROR)) {
+            Voice.roomMsg.value = Voice.Msg(T.E2EE_FAIL, true)
         }
     }
 
@@ -274,6 +324,7 @@ class VoiceService : LifecycleService() {
                 Voice.roomMsg.value = Voice.Msg(T.MIC_BUSY, true)
             } else {
                 setSenderBitrate(r)
+                (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this, it) }
             }
             Voice.muted.value = !lp.isMicrophoneEnabled
         }
@@ -398,9 +449,11 @@ class VoiceService : LifecycleService() {
         events?.cancel()
         watch?.cancel()
         upgrade?.cancel()
+        debugStats?.cancel()
         events = null
         watch = null
         upgrade = null
+        debugStats = null
         if (r != null) {
             runCatching { r.disconnect() }
             // Let the leave message go out before the connection is taken apart.
@@ -415,6 +468,8 @@ class VoiceService : LifecycleService() {
         Voice.roomMsg.value = null
         Voice.output.value = ""
         Voice.outputs.value = emptyList()
+        Voice.where.value = Voice.Where.MAIN
+        Voice.key = null
         shown = ""
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
@@ -466,10 +521,11 @@ class VoiceService : LifecycleService() {
             Log.i(TAG, "audio outputs: $seen")
         }
         val n = 1 + r.remoteParticipants.size
+        val w = Voice.where.value
         val text = when (Voice.phase.value) {
             Voice.Phase.JOINING -> T.CONNECTING
             Voice.Phase.RECONNECTING -> T.RECONNECTING
-            else -> (if (n == 1) "Just you" else "$n people") + " in the room" +
+            else -> (if (n == 1) "Just you" else "$n people") + " in " + (if (w.id == RoomInfo.MAIN) "the room" else w.name) +
                 (if (Voice.muted.value) " · you're muted" else "")
         }
         if (text != shown) {

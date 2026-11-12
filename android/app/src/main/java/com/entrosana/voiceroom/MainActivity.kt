@@ -1,6 +1,8 @@
 package com.entrosana.voiceroom
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -15,6 +17,7 @@ import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.view.View
@@ -26,11 +29,15 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.text.buildSpannedString
+import androidx.core.text.inSpans
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
@@ -38,6 +45,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.livekit.android.room.participant.Participant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -45,8 +53,9 @@ import kotlinx.coroutines.launch
 import org.json.JSONObject
 
 /**
- * The one screen: join (name + room password, or your personal link), the
- * "Log in" corner, and the room with everyone's ring, Mute, output and Leave.
+ * The one screen: join (name + room password, or your personal link; 2.7: which
+ * room), the "Log in" corner (2.7: also your private room), and the room with
+ * everyone's ring, Mute, output and Leave.
  * The room itself lives in VoiceService; this only shows it.
  */
 class MainActivity : AppCompatActivity() {
@@ -58,7 +67,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var logo: LogoView
     private lateinit var joinCard: View
     private lateinit var asLine: TextView
-    private lateinit var pwFields: View
+    private lateinit var nameRow: View
+    private lateinit var roomRow: View
+    private lateinit var roomPicker: RoomPicker
+    private lateinit var roomNote: TextView
+    private lateinit var roomLinkBtn: View
+    private lateinit var pwRow: View
     private lateinit var nameIn: EditText
     private lateinit var pwIn: EditText
     private lateinit var joinBtn: TextView
@@ -84,7 +98,33 @@ class MainActivity : AppCompatActivity() {
     private lateinit var accNew2: EditText
     private lateinit var accountBtn: TextView
     private lateinit var accountMsg: TextView
+    private lateinit var privateCard: View
+    private lateinit var privIntro: TextView
+    private lateinit var privState: TextView
+    private lateinit var privHave: View
+    private lateinit var privName: TextView
+    private lateinit var privLink: TextView
+    private lateinit var privForm: View
+    private lateinit var privPwLabel: TextView
+    private lateinit var privPw: EditText
+    private lateinit var privPw2: EditText
+    private lateinit var privNote: View
+    private lateinit var privSave: TextView
+    private lateinit var privMsg: TextView
+    private lateinit var privInfo: TextView
+    private lateinit var privDelete: View
+    private lateinit var privNameForm: View
+    private lateinit var privNameIn: EditText
+    private lateinit var privNameSave: TextView
+    private lateinit var privNameMsg: TextView
+    private lateinit var privListed: CheckBox
+    private lateinit var privListBtn: TextView
+    private lateinit var scroll: ScrollView
     private lateinit var roomCard: View
+    private lateinit var roomHead: View
+    private lateinit var roomTitle: TextView
+    private lateinit var roomSecure: View
+    private lateinit var roomCopyBtn: View
     private lateinit var status: TextView
     private lateinit var people: LinearLayout
     private lateinit var muteBtn: TextView
@@ -106,27 +146,38 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bgBtn: TextView
     private lateinit var autoBtn: TextView
 
-    private class Row(val view: View, val ring: RingView, val name: TextView, val state: TextView) {
+    private class Row(
+        val view: View, val ring: RingView, val name: TextView, val state: TextView,
+        val acts: View, val actMute: TextView, val actKick: TextView,
+    ) {
         var key = ""
         var initials = ""
         var speaking: Boolean? = null
         var muted: Boolean? = null
+        var identity = ""
+        var display = ""
+        var acting = "" // what the row's Mute / Remove show now (2.8, your own private room)
     }
+
+    // 2.8: in your own private room you mute and remove the others (join.php "moderate"); you may
+    // unmute only those you muted (join.php "mutes", asked again ~0.7 s after mutes, as the web page)
+    private var modMuted: Set<String> = emptySet()
+    private var modAsk: Job? = null
 
     private val rows = LinkedHashMap<String, Row>()
     private val roomLvl = FloatArray(Meter.HALF)
     private var ticker: Job? = null
     private var muteShown: Boolean? = null
 
-    private class Pending(val login: String?, val name: String, val password: String)
+    private class Pending(val login: String?, val name: String, val password: String, val room: RoomInfo)
 
     private val OWNER = "owner" // join.php's login for the owner (person "owner", vr_owner cookie)
 
     private var pending: Pending? = null
     private var micBlocked = false
 
-    /** Outside the room one card shows at a time: join, log in, choose a password, or name / password. */
-    private enum class Card { JOIN, LOGIN, SETUP, ACCOUNT }
+    /** Outside the room one card shows at a time: join, log in, choose a password, name / password, or your private room. */
+    private enum class Card { JOIN, LOGIN, SETUP, ACCOUNT, PRIVATE }
 
     private var card = Card.JOIN
 
@@ -143,6 +194,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private var setupKey: String? = null // the personal link a password is being chosen with
+
+    // rooms (2.7): join.php "rooms" for the current caller; empty while not known
+    private var rooms: List<RoomInfo> = emptyList()
+    private var roomsFor: String? = null // whose list it is: the login, "" for a guest
+    private var roomsSeq = 0
+    private var linkWant: String? = null // a room link's token waiting for join.php to say which room it means
+    private var wasInRoom = false
+    private var joinAfterList = false // Join was tapped before the list came: join once it is there
+    // your private room (2.7): as join.php "private get" says; null = none (or not known yet)
+    private var own: OwnRoom? = null
+    private var ownKnown = false
+    private var ownIter = 0
 
     private val askPerms = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (hasMic()) {
@@ -163,6 +226,7 @@ class MainActivity : AppCompatActivity() {
         if (nameIn.text.isEmpty()) nameIn.setText(prefs.name)
         renderAccount()
         renderQuality()
+        renderRoomHead()
         if (savedInstanceState == null) takeLink(intent)
         ContextCompat.registerReceiver(this, installStatus, IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
 
@@ -188,6 +252,7 @@ class MainActivity : AppCompatActivity() {
                 launch { Voice.degraded.collect { renderQuality() } }
                 launch { Voice.output.collect { renderOutput() } }
                 launch { Voice.outputs.collect { renderOutput() } }
+                launch { Voice.where.collect { renderRoomHead() } }
             }
         }
     }
@@ -201,6 +266,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         if (Voice.phase.value == Voice.Phase.IDLE && System.currentTimeMillis() - lastCheck > 30 * 60 * 1000L) checkUpdate(false)
+        if (Voice.phase.value == Voice.Phase.IDLE) loadRooms() // the owner may have opened or closed rooms meanwhile
         // 2.6: notifications on but the app may not run in the background: ask once by itself
         // (also right after updating from 2.5), afterwards the card's button asks again
         if (Notify.available(this) && Notify.isOn(this) && !Notify.background(this) && !Notify.askedBackground(this)) {
@@ -217,6 +283,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        roomPicker.close() // a popup must not outlive its window
         stopTicker()
         Meters.clear()
     }
@@ -232,7 +299,13 @@ class MainActivity : AppCompatActivity() {
         logo = findViewById(R.id.logo)
         joinCard = findViewById(R.id.joinCard)
         asLine = findViewById(R.id.asLine)
-        pwFields = findViewById(R.id.pwFields)
+        nameRow = findViewById(R.id.nameRow)
+        roomRow = findViewById(R.id.roomRow)
+        // 2.8: the web page's drop-down (RoomPicker.kt); opening it asks for fresh head counts
+        roomPicker = RoomPicker(this, findViewById(R.id.roomField), findViewById(R.id.scroll), onOpen = { loadRooms() }, onChoose = { chooseRoom(it) })
+        roomNote = findViewById(R.id.roomNote)
+        roomLinkBtn = findViewById(R.id.roomLinkBtn)
+        pwRow = findViewById(R.id.pwRow)
         nameIn = findViewById(R.id.name)
         pwIn = findViewById(R.id.password)
         joinBtn = findViewById(R.id.joinBtn)
@@ -258,7 +331,33 @@ class MainActivity : AppCompatActivity() {
         accNew2 = findViewById(R.id.accNew2)
         accountBtn = findViewById(R.id.accountBtn)
         accountMsg = findViewById(R.id.accountMsg)
+        privateCard = findViewById(R.id.privateCard)
+        privIntro = findViewById(R.id.privIntro)
+        privState = findViewById(R.id.privState)
+        privHave = findViewById(R.id.privHave)
+        privName = findViewById(R.id.privName)
+        privLink = findViewById(R.id.privLink)
+        privForm = findViewById(R.id.privForm)
+        privPwLabel = findViewById(R.id.privPwLabel)
+        privPw = findViewById(R.id.privPw)
+        privPw2 = findViewById(R.id.privPw2)
+        privNote = findViewById(R.id.privNote)
+        privSave = findViewById(R.id.privSave)
+        privMsg = findViewById(R.id.privMsg)
+        privInfo = findViewById(R.id.privInfo)
+        privDelete = findViewById(R.id.privDelete)
+        privNameForm = findViewById(R.id.privNameForm)
+        privNameIn = findViewById(R.id.privNameIn)
+        privNameSave = findViewById(R.id.privNameSave)
+        privNameMsg = findViewById(R.id.privNameMsg)
+        privListed = findViewById(R.id.privListed)
+        privListBtn = findViewById(R.id.privListBtn)
+        scroll = findViewById(R.id.scroll)
         roomCard = findViewById(R.id.roomCard)
+        roomHead = findViewById(R.id.roomHead)
+        roomTitle = findViewById(R.id.roomTitle)
+        roomSecure = findViewById(R.id.roomSecure)
+        roomCopyBtn = findViewById(R.id.roomCopyBtn)
         status = findViewById(R.id.status)
         people = findViewById(R.id.people)
         muteBtn = findViewById(R.id.muteBtn)
@@ -299,6 +398,21 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.loginCancel).setOnClickListener { showCard(Card.JOIN) }
         findViewById<View>(R.id.setupCancel).setOnClickListener { setupKey = null; showCard(Card.JOIN) }
         findViewById<View>(R.id.accountCancel).setOnClickListener { showCard(Card.JOIN) }
+        roomLinkBtn.setOnClickListener { chosen().let { copyRoomLink(it.name, it.link, false) } }
+        roomCopyBtn.setOnClickListener { Voice.where.value.let { copyRoomLink(it.name, it.link, true) } }
+        privListBtn.setOnClickListener { onListToggle() }
+        privSave.setOnClickListener { onPrivateSave() }
+        privPw2.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_GO) { onPrivateSave(); true } else false
+        }
+        findViewById<View>(R.id.privShare).setOnClickListener { sharePrivate() }
+        findViewById<View>(R.id.privCopy).setOnClickListener { copyPrivate() }
+        privDelete.setOnClickListener { askDeletePrivate() }
+        privNameSave.setOnClickListener { onPrivateName() }
+        privNameIn.setOnEditorActionListener { _, id, _ ->
+            if (id == EditorInfo.IME_ACTION_DONE) { onPrivateName(); true } else false
+        }
+        findViewById<View>(R.id.privCancel).setOnClickListener { showCard(Card.JOIN) }
         muteBtn.setOnClickListener { VoiceService.send(this, VoiceService.ACTION_MUTE) }
         micBtn.setOnClickListener { pickMic() }
         leaveBtn.setOnClickListener { VoiceService.send(this, VoiceService.ACTION_LEAVE) }
@@ -325,9 +439,17 @@ class MainActivity : AppCompatActivity() {
         acctBtn.text = if (inn) name ?: "Logged in" else "Log in"
         acctBtn.setTextColor(getColor(if (inn) R.color.seal else R.color.ink))
         asLine.visibility = if (inn) View.VISIBLE else View.GONE
-        pwFields.visibility = if (inn) View.GONE else View.VISIBLE
         asLine.text = SpannableStringBuilder("Joining as ")
             .append(name ?: "yourself", StyleSpan(Typeface.BOLD), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        renderJoin()
+    }
+
+    /** Logged in or out, or as someone else: the rooms (and their passwords) are another list now. */
+    private fun accountChanged() {
+        rooms = emptyList()
+        roomsFor = null
+        renderAccount()
+        loadRooms()
     }
 
     private fun showCard(c: Card) {
@@ -338,6 +460,7 @@ class MainActivity : AppCompatActivity() {
         loginCard.visibility = if (c == Card.LOGIN) View.VISIBLE else View.GONE
         setupCard.visibility = if (c == Card.SETUP) View.VISIBLE else View.GONE
         accountCard.visibility = if (c == Card.ACCOUNT) View.VISIBLE else View.GONE
+        privateCard.visibility = if (c == Card.PRIVATE) View.VISIBLE else View.GONE
     }
 
     private fun showLogin(name: String? = null, note: String? = null) {
@@ -378,10 +501,12 @@ class MainActivity : AppCompatActivity() {
         PopupMenu(this, acctBtn).apply {
             // the owner changes name and password on the dashboard, which opens in the browser
             menu.add(0, 1, 0, if (owner) "Owner dashboard" else "Name and password")
-            menu.add(0, 2, 1, "Log out")
+            if (!owner) menu.add(0, 3, 1, "Your private room") // 2.7: one per individual login, not the owner's
+            menu.add(0, 2, 2, "Log out")
             setOnMenuItemClickListener { item ->
                 when {
                     item.itemId == 2 -> logout()
+                    item.itemId == 3 -> showPrivate()
                     owner -> open(Site.BASE + "/owner")
                     else -> showAccount()
                 }
@@ -394,7 +519,8 @@ class MainActivity : AppCompatActivity() {
     private fun logout() {
         val token = Login.token
         Login.set(prefs, null, null, false)
-        renderAccount()
+        prefs.linkRoom = "" // the next list without it: the remembered room stays only if it is listed
+        accountChanged()
         setupKey = null
         showCard(Card.JOIN) // back to the public front door, whatever card was open
         Voice.joinMsg.value = null
@@ -418,7 +544,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val j = Api.post(Site.JOIN, JSONObject().put("user", user).put("password", password).put("remember", loginRemember.isChecked))
                 Login.set(prefs, j.optString("login"), j.optString("name"), loginRemember.isChecked)
-                renderAccount()
+                accountChanged()
                 loginPw.setText("")
                 commitAutofill()
                 showCard(Card.JOIN)
@@ -449,7 +575,7 @@ class MainActivity : AppCompatActivity() {
                 newPw.setText("")
                 newPw2.setText("")
                 Login.set(prefs, j.optString("login"), j.optString("name"), setupRemember.isChecked)
-                renderAccount()
+                accountChanged()
                 commitAutofill()
                 showCard(Card.JOIN)
                 Voice.joinMsg.value = Voice.Msg(T.PW_SAVED, false)
@@ -501,10 +627,7 @@ class MainActivity : AppCompatActivity() {
                 Voice.joinMsg.value = Voice.Msg(if (pwChanged) T.SAVED_PW else T.SAVED, false)
             } catch (e: ApiError) {
                 if (e.status == 401 && e.code == "login") {
-                    Login.set(prefs, null, null, false)
-                    renderAccount()
-                    showCard(Card.JOIN)
-                    Voice.joinMsg.value = Voice.Msg(T.LOGGED_OUT, true)
+                    loggedOut()
                 } else {
                     say(
                         accountMsg,
@@ -553,12 +676,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** https://voice.entrosana.com/#k=... (a personal link) or, 2.7, a room's link: #games (an owner
+     *  room by its name), #annas-room-x0123456789 (a private room), or the older #r=<id>. */
     private fun takeLink(i: Intent?) {
         val u = i?.data ?: return
-        if (u.host != Site.HOST) return
-        val key = Regex("(?:^|&)k=([A-Za-z0-9_-]{20,64})").find(u.fragment.orEmpty())?.groupValues?.get(1) ?: return
+        if (u.host != Site.LINK_HOST && u.host != Site.HOST) return
+        val frag = u.fragment.orEmpty()
+        val key = Regex("(?:^|&)k=([A-Za-z0-9_-]{20,64})").find(frag)?.groupValues?.get(1)
+        val room = if (key == null) Rooms.linkToken(frag) else null // #games, #annas-room-x0123456789, #r=<id>
+        if (key == null && room == null) return
         i.data = null
-        openLink(key)
+        if (key != null) openLink(key) else openRoomLink(room!!)
     }
 
     /** Lets the phone's password manager offer to save what was just typed. */
@@ -568,21 +696,30 @@ class MainActivity : AppCompatActivity() {
 
     private fun onJoin() {
         if (Voice.phase.value != Voice.Phase.IDLE) return
+        if (roomsFor != caller() && prefs.room != RoomInfo.MAIN) {
+            // the list isn't here (yet): ask for it first, so Join never goes to the main room instead of the chosen one
+            joinAfterList = true
+            Voice.joinMsg.value = Voice.Msg(T.CHECKING, false)
+            loadRooms()
+            return
+        }
         val login = Login.token
+        val room = chosen()
         val name = nameIn.text.toString().trim()
-        val pw = pwIn.text.toString()
+        val needPw = room.pw // only where the room asks this caller (open rooms: nobody)
+        val pw = if (needPw) pwIn.text.toString() else ""
         if (login == null) {
             if (name.isEmpty() || name.length > 32) {
                 Voice.joinMsg.value = Voice.Msg(T.BAD_NAME, true)
                 nameIn.requestFocus()
                 return
             }
-            if (pw.isEmpty()) {
-                pwIn.requestFocus()
-                return
-            }
         }
-        pending = Pending(login, name, pw)
+        if (needPw && pw.isEmpty()) {
+            pwIn.requestFocus()
+            return
+        }
+        pending = Pending(login, name, pw, room)
         micBlocked = false
         val need = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (!prefs.askedOptional) {
@@ -598,40 +735,63 @@ class MainActivity : AppCompatActivity() {
         val p = pending ?: return
         pending = null
         busy(true)
-        Voice.joinMsg.value = Voice.Msg(T.CHECKING, false)
+        // a locked private room: its password becomes the proof for join.php and the frame key, here (PBKDF2, ~1 s)
+        Voice.joinMsg.value = Voice.Msg(if (p.room.e2ee) T.UNLOCKING else T.CHECKING, false)
         lifecycleScope.launch {
-            val body = JSONObject().put("device", prefs.device)
+            val body = JSONObject().put("device", prefs.device).put("room", p.room.id)
             when {
                 p.login == OWNER -> body.put("owner", true) // signed in as owner: the cookie proves it
                 p.login != null -> body.put("login", p.login)
-                else -> body.put("name", p.name).put("password", p.password)
+                else -> body.put("name", p.name)
             }
+            var key: String? = null
             val j = try {
+                if (p.room.e2ee) { // an open private room (2.8): a plain join, no key
+                    val k = Rooms.unlock(p.room.id, p.password)
+                    body.put("auth", k.auth) // the password itself never leaves the phone
+                    key = k.key
+                } else if (p.password.isNotEmpty()) {
+                    body.put("password", p.password)
+                }
                 Api.post(Site.JOIN, body)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: ApiError) {
                 busy(false)
                 if (e.status == 401 && e.code == "login") {
                     // revoked, or the owner gave a new link: log out and offer the other ways in
-                    Login.set(prefs, null, null, false)
-                    Cookies.clear()
-                    renderAccount()
-                    Voice.joinMsg.value = Voice.Msg(T.LOGGED_OUT, true)
+                    loggedOut()
                 } else {
                     Voice.joinMsg.value = Voice.Msg(
                         when {
+                            e.status == 404 && e.code == "room" -> T.ROOM_GONE
                             e.status == 401 -> T.WRONG_PW
                             e.status == 429 -> T.LIMITED
                             e.status == 400 && e.code == "name" -> T.BAD_NAME
+                            e.status == 409 && e.code == "name_login" -> T.NAME_LOGIN // guests only: names are unique
+                            e.status == 409 && e.code == "name_used" -> T.NAME_USED
+                            e.status == 409 && e.code == "name_room" -> T.NAME_ROOM
                             else -> T.SERVER
                         },
                         true,
                     )
                     if (e.status == 401) pwIn.selectAll()
+                    if (e.status == 409 || (e.status == 400 && e.code == "name")) {
+                        nameIn.requestFocus()
+                        nameIn.selectAll()
+                    }
+                    if (e.status == 404) loadRooms() // closed or deleted meanwhile: the list without it
                 }
                 return@launch
             } catch (e: Exception) {
                 busy(false)
                 Voice.joinMsg.value = Voice.Msg(T.NETWORK, true)
+                return@launch
+            }
+            // never into an end-to-end encrypted room without the key, nor unencrypted into one meant to be
+            if (j.optBoolean("e2ee") != (key != null)) {
+                busy(false)
+                Voice.joinMsg.value = Voice.Msg(T.SERVER, true)
                 return@launch
             }
             if (p.login != null) {
@@ -642,10 +802,17 @@ class MainActivity : AppCompatActivity() {
             }
             Voice.joinMsg.value = null
             commitAutofill() // the phone's password manager may offer to save the room password
+            Voice.where.value = Voice.Where(
+                j.optString("room_id", p.room.id), j.optString("room_name", p.room.name), key != null,
+                mine = p.room.mine && p.login != null && p.login != OWNER, // your own private room: you moderate it
+                link = p.room.link,
+            )
+            Voice.key = key // in memory, for VoiceService (not in the Intent)
             Voice.phase.value = Voice.Phase.JOINING // the room shows at once; the service takes over
             try {
                 VoiceService.join(this@MainActivity, j)
             } catch (e: Exception) {
+                Voice.key = null
                 Voice.phase.value = Voice.Phase.IDLE
                 Voice.joinMsg.value = Voice.Msg(T.CONNECT_FAIL, true)
             }
@@ -667,6 +834,400 @@ class MainActivity : AppCompatActivity() {
 
     private fun open(url: String) {
         runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
+
+    /** The server no longer knows this device's login (revoked, a new link, logged out elsewhere). */
+    private fun loggedOut() {
+        Login.set(prefs, null, null, false)
+        prefs.linkRoom = ""
+        Cookies.clear()
+        accountChanged()
+        showCard(Card.JOIN)
+        Voice.joinMsg.value = Voice.Msg(T.LOGGED_OUT, true)
+    }
+
+    // ---------------------------------------------------------- rooms (2.7)
+
+    private fun caller() = Login.token.orEmpty()
+
+    private fun roomList() = if (roomsFor == caller()) rooms else emptyList()
+
+    /** Where Join goes: the room chosen last while the list has it, else the main room. */
+    private fun chosen(): RoomInfo {
+        val list = roomList()
+        return list.firstOrNull { it.id == prefs.room } ?: list.firstOrNull { it.id == RoomInfo.MAIN } ?: RoomInfo.main(Login.token == null)
+    }
+
+    /** Asks join.php which rooms this caller may choose from (a guest also gets the room of a link). */
+    private fun loadRooms() {
+        val login = Login.token
+        val seq = ++roomsSeq
+        val link = linkWant
+        // only a link's room is asked for ("want"), never a room merely remembered (as the web page)
+        val want = link ?: prefs.linkRoom.ifEmpty { null }
+        lifecycleScope.launch {
+            val got = try {
+                Rooms.list(login, login == OWNER, want)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                null // offline: keep what was there; Join says so if it can't reach the server either
+            }
+            if (seq != roomsSeq || Login.token != login) return@launch // a newer question is on its way
+            if (got != null) {
+                rooms = got.rooms
+                roomsFor = login.orEmpty()
+                if (link != null && linkWant == link) { // a room link: join.php says which room it means
+                    linkWant = null
+                    val id = got.want?.takeIf { w -> rooms.any { it.id == w } }
+                    if (id != null) {
+                        prefs.room = id
+                        prefs.linkRoom = id // kept across app starts (a guest has no logout)
+                    } else if (Voice.phase.value == Voice.Phase.IDLE) {
+                        Voice.joinMsg.value = Voice.Msg(T.ROOM_GONE, true)
+                    }
+                }
+                if (prefs.room != RoomInfo.MAIN && rooms.none { it.id == prefs.room }) {
+                    prefs.room = RoomInfo.MAIN // closed, deleted, or not for this caller: back to the main room
+                }
+                if (prefs.linkRoom.isNotEmpty() && rooms.none { it.id == prefs.linkRoom }) prefs.linkRoom = "" // gone
+            }
+            renderJoin()
+            if (joinAfterList) {
+                joinAfterList = false
+                if (got != null) {
+                    Voice.joinMsg.value = null
+                    onJoin()
+                } else {
+                    Voice.joinMsg.value = Voice.Msg(T.NETWORK, true)
+                }
+            }
+        }
+    }
+
+    /** A room's link: join.php resolves its token ("want"), then that room is chosen. */
+    private fun openRoomLink(token: String) {
+        linkWant = token
+        if (Voice.phase.value == Voice.Phase.IDLE) {
+            showCard(Card.JOIN)
+            Voice.joinMsg.value = null
+        }
+        loadRooms()
+    }
+
+    /** The join card for the chosen room: the picker (when there is more than the main room), and the
+     *  password field only when that room asks this caller for one (since 2026-11-11 an owner room
+     *  without a password is open to everyone, guests too). */
+    private fun renderJoin() {
+        val guest = Login.token == null
+        val r = chosen()
+        roomRow.visibility = if (roomList().size > 1) View.VISIBLE else View.GONE
+        roomPicker.render(roomList(), r)
+        val note = when {
+            r.private -> if (r.e2ee) T.PRIV_NOTE else T.OPEN_PRIV_NOTE
+            r.e2ee -> T.ENC_NOTE // an owner room made encrypted (2.8)
+            r.kind == "owner" && !r.own -> T.OPEN_ROOM
+            else -> null
+        }
+        say(roomNote, note.takeIf { roomRow.visibility == View.VISIBLE })
+        roomLinkBtn.visibility = if (r.link != null) View.VISIBLE else View.GONE // 2.8: a private room's only for its owner
+        nameRow.visibility = if (guest) View.VISIBLE else View.GONE
+        pwRow.visibility = if (r.pw) View.VISIBLE else View.GONE
+    }
+
+    /** A room's link to the clipboard (2.8): the one chosen, or the one you are in. */
+    private fun copyRoomLink(name: String, link: String?, inRoom: Boolean) {
+        if (link == null) return
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voice Room link", link))
+        val m = Voice.Msg(T.linkCopied(name), false)
+        if (inRoom) Voice.roomMsg.value = m else Voice.joinMsg.value = m
+    }
+
+    private fun chooseRoom(r: RoomInfo) {
+        prefs.room = r.id
+        if (Voice.joinMsg.value?.error == true) Voice.joinMsg.value = null
+        renderJoin()
+        if (pwRow.visibility == View.VISIBLE && Login.token != null) pwIn.requestFocus()
+    }
+
+    /** In the room: its name, unless it is the main room; a private room also says it is encrypted. */
+    private fun renderRoomHead() {
+        val w = Voice.where.value
+        roomHead.visibility = if (w.id != RoomInfo.MAIN) View.VISIBLE else View.GONE
+        roomTitle.text = w.name
+        roomSecure.visibility = if (w.e2ee) View.VISIBLE else View.GONE
+        roomCopyBtn.visibility = if (w.link != null) View.VISIBLE else View.GONE
+    }
+
+    // ------------------------------------------------ moderating your own private room (2.8)
+
+    private fun moderating() = Voice.where.value.mine && Login.token.let { it != null && it != OWNER } &&
+        (Voice.phase.value == Voice.Phase.LIVE || Voice.phase.value == Voice.Phase.RECONNECTING)
+
+    /** Whom you muted (the only ones you may unmute), asked again shortly after mutes and unmutes. */
+    private fun askMutesSoon(wait: Long = 700) {
+        if (!moderating()) return
+        modAsk?.cancel()
+        modAsk = lifecycleScope.launch {
+            delay(wait)
+            val login = Login.token ?: return@launch
+            val room = Voice.where.value.id
+            val got = try {
+                Rooms.mutes(login, room)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                return@launch // keep the last list
+            }
+            if (Voice.where.value.id == room) modMuted = got // the rows follow on the next tick
+        }
+    }
+
+    /** Mute, unmute or remove someone in your own private room; join.php's message under the room. */
+    private fun moderate(r: Row, action: String) {
+        val login = Login.token ?: return
+        if (!moderating()) return
+        val room = Voice.where.value.id
+        val identity = r.identity
+        r.actMute.isEnabled = false
+        r.actKick.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val (ok, message) = Rooms.moderate(login, room, action, identity)
+                Voice.roomMsg.value = message.ifEmpty { if (ok) null else T.DIDNT_WORK }?.let { Voice.Msg(it, !ok) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                Voice.roomMsg.value = Voice.Msg(if (e.status == 429) T.LIMITED else T.DIDNT_WORK, true)
+            } catch (e: Exception) {
+                Voice.roomMsg.value = Voice.Msg(T.NETWORK, true)
+            }
+            r.actMute.isEnabled = true
+            r.actKick.isEnabled = true
+            askMutesSoon()
+        }
+    }
+
+    // ---------------------------------------------------- your private room (2.7)
+
+    private fun showPrivate() {
+        val login = Login.token ?: return
+        showCard(Card.PRIVATE)
+        own = null
+        ownKnown = false
+        privPw.setText("")
+        privPw2.setText("")
+        privNameIn.setText("")
+        privListed.isChecked = false // a new private room is unlisted unless ticked
+        say(privInfo, null)
+        say(privNameMsg, null)
+        renderPrivate()
+        say(privMsg, T.CHECKING)
+        lifecycleScope.launch {
+            try {
+                val (room, iter) = Rooms.own(login)
+                own = room
+                ownIter = iter
+                ownKnown = true
+                privNameIn.setText(room?.label.orEmpty()) // its own name; empty: "<your name>'s room"
+                say(privMsg, null)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") { loggedOut(); return@launch }
+                say(privMsg, if (e.status == 429) T.LIMITED else T.SERVER, true)
+            } catch (e: Exception) {
+                say(privMsg, T.NETWORK, true)
+            }
+            renderPrivate()
+        }
+    }
+
+    private fun renderPrivate() {
+        val r = own
+        privIntro.text = T.PRIV_ABOUT
+        // 2.8: with or without a password, in the room list or only via its link
+        privState.text = (if (r?.open == true) T.PRIV_IS_OPEN else T.PRIV_IS_LOCKED) + " " +
+            (if (r?.listed == true) T.PRIV_IS_LISTED else T.PRIV_IS_UNLISTED)
+        privListed.visibility = if (r == null) View.VISIBLE else View.GONE // chosen when creating it; then the switch
+        privListBtn.text = if (r?.listed == true) T.PRIV_UNLIST else T.PRIV_LIST
+        privState.visibility = if (r != null) View.VISIBLE else View.GONE
+        privHave.visibility = if (r != null) View.VISIBLE else View.GONE
+        if (r != null) {
+            privName.text = buildSpannedString {
+                append(r.name)
+                r.people?.let { n -> inSpans(ForegroundColorSpan(getColor(R.color.muted))) { append(" · " + T.inIt(n)) } }
+            }
+            privName.setCompoundDrawablesRelativeWithIntrinsicBounds(if (r.open) 0 else R.drawable.ic_lock, 0, 0, 0)
+            privLink.text = r.link
+        }
+        privNameForm.visibility = if (r != null) View.VISIBLE else View.GONE // 2.8: name it
+        privNameIn.hint = "${Login.name?.takeIf { it.isNotBlank() } ?: "Your"}'s room"
+        privForm.visibility = if (ownKnown) View.VISIBLE else View.GONE
+        privPwLabel.text = when {
+            r == null -> "Password for your room (empty: an open room)"
+            r.open -> "Password (empty: it stays open)"
+            else -> "New password (empty: make it open)"
+        }
+        privNote.visibility = if (r != null) View.VISIBLE else View.GONE
+        privSave.text = if (r == null) "Create private room" else "Save"
+        privDelete.visibility = if (r != null) View.VISIBLE else View.GONE
+    }
+
+    /** Its own name (2.8; Gianson: «label the chat with a custom name, which is resembled in the link»):
+     *  in the room list and in its link (the old link keeps working); empty: "<your name>'s room". */
+    private fun onPrivateName() {
+        val login = Login.token ?: return
+        if (own == null) return
+        val name = privNameIn.text.toString().trim()
+        if (name.length > 32) { say(privNameMsg, T.BAD_ROOM_NAME, true); privNameIn.requestFocus(); return }
+        say(privNameMsg, T.CHECKING)
+        privNameSave.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val room = Rooms.nameOwn(login, name)
+                own = room
+                privNameIn.setText(room.label)
+                renderPrivate()
+                say(privNameMsg, T.privNamed(room.name))
+                loadRooms() // the picker shows the new name
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") { privNameSave.isEnabled = true; loggedOut(); return@launch }
+                say(privNameMsg, e.body.optString("message").ifEmpty { if (e.status == 429) T.LIMITED else T.SERVER }, true)
+                privNameIn.selectAll()
+            } catch (e: Exception) {
+                say(privNameMsg, T.NETWORK, true)
+            }
+            privNameSave.isEnabled = true
+        }
+    }
+
+    /** Create the room, give it a new password, or (2.8, empty password) make it open: salt and PBKDF2
+     *  here, only the proof goes out. Open means anyone with the link, not encrypted: asked first. */
+    private fun onPrivateSave() {
+        val login = Login.token ?: return
+        if (!ownKnown) return
+        val pw = privPw.text.toString()
+        if (pw != privPw2.text.toString()) { say(privMsg, T.PW_MISMATCH, true); privPw2.selectAll(); return }
+        if (pw.isEmpty()) {
+            if (own?.open == true) { say(privInfo, null); say(privMsg, T.NOTHING_CHANGED); return }
+            MaterialAlertDialogBuilder(this)
+                .setMessage(T.PRIV_ASK_OPEN)
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Make it open") { _, _ -> savePrivate(login, "") }
+                .show()
+            return
+        }
+        savePrivate(login, pw)
+    }
+
+    private fun savePrivate(login: String, pw: String) {
+        val before = own // null: a new room
+        val creating = before == null
+        say(privInfo, null)
+        say(privMsg, if (creating) "Creating…" else "Saving…")
+        privSave.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val room = Rooms.setOwn(login, pw, ownIter, listed = creating && privListed.isChecked)
+                own = room
+                privPw.setText("")
+                privPw2.setText("")
+                if (creating) prefs.room = room.id // Join goes there next
+                say(privMsg, null)
+                say(
+                    privInfo,
+                    when {
+                        pw.isEmpty() -> if (creating) T.PRIV_MADE_OPEN else T.PRIV_NOW_OPEN
+                        creating -> T.PRIV_CREATED
+                        before?.open == true -> T.PRIV_LOCKED
+                        else -> T.PRIV_CHANGED
+                    },
+                )
+                scroll.post { scroll.smoothScrollTo(0, privateCard.top) } // the link and what happened, at large text too
+                loadRooms()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") { privSave.isEnabled = true; loggedOut(); return@launch }
+                say(privMsg, if (e.status == 429) T.LIMITED else T.SERVER, true)
+            } catch (e: Exception) {
+                say(privMsg, T.NETWORK, true)
+            }
+            privSave.isEnabled = true
+            renderPrivate()
+        }
+    }
+
+    /** In the room list for everyone, or only for people with its link (2.8). */
+    private fun onListToggle() {
+        val login = Login.token ?: return
+        val r = own ?: return
+        privListBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val room = Rooms.listOwn(login, !r.listed)
+                own = room
+                renderPrivate()
+                say(privInfo, if (room.listed) T.PRIV_LISTED_NOW else T.PRIV_UNLISTED_NOW)
+                loadRooms()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") { privListBtn.isEnabled = true; loggedOut(); return@launch }
+                say(privInfo, if (e.status == 429) T.LIMITED else T.SERVER, true)
+            } catch (e: Exception) {
+                say(privInfo, T.NETWORK, true)
+            }
+            privListBtn.isEnabled = true
+        }
+    }
+
+    private fun sharePrivate() {
+        val link = own?.link?.takeIf { it.isNotEmpty() } ?: return
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+        runCatching { startActivity(Intent.createChooser(send, "Share the link to your private room")) }
+    }
+
+    private fun copyPrivate() {
+        val link = own?.link?.takeIf { it.isNotEmpty() } ?: return
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("Voice Room link", link))
+        say(privInfo, T.COPIED)
+    }
+
+    private fun askDeletePrivate() {
+        if (own == null) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Delete your private room?")
+            .setMessage("Everyone in it is disconnected, and its link stops working.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Delete") { _, _ -> deletePrivate() }
+            .show()
+    }
+
+    private fun deletePrivate() {
+        val login = Login.token ?: return
+        say(privMsg, T.CHECKING)
+        privDelete.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                Rooms.deleteOwn(login)
+                own = null
+                say(privMsg, T.PRIV_DELETED)
+                loadRooms() // gone from the picker; chosen, it falls back to the main room
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                if (e.status == 401 && e.code == "login") { privDelete.isEnabled = true; loggedOut(); return@launch }
+                say(privMsg, if (e.status == 429) T.LIMITED else T.SERVER, true)
+            } catch (e: Exception) {
+                say(privMsg, T.NETWORK, true)
+            }
+            privDelete.isEnabled = true
+            renderPrivate()
+        }
     }
 
     // ------------------------------------------------------- in-app update
@@ -808,10 +1369,14 @@ class MainActivity : AppCompatActivity() {
         topbar.visibility = if (inRoom) View.GONE else View.VISIBLE // log in / out only outside the room
         roomCard.visibility = if (inRoom) View.VISIBLE else View.GONE
         if (inRoom) {
-            for (v in listOf(joinCard, loginCard, setupCard, accountCard)) v.visibility = View.GONE
+            roomPicker.close()
+            for (v in listOf(joinCard, loginCard, setupCard, accountCard, privateCard)) v.visibility = View.GONE
         } else {
             showCard(card)
+            if (wasInRoom) loadRooms() // back from a room: who is where now
         }
+        wasInRoom = inRoom
+        renderRoomHead()
         updateCard.visibility = if (!inRoom && (offer != null || updating)) View.VISIBLE else View.GONE
         renderVersion()
         renderNotify()
@@ -824,7 +1389,10 @@ class MainActivity : AppCompatActivity() {
                 volumeControlStream = AudioManager.USE_DEFAULT_STREAM_TYPE
             }
             Voice.Phase.JOINING -> setStatus(T.CONNECTING, false)
-            Voice.Phase.LIVE -> setStatus(T.CONNECTED, true)
+            Voice.Phase.LIVE -> {
+                setStatus(T.CONNECTED, true)
+                askMutesSoon(0) // your own private room: whom you muted (none yet, or from before a reconnect)
+            }
             Voice.Phase.RECONNECTING -> setStatus(T.RECONNECTING, false)
         }
         if (inRoom) {
@@ -873,7 +1441,7 @@ class MainActivity : AppCompatActivity() {
             if (m != null && !muted) {
                 for (k in 0 until Meter.HALF) if (m.lvl[k] > roomLvl[k]) roomLvl[k] = m.lvl[k]
             }
-            bindRow(row, name, p === lp, muted, p.isSpeaking && !muted, m)
+            bindRow(row, id, name, p === lp, muted, p.isSpeaking && !muted, m, p.attributes["person"] == "owner")
             if (people.getChildAt(i) !== row.view) {
                 (row.view.parent as? ViewGroup)?.removeView(row.view)
                 people.addView(row.view, i)
@@ -890,10 +1458,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun makeRow(): Row {
         val v = layoutInflater.inflate(R.layout.row_person, people, false)
-        return Row(v, v.findViewById(R.id.ring), v.findViewById(R.id.pname), v.findViewById(R.id.pstate))
+        val r = Row(
+            v, v.findViewById(R.id.ring), v.findViewById(R.id.pname), v.findViewById(R.id.pstate),
+            v.findViewById(R.id.acts), v.findViewById(R.id.actMute), v.findViewById(R.id.actKick),
+        )
+        r.actMute.setOnClickListener { moderate(r, if (r.muted == true) "unmute" else "mute") }
+        r.actKick.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setMessage("Remove ${r.display} from the room?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Remove") { _, _ -> moderate(r, "kick") }
+                .show()
+        }
+        return r
     }
 
-    private fun bindRow(r: Row, name: String, me: Boolean, muted: Boolean, speaking: Boolean, m: Meter?) {
+    private fun bindRow(r: Row, id: String, name: String, me: Boolean, muted: Boolean, speaking: Boolean, m: Meter?, isOwner: Boolean) {
+        r.identity = id
+        r.display = name
         val key = "$name|$me"
         if (r.key != key) {
             r.key = key
@@ -912,8 +1494,23 @@ class MainActivity : AppCompatActivity() {
             r.view.setPaddingRelative(dp(2), dp(2), dp(12), dp(2))
         }
         if (r.muted != muted) {
+            if (r.muted != null && !me && moderating()) askMutesSoon() // someone (un)muted: whom may you unmute now?
             r.muted = muted
             r.state.text = if (muted) T.MUTED else ""
+        }
+        // 2.8: your own private room, the others' rows: Mute, Unmute (only whom you muted; someone who
+        // muted themselves stays in control), Remove. Never on your own row, never on the owner's (join.php refuses).
+        val acting = when {
+            me || isOwner || !moderating() -> ""
+            !muted -> "mute"
+            id in modMuted -> "unmute"
+            else -> "remove only"
+        }
+        if (r.acting != acting) {
+            r.acting = acting
+            r.acts.visibility = if (acting.isEmpty()) View.GONE else View.VISIBLE
+            r.actMute.visibility = if (acting == "remove only") View.GONE else View.VISIBLE
+            r.actMute.text = if (acting == "unmute") "Unmute" else "Mute"
         }
         r.ring.show(r.initials, muted, m)
     }
@@ -921,6 +1518,8 @@ class MainActivity : AppCompatActivity() {
     private fun clearRows() {
         people.removeAllViews()
         rows.clear()
+        modMuted = emptySet()
+        modAsk?.cancel()
         Meters.clear()
         muteShown = null
     }

@@ -79,6 +79,15 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="joins" />
+        <!-- 2.7: no registration with Google (Firebase) at app start: only while "Tell me when
+             someone joins" is on (Notify.enable turns auto-init on, switching off turns it off
+             and deletes the token). No analytics at all. -->
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
 
         <!-- "Tell me when someone joins": Firebase Cloud Messaging -->
         <service

@@ -220,6 +220,26 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
 `admin.php ipscrub` forces it. Quoted names are left alone; the `ip=` field stays because
 `recent_guests()` parses it. Names and times still go only with the 1 MB size rotation.
 
+## Security checks (since 2026-11-11; SECURITY-HARDENING.md items 1 and 2)
+
+- **Owner password: one cap for all addresses.** Wrong owner passwords (owner page and room page)
+  are also counted for the owner account from every address together (`state/owner-fails.json`,
+  lib.php `owner_pw_*`). After 20 within 24 h, signing in as owner with the password pauses, even
+  with the right one (room page: 423 `owner_locked`). Devices already signed in stay signed in.
+  Reopen: sign in with the owner link, "Reopen password sign-in" on the owner page, or
+  `voice-room ownerunlock`. The per-address limit (8 per 15 min) is unchanged.
+- **Telegram for every owner sign-in.** `voice-guard owner-watch` (e14, `voice-owner-watch.timer`,
+  every 5 min) reads the new join-log lines over ssh and sends notify-gi lines for owner sign-ins
+  (password on either page, owner link) and for the pause and its reopening. A burst of sign-ins
+  becomes one line; a pause always gets its own. State: `~/.local/state/voice-room/owner-watch`
+  (inode + offset; survives the 1 MB rotation).
+- **Nothing secret reachable.** `voice-guard check` (or `voice-room check`) asks about 70
+  secret-looking URLs (all must answer 404/403) and checks over ssh that `voice-data`, its `state/`
+  and `livekit/tls` are 700, no file at the top of `voice-data` is readable by others, `keys.yaml`
+  is 600, and no secret-looking file sits in the webroot. `voice-room deploy` runs it last and fails
+  loudly on a finding; `voice-exposure-check.timer` runs it daily around 06:20 and sends a Telegram
+  line only on a finding. Tested against planted problems on the bench: all caught.
+
 ## "Someone joined" notifications (since 2026-11-09)
 
 - In the room: "Tell me when someone joins" (per device). On = browser

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2.8: one room in the panel (.roomopt): the chosen one (activated) cyan-tinted (13% #2BD4E8 over the surface,
+     18% when pressed), a pressed highlight (7% ink over the surface), 8dp corners -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true" android:state_pressed="true"><shape><solid android:color="#244754" /><corners android:radius="8dp" /></shape></item>
+    <item android:state_activated="true"><shape><solid android:color="#243E4B" /><corners android:radius="8dp" /></shape></item>
+    <item android:state_pressed="true"><shape><solid android:color="#313640" /><corners android:radius="8dp" /></shape></item>
+    <item><shape><solid android:color="#00000000" /><corners android:radius="8dp" /></shape></item>
+</selector>

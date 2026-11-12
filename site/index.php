@@ -80,9 +80,18 @@ $dl = function (string $file, string $label, string $ver): string {
       </div>
       <!-- which room (several since 2026-11-11; app.js renderRooms); hidden while the main room is the only one -->
       <div id="roomRow" class="roomrow" hidden>
-        <label for="roomSel">Room</label>
-        <select id="roomSel" class="picker"></select>
+        <span id="roomLbl" class="flabel">Room</span>
+        <!-- our own drop-down (2026-11-12), so its colours and content stay readable: app.js renderRooms -->
+        <div class="rsel">
+          <button id="roomBtn" type="button" class="rsel-btn" aria-haspopup="listbox" aria-expanded="false" aria-controls="roomList" aria-labelledby="roomLbl roomBtn">
+            <span class="rsel-txt"><span id="roomBtnName" class="rname"></span><span id="roomBtnMeta" class="rmeta" hidden></span></span>
+            <span id="roomBtnBadges" class="rbadges"></span>
+            <svg class="rsel-chev" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5"/></svg>
+          </button>
+          <ul id="roomList" class="rsel-pop" role="listbox" aria-labelledby="roomLbl" tabindex="-1" hidden></ul>
+        </div>
         <p id="roomNote" class="rnote" hidden></p>
+        <button id="roomLinkBtn" type="button" class="linkbtn copylink" hidden>Copy link to this room</button>
       </div>
       <div id="pwFields">
         <label for="name">Your name</label>
@@ -97,6 +106,7 @@ $dl = function (string $file, string $label, string $ver): string {
         <label for="roomPw">Room password</label>
         <input id="roomPw" type="password" autocomplete="off">
       </div>
+      <p id="micWarn" class="msg err" role="status" hidden></p>
       <button id="joinBtn" type="submit" class="primary">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-2.07A7 7 0 0 0 19 12h-2Z"/></svg>
         <span>Join</span>
@@ -162,7 +172,8 @@ $dl = function (string $file, string $label, string $ver): string {
 
   <section id="private" class="card" aria-labelledby="privTitle" hidden>
     <h2 id="privTitle" class="h2">Your private room</h2>
-    <p class="occ">Only people with its password can hear it, the owner included: the password never leaves your device, and the audio is end-to-end encrypted. Send the link and the password to whoever you want in it.</p>
+    <p class="occ">With a password, only people who have it can hear your room, the owner included: the password never leaves your device, and the audio is end-to-end encrypted. Without one, your room is open: anyone with its link can join, and it is not encrypted. Send the link (and the password) to whoever you want in it.</p>
+    <p id="privState" class="as" hidden></p>
     <div id="privHave" hidden>
       <label for="privLink">Link to your room</label>
       <input id="privLink" class="link" type="text" readonly>
@@ -170,13 +181,20 @@ $dl = function (string $file, string $label, string $ver): string {
         <button id="privCopy" type="button" class="ctl small">Copy link</button>
         <button id="privShare" type="button" class="ctl small" hidden>Share</button>
       </div>
+      <button id="privListBtn" type="button" class="linkbtn copylink">Show it in the room list</button>
     </div>
+    <form id="privNameForm" class="pname-form" novalidate hidden>
+      <label for="privName">Name of your room (in the room list and its link; empty: your name's room)</label>
+      <input id="privName" maxlength="32" autocomplete="off" autocapitalize="words" spellcheck="false">
+      <button id="privNameSave" type="submit" class="ctl small">Save name</button>
+    </form>
     <form id="privForm" novalidate>
-      <label id="privPwLabel" for="privPw">Password for your room (any length, any characters)</label>
+      <label id="privPwLabel" for="privPw">Password for your room (empty: an open room)</label>
       <input id="privPw" type="password" autocomplete="new-password" required>
       <label for="privPw2">The same password again</label>
       <input id="privPw2" type="password" autocomplete="new-password" required>
-      <p class="occ">Choose one nobody can guess: it is the only lock on this room.<span id="privWarn" hidden> A new password disconnects everyone in it; they join again with the new one.</span></p>
+      <p class="occ">A password nobody can guess is the only lock on this room.<span id="privWarn" hidden> Saving a change disconnects everyone in it; they join again.</span></p>
+      <label id="privListedRow" class="check"><input id="privListed" type="checkbox"> Show it in the room list for everyone (unticked: only people with its link find it)</label>
       <button id="privSave" class="primary" type="submit">Create private room</button>
       <p id="privMsg" class="msg" role="alert" aria-live="polite"></p>
     </form>
@@ -190,6 +208,7 @@ $dl = function (string $file, string $label, string $ver): string {
       <span id="roomTitle" class="rtitle" hidden></span>
     </div>
     <p id="e2eeNote" class="e2ee" hidden>End-to-end encrypted: only people with this room's password can hear it.</p>
+    <button id="roomCopyBtn" type="button" class="linkbtn copylink inroom" hidden>Copy link to this room</button>
     <button id="audioBtn" type="button" class="banner" hidden>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23Z"/></svg>
       <span>Tap to hear the others</span>
@@ -221,6 +240,7 @@ $dl = function (string $file, string $label, string $ver): string {
       <span id="qInfo" class="qinfo" aria-live="polite"></span>
     </div>
     <p id="roomMsg" class="msg" role="alert" aria-live="polite"></p>
+    <button id="micRetry" type="button" class="ctl small micretry" hidden>Enable microphone</button>
   </section>
 
   <!-- "Tell me when someone joins": under the join card and under the room (owner, 2026-11-09) -->

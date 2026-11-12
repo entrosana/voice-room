@@ -15,17 +15,23 @@
     badName: 'Please enter a name (32 characters max).', server: 'Something went wrong on the server. Please try again.',
     network: 'No connection to the server.', full: 'The room is full.',
     connectFail: "Couldn't connect to the room. Some work or school Wi-Fi blocks the ports it needs; mobile data usually works.",
-    micDenied: "No microphone access, so the others can't hear you. Allow it in your browser settings and join again.",
+    // why the microphone failed, one line per cause (mic-ux proposals, applied 2026-11-12 on his «Apply»)
+    micDenied: "No microphone access, so the others can't hear you. Allow it in your browser settings, then click Enable microphone.",
+    micNotFound: 'No microphone found. Plug one in (or switch it on in your system settings), then click Enable microphone.',
+    micInUse: 'Your microphone is busy in another app (a call, a recorder). Close that app, then click Enable microphone.',
+    micFailed: 'The microphone could not start. Click Enable microphone to try again.',
+    micPreBlocked: 'Your browser is blocking the microphone for this site. Click the padlock in the address bar, set Microphone to Allow, then join.',
     leftSelf: 'You left the room.', removed: 'You were removed from the room.', lost: 'Connection lost.',
     sdkMissing: "The page didn't load completely. Please reload.",
     loggedOut: 'Your individual login no longer works, so you were logged out. Log in again, or use the general login with the room password.',
     badLogin: 'Wrong name or password.',
+    ownerPaused: 'Signing in as owner with the password is paused after too many wrong tries. Use your owner link: it opens it again.',
     badLink: "That personal link doesn't work. Ask the owner for a new one.",
     linkUsed: 'This link was already used to choose a password. Log in with your name and that password.',
     pwShort: 'Please enter a password.',   // any length, any characters, only not empty (owner, 2026-11-09)
     pwMismatch: "The two passwords don't match.",
     pwSaved: 'Password saved. You are logged in.',
-    nameTaken: 'Someone already has that name. Choose another one.',
+    nameTaken: 'That name is taken. Choose another one.',
     needCurrent: 'Enter your current password to save changes.',
     wrongCurrent: 'Wrong current password.',
     saved: 'Saved.',
@@ -40,14 +46,37 @@
     unlocking: 'Unlocking…',
     noE2ee: "This browser can't join private rooms: it has no end-to-end encryption. Use a current Chrome, Edge, Firefox or Safari, or the app.",
     privNote: 'Private room, end-to-end encrypted: its password never leaves this device.',
+    openPrivNote: 'Open room: no password needed. Not end-to-end encrypted.',
+    encNote: 'End-to-end encrypted: its password never leaves this device.',
+    privAskOpen: 'Without a password, anyone with the link can join your room and listen, and it is not end-to-end encrypted. Make it open?',
+    privMadeOpen: 'Your open room is ready. Anyone with its link can join.',
+    privNowOpen: 'Your room is open now. Everyone who was in it was disconnected.',
+    privLocked: 'Your room has a password now and is end-to-end encrypted. Everyone who was in it was disconnected.',
+    privIsOpen: 'Right now your room is open: no password, not encrypted.',
+    privIsLocked: 'Right now your room has a password and is end-to-end encrypted.',
+    nothingChanged: 'Nothing changed.',
+    privIsListed: 'Everyone sees it in the room list.',
+    privIsUnlisted: 'Only people with its link find it.',
+    privListBtn: 'Show it in the room list',
+    privUnlistBtn: 'Hide it from the room list',
+    privListedNow: 'Your room is in the room list now: everyone sees it.',
+    privUnlistedNow: 'Your room is hidden from the room list now: only people with its link find it.',
+    privNamed: 'Saved. Your room is called %s now; its link changed with it, and the old link still works.',
+    badRoomName: 'The name must be 1 to 32 characters.',
     openNote: 'Open room: no password needed.',
     nameLogin: 'That name belongs to an individual login. Log in with it, or choose another name.',
-    nameUsed: 'Someone in that room already uses that name. Choose another one.',
+    nameUsed: 'Someone already uses that name right now. Choose another one.',
+    nameRoom: 'That name belongs to a room. Choose another one.',
     privMade: 'Your private room is ready. Send its link and password to whoever you want in it.',
     privChanged: 'New password set. Everyone who was in your room was disconnected.',
     privGone: 'Your private room is deleted.',
     privAskDelete: 'Delete your private room? Everyone in it is disconnected.',
     copied: 'Link copied.',
+    nobodyIn: 'Nobody in it',
+    onePersonIn: '1 person in it',
+    peopleIn: '%d people in it',
+    copiedRoom: 'Link to %s copied.',
+    copyByHand: 'Copy this link: %s',
     e2eeErr: "Someone's audio couldn't be decrypted. They may be using an old password of this room.",
   };
 
@@ -104,12 +133,149 @@
   const roomById = (id) => rooms.find((r) => r.id === id) || null;
   const chosen = () => roomById(roomId) || { id: 'main', name: 'Main room', kind: 'main', pw: !login, mine: false, people: null };
 
-  function roomLabel(r) {
-    const bits = [];
-    if (r.kind === 'private') bits.push(r.mine ? 'yours, private' : 'private');
-    else if (r.pw && login) bits.push('password');   // logged in, only rooms with their own password ask
-    if (typeof r.people === 'number' && r.people > 0) bits.push(`${r.people} in it`);
-    return r.name + (bits.length ? ` · ${bits.join(', ')}` : '');
+  // The room drop-down (owner, 2026-11-12: «almost not readable the selected. show if its acutally private
+  // or open. show the count of users in the room easier readable», then «make it a dropdown but a good
+  // one»): our own instead of the browser's, whose highlight colours a page can't set. The closed field
+  // shows the chosen room; the open panel one option per room: name, how many are in it, and badges for
+  // what kind of room it is. A listbox: arrows, Home/End, Enter, Escape; a click outside closes it.
+  function roomBadges(r) {   // what the room is (not what this visitor must type): the owner sees "Password" too
+    const b = [];
+    if (r.kind === 'private') {
+      b.push(['private', 'Private'], r.e2ee ? ['lock', 'Encrypted'] : ['open', 'Open']);
+    } else if (r.kind === 'owner') {
+      b.push(r.e2ee ? ['lock', 'Encrypted'] : r.own ? ['lock', 'Password'] : ['open', 'Open']);
+    } else if (r.pw) {
+      b.push(['lock', 'Password']);   // the main room, for guests (the general login)
+    }
+    if (r.listed === false) b.push(['unlisted', 'Unlisted']);   // only its owner sees it in the list
+    if (r.mine) b.push(['yours', 'Yours']);
+    return b;
+  }
+  function peopleText(r) {
+    if (typeof r.people !== 'number') return '';   // counts only for logged-in people (join.php)
+    return r.people === 0 ? T.nobodyIn : r.people === 1 ? T.onePersonIn : T.peopleIn.replace('%d', String(r.people));
+  }
+  const el = (tag, cls, text) => {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  };
+  function fillBadges(box, r) {
+    box.replaceChildren(...roomBadges(r).map(([cls, text]) => el('span', `rb ${cls}`, text)));
+  }
+  function fillMeta(m, r) {   // "2 people in it" under the name, with a green dot when someone is there
+    const who = peopleText(r);
+    m.textContent = who;
+    m.hidden = who === '';
+    m.classList.toggle('busy', r.people > 0);
+  }
+  function roomOption(r, i) {
+    const li = el('li', 'roomopt');
+    li.id = `ro-${r.id}`;
+    li.setAttribute('role', 'option');
+    li.dataset.id = r.id;
+    li.dataset.i = String(i);
+    const check = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    check.setAttribute('viewBox', '0 0 16 16');
+    check.setAttribute('class', 'rcheck');
+    check.setAttribute('aria-hidden', 'true');
+    check.innerHTML = '<path d="M3 8.5l3.2 3.2L13 4.8"/>';
+    const txt = el('span', 'rsel-txt');
+    const meta = el('span', 'rmeta');
+    fillMeta(meta, r);
+    txt.append(el('span', 'rname', r.name), meta);
+    const bs = el('span', 'rbadges');
+    fillBadges(bs, r);
+    li.append(check, txt, bs);
+    return li;
+  }
+  const roomBtn = $('roomBtn');
+  const roomPop = $('roomList');
+  let roomActive = -1;   // the option the keyboard is on while the panel is open
+  function setActive(i) {
+    const opts = roomPop.children;
+    if (!opts.length) return;
+    roomActive = Math.max(0, Math.min(opts.length - 1, i));
+    for (const o of opts) o.classList.toggle('active', Number(o.dataset.i) === roomActive);
+    const o = opts[roomActive];
+    roomPop.setAttribute('aria-activedescendant', o.id);
+    o.scrollIntoView({ block: 'nearest' });
+  }
+  // At most 4 rooms in view, the rest by scrolling (owner, 2026-11-12: «make it scrollable if its more
+  // than 4 rooms»): the panel is cut after the 4th option, measured, since an option is one or two lines
+  // high depending on the screen; a fade at the bottom says there is more until you reach the end.
+  const ROOMS_IN_VIEW = 4;
+  function fitRooms() {
+    const opts = roomPop.children;
+    if (opts.length <= ROOMS_IN_VIEW) {
+      roomPop.style.maxHeight = '';
+      roomPop.classList.remove('more');
+      return;
+    }
+    const cs = getComputedStyle(roomPop);
+    const last = opts[ROOMS_IN_VIEW - 1];
+    const px = last.offsetTop + last.offsetHeight + parseFloat(cs.paddingBottom)
+      + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth);   // border-box
+    roomPop.style.maxHeight = `min(70vh, ${Math.ceil(px)}px)`;
+    moreRooms();
+  }
+  function moreRooms() {   // the fade at the bottom, while there is more below
+    roomPop.classList.toggle('more', roomPop.scrollTop + roomPop.clientHeight < roomPop.scrollHeight - 2);
+  }
+  roomPop.addEventListener('scroll', moreRooms, { passive: true });
+  function openRooms() {
+    if (!roomPop.hidden) return;
+    roomPop.hidden = false;
+    roomBtn.setAttribute('aria-expanded', 'true');
+    fitRooms();
+    setActive(Math.max(0, rooms.findIndex((r) => r.id === roomId)));
+    moreRooms();
+    roomPop.focus();
+  }
+  function closeRooms(focusField) {
+    if (roomPop.hidden) return;
+    roomPop.hidden = true;
+    roomBtn.setAttribute('aria-expanded', 'false');
+    roomPop.removeAttribute('aria-activedescendant');
+    if (focusField) roomBtn.focus();
+  }
+  roomBtn.addEventListener('click', () => { if (roomPop.hidden) openRooms(); else closeRooms(false); });
+  roomBtn.addEventListener('keydown', (ev) => {
+    if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(ev.key)) { ev.preventDefault(); openRooms(); }
+  });
+  roomPop.addEventListener('keydown', (ev) => {
+    const go = { ArrowDown: roomActive + 1, ArrowUp: roomActive - 1, Home: 0, End: rooms.length - 1, PageDown: roomActive + 5, PageUp: roomActive - 5 }[ev.key];
+    if (go !== undefined) { ev.preventDefault(); setActive(go); return; }
+    if (ev.key === 'Enter' || ev.key === ' ') {
+      ev.preventDefault();
+      if (rooms[roomActive]) chooseRoom(rooms[roomActive].id);
+      closeRooms(true);
+    } else if (ev.key === 'Escape') {
+      ev.preventDefault();
+      closeRooms(true);
+    } else if (ev.key === 'Tab') {
+      closeRooms(false);
+    }
+  });
+  roomPop.addEventListener('mousemove', (ev) => {
+    const o = ev.target.closest('.roomopt');
+    if (o && Number(o.dataset.i) !== roomActive) setActive(Number(o.dataset.i));
+  });
+  roomPop.addEventListener('click', (ev) => {
+    const o = ev.target.closest('.roomopt');
+    if (!o) return;
+    chooseRoom(o.dataset.id);
+    closeRooms(true);
+  });
+  document.addEventListener('click', (ev) => { if (!ev.target.closest('.rsel')) closeRooms(false); });
+  function chooseRoom(id) {
+    if (id === roomId) return;
+    roomId = id;
+    store.set('voice.room', roomId);
+    $('roomPw').value = '';
+    msg('joinMsg', '');
+    renderRooms();
   }
 
   let roomsAsked = 0;
@@ -138,28 +304,39 @@
   }
 
   function renderRooms() {
-    const sel = $('roomSel');
     $('roomRow').hidden = rooms.length < 2;
-    const sig = JSON.stringify([login, rooms.map((r) => [r.id, roomLabel(r)])]);
+    if (rooms.length < 2) closeRooms(false);
+    const sig = JSON.stringify([login, rooms]);
     if (sig !== roomSig) {
       roomSig = sig;
-      sel.replaceChildren(...rooms.map((r) => new Option(roomLabel(r), r.id)));
+      roomPop.replaceChildren(...rooms.map(roomOption));
+      if (!roomPop.hidden) { fitRooms(); setActive(roomActive); }   // refreshed while open: stay where you were
     }
-    sel.value = roomId;
+    for (const o of roomPop.children) o.setAttribute('aria-selected', String(o.dataset.id === roomId));
     const r = chosen();
+    $('roomBtnName').textContent = r.name;   // the closed field: the chosen room, its people, its badges
+    fillMeta($('roomBtnMeta'), r);
+    fillBadges($('roomBtnBadges'), r);
+    $('roomLinkBtn').hidden = !r.link;   // every room's link; a private room's only for its owner (join.php decides)
     $('roomPwFields').hidden = !login || !r.pw;   // logged in: only where the room asks
     $('guestPwRow').hidden = !!login || !r.pw;     // a guest: not for an open room (owner, 2026-11-11)
-    const note = r.kind === 'private' ? T.privNote : (r.kind === 'owner' && !r.own) ? T.openNote : '';
+    const note = r.kind === 'private' ? (r.e2ee ? T.privNote : T.openPrivNote)
+      : r.e2ee ? T.encNote : (r.kind === 'owner' && !r.own) ? T.openNote : '';
     $('roomNote').hidden = note === '';
     $('roomNote').textContent = note;
   }
-  $('roomSel').addEventListener('change', () => {
-    roomId = $('roomSel').value;
-    store.set('voice.room', roomId);
-    $('roomPw').value = '';
-    msg('joinMsg', '');
-    renderRooms();
-  });
+  // Copy a room's link (owner, 2026-11-12): the one chosen in the picker, or the one you are in
+  async function copyRoomLink(r, where) {
+    if (!r || !r.link) return;
+    try {
+      await navigator.clipboard.writeText(r.link);
+      msg(where, T.copiedRoom.replace('%s', r.name));
+    } catch (_) {
+      msg(where, T.copyByHand.replace('%s', r.link));   // no clipboard here: show it to copy by hand
+    }
+  }
+  $('roomLinkBtn').addEventListener('click', () => copyRoomLink(chosen(), 'joinMsg'));
+  $('roomCopyBtn').addEventListener('click', () => copyRoomLink(current, 'roomMsg'));
   // refresh now and then while the picker is in view (how many are in each room)
   setInterval(() => { if (!room && !$('join').hidden && document.visibilityState === 'visible') loadRooms(); }, 30000);
 
@@ -225,28 +402,70 @@
     $('privHave').hidden = !myRoom;
     $('privLink').value = myRoom ? myRoom.link : '';
     $('privShare').hidden = !myRoom || typeof navigator.share !== 'function';
-    $('privPwLabel').textContent = myRoom ? 'New password for your room' : 'Password for your room (any length, any characters)';
-    $('privSave').textContent = myRoom ? 'Change password' : 'Create private room';
+    $('privPwLabel').textContent = !myRoom ? 'Password for your room (empty: an open room)'
+      : myRoom.open ? 'Password (empty: it stays open)' : 'New password (empty: make it open)';
+    $('privSave').textContent = myRoom ? 'Save' : 'Create private room';
+    $('privState').hidden = !myRoom;
+    $('privState').textContent = myRoom ? `${myRoom.open ? T.privIsOpen : T.privIsLocked} ${myRoom.listed ? T.privIsListed : T.privIsUnlisted}` : '';
+    $('privListedRow').hidden = !!myRoom;   // chosen when creating it; afterwards the switch below the link
+    $('privListBtn').textContent = myRoom && myRoom.listed ? T.privUnlistBtn : T.privListBtn;
     $('privWarn').hidden = !myRoom;
     $('privDelete').hidden = !myRoom;
+    $('privNameForm').hidden = !myRoom;
+    $('privName').value = myRoom ? (myRoom.label || '') : '';
+    $('privName').placeholder = `${loginName || 'Your'}'s room`;
   }
+  // its own name (owner, 2026-11-12): in the room list and in its link; empty = "<your name>'s room"
+  $('privNameForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = $('privName').value.trim();
+    if (name.length > 32) { msg('privMsg', T.badRoomName, true); $('privName').focus(); return; }
+    try {
+      const [r, j] = await post({ private: 'name', login, name });
+      if (r.status === 401) { setLogin(null); showCard('join'); msg('joinMsg', T.loggedOut, true); return; }
+      if (!r.ok || !j.room) { msg('privMsg', j.message || T.server, true); $('privName').select(); return; }
+      renderPrivate(j.room);
+      msg('privMsg', T.privNamed.replace('%s', j.room.name));
+      loadRooms();
+    } catch (_) {
+      msg('privMsg', T.network, true);
+    }
+  });
   $('privForm').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     const pw = $('privPw').value;
-    if (!pw) { msg('privMsg', T.pwShort, true); $('privPw').focus(); return; }
     if (pw !== $('privPw2').value) { msg('privMsg', T.pwMismatch, true); $('privPw2').select(); return; }
     const had = !!myRoom;
+    const wasOpen = !!(myRoom && myRoom.open);
+    if (!pw) {   // no password: an open room (owner, 2026-11-11), after saying what that means
+      if (wasOpen) { msg('privMsg', T.nothingChanged); return; }
+      if (!window.confirm(T.privAskOpen)) return;
+      $('privSave').disabled = true;
+      try {
+        const [r, j] = await post({ private: 'set', login, open: true, listed: $('privListed').checked });
+        if (r.status === 401) { setLogin(null); showCard('join'); msg('joinMsg', T.loggedOut, true); return; }
+        if (!r.ok || !j.room) { msg('privMsg', r.status === 429 ? T.limited : T.server, true); return; }
+        renderPrivate(j.room);
+        msg('privMsg', had ? T.privNowOpen : T.privMadeOpen);
+        loadRooms();
+      } catch (_) {
+        msg('privMsg', T.network, true);
+      } finally {
+        $('privSave').disabled = false;
+      }
+      return;
+    }
     $('privSave').disabled = true;
     msg('privMsg', T.checking);
     try {
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)));
       const { auth } = await derive(pw, salt, privIter);
-      const [r, j] = await post({ private: 'set', login, salt, iter: privIter, auth });
+      const [r, j] = await post({ private: 'set', login, salt, iter: privIter, auth, listed: $('privListed').checked });
       if (r.status === 401) { setLogin(null); showCard('join'); msg('joinMsg', T.loggedOut, true); return; }
       if (!r.ok || !j.room) { msg('privMsg', r.status === 429 ? T.limited : T.server, true); return; }
       for (const id of ['privPw', 'privPw2']) $(id).value = '';
       renderPrivate(j.room);
-      msg('privMsg', had ? T.privChanged : T.privMade);
+      msg('privMsg', !had ? T.privMade : wasOpen ? T.privLocked : T.privChanged);
       loadRooms();
     } catch (_) {
       msg('privMsg', T.network, true);
@@ -261,6 +480,19 @@
       if (!r.ok) { msg('privMsg', T.server, true); return; }
       renderPrivate(null);
       msg('privMsg', T.privGone);
+      loadRooms();
+    } catch (_) {
+      msg('privMsg', T.network, true);
+    }
+  });
+  // listed for everyone, or only through its link (owner, 2026-11-12)
+  $('privListBtn').addEventListener('click', async () => {
+    if (!myRoom) return;
+    try {
+      const [r, j] = await post({ private: 'listed', login, listed: !myRoom.listed });
+      if (!r.ok || !j.room) { msg('privMsg', T.server, true); return; }
+      renderPrivate(j.room);
+      msg('privMsg', j.room.listed ? T.privListedNow : T.privUnlistedNow);
       loadRooms();
     } catch (_) {
       msg('privMsg', T.network, true);
@@ -449,7 +681,7 @@
     try {
       const [r, j] = await post({ user, password, remember: $('remember').checked });
       if (!r.ok) {
-        msg('loginMsg', r.status === 429 ? T.limited : T.badLogin, true);
+        msg('loginMsg', r.status === 429 ? T.limited : r.status === 423 ? T.ownerPaused : T.badLogin, true);
         $('loginPw').select();
         return;
       }
@@ -557,7 +789,7 @@
       $('roomPw').focus();
       return;
     }
-    if (where.kind === 'private' && !(LK.isE2EESupported && LK.isE2EESupported())) { msg('joinMsg', T.noE2ee, true); return; }
+    if (where.e2ee && !(LK.isE2EESupported && LK.isE2EESupported())) { msg('joinMsg', T.noE2ee, true); return; }
     // Created here, while the click still counts as a user gesture: after the
     // first await, iOS and Chrome may refuse to start an AudioContext.
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -570,7 +802,7 @@
     try {
       const body = login === 'owner' ? { owner: true, device } : login ? { login, device } : { name, device };
       body.room = where.id;
-      if (where.kind === 'private') {
+      if (where.e2ee) {   // a private room with a password: unlock it here, the password stays on this device
         msg('joinMsg', T.unlocking);
         const [ru, ju] = await post({ unlock: where.id });
         if (!ru.ok) { msg('joinMsg', T.roomGone, true); busy(false); loadRooms(); return; }
@@ -590,8 +822,8 @@
           busy(false);
           return;
         }
-        if (r.status === 409 && (j.error === 'name_login' || j.error === 'name_used')) {   // names are unique (2026-11-11)
-          msg('joinMsg', j.error === 'name_login' ? T.nameLogin : T.nameUsed, true);
+        if (r.status === 409 && /^name_(login|used|room)$/.test(j.error || '')) {   // one namespace for all names (2026-11-12)
+          msg('joinMsg', j.error === 'name_login' ? T.nameLogin : j.error === 'name_room' ? T.nameRoom : T.nameUsed, true);
           busy(false);
           $('name').select();
           return;
@@ -655,7 +887,10 @@
       publishDefaults: { audioPreset: { maxBitrate: QUALITY[quality].high }, dtx: true, red: !!j.red && !e2ee },
     }, e2ee ? { e2ee } : {}));
     room = r;
-    current = { id: j.room_id || 'main', name: j.room_name || '', e2ee: !!e2ee };
+    current = { id: j.room_id || 'main', name: j.room_name || '', e2ee: !!e2ee, private: /^x/.test(j.room_id || ''),
+      mine: !!(roomById(j.room_id || '') || {}).mine,   // your own private room: you moderate it
+      link: (roomById(j.room_id || '') || {}).link || null };   // to copy; a private room's only for its owner
+    $('roomCopyBtn').hidden = !current.link;
     wire(r);
     msg('roomMsg', '');
     setStatus(T.connecting);
@@ -694,13 +929,16 @@
     }
     try {
       await r.localParticipant.setMicrophoneEnabled(true);
-    } catch (_) {
+      showMicRetry(false);
+    } catch (err) {
       let ok = false;
+      let last = err;
       if (mic) {   // the remembered microphone would not open: the default one, then
         delete r.options.audioCaptureDefaults.deviceId;
-        try { await r.localParticipant.setMicrophoneEnabled(true); ok = true; } catch (_) { /* below */ }
+        try { await r.localParticipant.setMicrophoneEnabled(true); ok = true; } catch (e2) { last = e2; }
       }
-      msg('roomMsg', ok ? '' : T.micDenied, !ok);
+      msg('roomMsg', ok ? '' : micErrorText(last), !ok);
+      showMicRetry(!ok);   // one click retries without rejoining
     }
     try { await r.startAudio(); } catch (_) { /* banner below handles it */ }
     audioBanner();
@@ -717,8 +955,19 @@
   // only those the owner muted (2026-11-09). Removed people can rejoin unless
   // their link is revoked or the room password changes.
   let isOwner = false;
+  let modMine = false;          // in your own private room you mute and remove too (owner, 2026-11-12)
   let ownerMuted = new Set();   // identities the owner muted (owner.php), the only ones the owner may unmute
   async function ownerCheck() {
+    modMine = !!(current && current.private && current.mine && login && login !== 'owner');
+    if (modMine) {   // whom you muted in your room (join.php "mutes"); only those you may unmute
+      try {
+        const [r, j] = await post({ mutes: current.id, login });
+        ownerMuted = new Set(r.ok && Array.isArray(j.muted) ? j.muted : []);
+      } catch (_) { /* keep the last list */ }
+      $('people').classList.add('owner');
+      if (room) render();
+      return;
+    }
     try {
       const r = await fetch('owner.php', { cache: 'no-store', credentials: 'same-origin' });
       const j = await r.json();
@@ -727,31 +976,36 @@
     } catch (_) {
       isOwner = false;
     }
-    $('people').classList.toggle('owner', isOwner && !(current && current.e2ee));   // never in a private room
+    $('people').classList.toggle('owner', isOwner && !(current && current.private));   // never in someone's private room
     if (room) render();
   }
   let ownerRecheck = null;   // after mutes and unmutes in the room: who may the owner unmute now?
   function ownerSoon() {
-    if (!isOwner) return;
+    if (!isOwner && !modMine) return;
     clearTimeout(ownerRecheck);
     ownerRecheck = setTimeout(ownerCheck, 700);
   }
   $('people').addEventListener('click', async (ev) => {
     const b = ev.target.closest('.oact');
-    if (!b || !isOwner) return;
+    if (!b || !(isOwner || modMine)) return;
     const li = b.closest('.person');
     const action = b.classList.contains('kick') ? 'kick' : (b.dataset.act || 'mute');
     if (action === 'kick' && !window.confirm(`Remove ${li.dataset.name} from the room?`)) return;
     b.disabled = true;
     try {
-      const r = await fetch('owner.php', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action, identity: li.dataset.identity, room: current ? current.id : 'main' }),
-        cache: 'no-store',
-        credentials: 'same-origin',
-      });
-      const j = await r.json().catch(() => ({}));
+      let r, j;
+      if (modMine) {   // your own private room: join.php checks your login and that the room is yours
+        [r, j] = await post({ moderate: action, login, room: current.id, identity: li.dataset.identity });
+      } else {
+        r = await fetch('owner.php', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action, identity: li.dataset.identity, room: current ? current.id : 'main' }),
+          cache: 'no-store',
+          credentials: 'same-origin',
+        });
+        j = await r.json().catch(() => ({}));
+      }
       msg('roomMsg', j.message || (r.ok ? '' : "That didn't work."), !r.ok);
     } catch (_) {
       msg('roomMsg', T.network, true);
@@ -783,7 +1037,7 @@
       .on(E.AudioPlaybackStatusChanged, audioBanner)
       .on(E.Reconnecting, () => setStatus(T.reconnecting))
       .on(E.Reconnected, () => setStatus(T.connected, true))
-      .on(E.MediaDevicesError, () => msg('roomMsg', T.micDenied, true))
+      .on(E.MediaDevicesError, (err) => { msg('roomMsg', micErrorText(err), true); showMicRetry(true); })
       .on(E.EncryptionError, () => msg('roomMsg', T.e2eeErr, true))
       .on(E.Disconnected, (reason) => left(r, reason));
   }
@@ -867,6 +1121,9 @@
     renderQuality();
     room = null;
     current = null;
+    modMine = false;
+    showMicRetry(false);
+    $('people').classList.remove('owner');
     $('audio').replaceChildren();
     $('micRow').hidden = true;
     micList = '';
@@ -897,12 +1154,61 @@
     try {
       await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled);
       msg('roomMsg', '');
-    } catch (_) {
-      msg('roomMsg', T.micDenied, true);
+      showMicRetry(false);
+    } catch (err) {
+      msg('roomMsg', micErrorText(err), true);
+      showMicRetry(true);
     }
     render();
     renderMics();
   });
+
+  // ---------------------------------------------------------- microphone trouble
+  // (mic-ux proposals 1-3, applied 2026-11-12.) Which sentence fits the error the browser gave.
+  function micErrorText(err) {
+    const name = (err && (err.name || err.code)) || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') return T.micDenied;          // permission blocked
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return T.micNotFound;    // no such device
+    if (name === 'NotReadableError' || name === 'AbortError') return T.micInUse;             // held by another app
+    return T.micFailed;
+  }
+  // "Enable microphone" in the room: a click is a user gesture, so the browser may ask again even
+  // after the permission was dismissed once. Same call as joining, no rejoin needed.
+  const micRetryBtn = $('micRetry');
+  function showMicRetry(on) { micRetryBtn.hidden = !on; }
+  micRetryBtn.addEventListener('click', async () => {
+    const r = room;
+    if (!r) return;
+    micRetryBtn.disabled = true;
+    try {
+      await r.localParticipant.setMicrophoneEnabled(true);
+      await r.startAudio().catch(() => {});
+      msg('roomMsg', '');
+      showMicRetry(false);
+    } catch (err) {
+      msg('roomMsg', micErrorText(err), true);
+    } finally {
+      micRetryBtn.disabled = false;
+      render();
+      renderMics();
+    }
+  });
+  // Before joining: say so when the browser already blocks the microphone for this site (read
+  // only, never prompts; browsers without the "microphone" permission name stay silent). Its own
+  // line, so it never wipes another message off the join card; it updates when the padlock changes.
+  async function preflightMic() {
+    try {
+      if (!navigator.permissions || !navigator.permissions.query) return;
+      const st = await navigator.permissions.query({ name: 'microphone' });
+      const show = () => {
+        $('micWarn').textContent = st.state === 'denied' ? T.micPreBlocked : '';
+        $('micWarn').hidden = st.state !== 'denied';
+      };
+      show();
+      st.onchange = show;
+    } catch (_) { /* no "microphone" permission name here: nothing to say */ }
+  }
+  preflightMic();
 
   // ---------------------------------------------------------- microphone picker
   // Which microphone you talk into, visible while you are in the room (owner,
@@ -1043,6 +1349,7 @@
       r.li.dataset.identity = p.identity;
       r.li.dataset.name = p.name || p.identity;
       r.li.classList.toggle('me', p === lp);
+      r.li.classList.toggle('protected', (p.attributes || {}).person === 'owner');   // the owner account: never muted or removed
       const canUnmute = muted && ownerMuted.has(p.identity);
       r.bMute.hidden = muted && !canUnmute;   // a self-muted person stays in control
       r.bMute.dataset.act = muted ? 'unmute' : 'mute';

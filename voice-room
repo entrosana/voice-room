@@ -6,6 +6,9 @@
 #   voice-room status            processes + who is in the room
 #   voice-room who               who is in the rooms (private rooms: only how many)
 #   voice-room rooms             the rooms: main, the owner's (open/closed, password), private ones
+#   voice-room ownerunlock       reopen owner password sign-in after it paused (20 wrong owner passwords in 24 h)
+#   voice-room check             nothing secret reachable from the web, ~/voice-data private (voice-guard;
+#                                also run after every deploy and daily by voice-exposure-check.timer)
 #   voice-room kick <id|all>     remove someone (identity from `who`) or everybody
 #   voice-room backend           which media server new joins use
 #   voice-room switch cloud|metanet [--force]
@@ -57,6 +60,11 @@ case "$cmd" in
     m 'php ~/voice-data/admin.php who' ;;
   rooms)
     m 'php ~/voice-data/admin.php rooms' ;;
+  check)
+    exec "$HERE/voice-guard" check "$@" ;;
+  ownerunlock)
+    # owner password sign-in paused after too many wrong tries from anywhere: open it again
+    m 'php ~/voice-data/admin.php ownerunlock' ;;
   kick)
     [ -n "${1:-}" ] || { echo "usage: voice-room kick <identity|all>" >&2; exit 2; }
     m "php ~/voice-data/admin.php kick $(printf '%q' "$1")" ;;
@@ -148,7 +156,7 @@ case "$cmd" in
   deploy)
     cd "$HERE"
     m 'mkdir -p ~/voice-data ~/livekit ~/tmp && chmod 700 ~/voice-data'
-    rsync -rlt --chmod=F644,D755 site/.htaccess site/index.php site/join.php site/notify.php site/owner.php site/switch.php site/security.php site/security.css site/app.js site/style.css site/favicon.svg site/robots.txt site/inconsolata-latin.woff2 site/livekit-client.e2ee.worker.js metanet:voice.entrosana.com/
+    rsync -rlt --chmod=F644,D755 site/.htaccess site/index.php site/join.php site/notify.php site/owner.php site/owner.js site/switch.php site/security.php site/security.css site/app.js site/style.css site/favicon.svg site/robots.txt site/inconsolata-latin.woff2 site/livekit-client.e2ee.worker.js metanet:voice.entrosana.com/
     rsync -rlt --chmod=F600 data/lib.php data/admin.php data/fcm.php metanet:voice-data/   # fcm.php: lib.php requires it
     rsync -rlt --chmod=F755 voice-ctl metanet:livekit/
     rsync -rlt --chmod=F644 wss-front.mjs livekit.yaml metanet:livekit/
@@ -162,6 +170,8 @@ case "$cmd" in
     fi
     m 'for f in ~/voice.entrosana.com/index.php ~/voice.entrosana.com/join.php ~/voice.entrosana.com/switch.php ~/voice.entrosana.com/security.php ~/voice-data/lib.php ~/voice-data/admin.php ~/voice-data/fcm.php; do php -l "$f" >/dev/null || echo "PHP LINT FAILED: $f"; done
        rm -f ~/voice.entrosana.com/index.html; ~/livekit/voice-ctl status' || true
+    # nothing secret may be reachable after a deploy (SECURITY-HARDENING.md item 2): fail loudly if it is
+    "$HERE/voice-guard" check || { echo "DEPLOYED, BUT THE SECURITY CHECK FAILED: see above, fix before anything else" >&2; exit 1; }
     echo "deployed. Changes to livekit.yaml or wss-front.mjs need: voice-room restart sfu|front" ;;
   url)
     echo "$URL" ;;

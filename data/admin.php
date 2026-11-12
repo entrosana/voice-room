@@ -77,7 +77,7 @@ switch ($cmd) {
             if ($r === null) {
                 continue;
             }
-            $how = $r['kind'] === 'private' ? 'private, end-to-end encrypted'
+            $how = $r['kind'] === 'private' ? ($r['own_pw'] ? 'private, end-to-end encrypted' : 'private, open, not encrypted')
                 : ($r['closed'] ? 'CLOSED' : ($r['own_pw'] ? 'own password' : 'open, no password'));
             printf("  %-12s %-24s %s\n", $id, $r['name'], "$how · " . $count((string)$id) . ' in it · ' . room_link($cfg, $r));
         }
@@ -233,6 +233,11 @@ switch ($cmd) {
 
     case 'ipscrub':   // remove IP addresses older than IP_KEEP_DAYS from the join log now (also runs once a day by itself)
         echo ip_scrub(true) . ' line(s) changed; IP addresses older than ' . IP_KEEP_DAYS . " days are now ip=-\n";
+        break;
+
+    case 'ownerunlock':   // reopen a paused owner password sign-in (SECURITY-HARDENING.md item 1)
+        $st = owner_pw_state();
+        echo owner_pw_unlock('cli') ? "owner password sign-in reopened\n" : "owner password sign-in was not paused ({$st['fails']} wrong in 24 h)\n";
         break;
 
     case 'log':

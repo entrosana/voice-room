@@ -1,0 +1,145 @@
+#!/bin/bash
+# Security checks for voice.entrosana.com, run from e14 (SECURITY-HARDENING.md items 1 and 2,
+# owner's «Yes, build 1 and 2», 2026-11-11):
+#
+#   voice-guard check [--notify]
+#       Nothing secret is reachable from the web, and the private folders on Metanet stay private:
+#       every secret path answers 404 (or 403), ~/voice-data and its state/ are 700, no file at the
+#       top of ~/voice-data is readable by anyone else, and no secret file sits in the webroot.
+#       `voice-room deploy` runs it after every deploy; voice-exposure-check.timer runs it daily
+#       with --notify (a Telegram line via notify-gi only when something is wrong). Exit 1 on a finding.
+#
+#   voice-guard owner-watch
+#       A Telegram line (notify-gi) for every owner sign-in (password on the owner page or the room
+#       page, owner link) and for the pause / reopening of owner password sign-in, read from the
+#       join log on Metanet. voice-owner-watch.timer runs it every 5 minutes. The first run only
+#       notes where the log ends, so nothing old is sent.
+#
+# Testing: VOICE_GUARD_DRYRUN=1 prints instead of sending; VOICE_GUARD_LOG=<file> reads a local
+# copy of the join log instead of Metanet's (and VOICE_GUARD_STATE=<file> keeps its own state);
+# VOICE_GUARD_URL=<site> and VOICE_GUARD_HOME=<folder> point the check at a bench and a local
+# folder laid out like the Metanet home, instead of the live site and ssh metanet.
+set -uo pipefail
+URL="${VOICE_GUARD_URL:-https://voice.entrosana.com}"
+STATE="${VOICE_GUARD_STATE:-$HOME/.local/state/voice-room/owner-watch}"
+
+say() {   # one Telegram line to Gianson (or stdout in a dry run)
+  if [ -n "${VOICE_GUARD_DRYRUN:-}" ]; then echo "TELEGRAM: $*"; else "$HOME/.local/bin/notify-gi" "$*" >/dev/null 2>&1 || true; fi
+}
+
+check() {
+  local notify=0 bad=() code p out
+  [ "${1:-}" = --notify ] && notify=1
+  # 1. from the outside: every secret path must be refused
+  local secret=(lib.php admin.php fcm.php people.json subs.json rooms.json config.php backends.php backend
+    password.hash owner.hash owner.user owner.secret owner.key.hash owner.epoch notify.secret vapid.pem
+    fcm-sa.json fcm-token.json state/joins.log state/joins.log.1 state/ratelimit.json state/feed.json)
+  for p in "${secret[@]}"; do
+    for prefix in "voice-data/" "" "data/"; do
+      code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$URL/$prefix$p")
+      [ "$code" = 404 ] || [ "$code" = 403 ] || bad+=("reachable from the web ($code): /$prefix$p")
+    done
+  done
+  for p in livekit/keys.yaml livekit/tls/key.pem tls/key.pem .htaccess voice-data/; do
+    code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$URL/$p")
+    [ "$code" = 404 ] || [ "$code" = 403 ] || bad+=("reachable from the web ($code): /$p")
+  done
+  # 2. on Metanet: folders private, no secret file in the webroot
+  local remote='
+    for d in ~/voice-data ~/voice-data/state ~/livekit/tls; do
+      [ -d "$d" ] || { echo "missing folder: $d"; continue; }
+      [ "$(stat -c %a "$d")" = 700 ] || echo "folder not private ($(stat -c %a "$d")): $d"
+    done
+    find ~/voice-data -maxdepth 1 -type f -perm /077 -printf "readable by others (%m): %p\n"
+    [ -f ~/livekit/keys.yaml ] && [ "$(stat -c %a ~/livekit/keys.yaml)" != 600 ] && echo "keys.yaml not 600: $(stat -c %a ~/livekit/keys.yaml)"
+    find ~/voice.entrosana.com \( -name "*.hash" -o -name "*.secret" -o -name "*.pem" -o -name "*.key" \
+      -o -name people.json -o -name subs.json -o -name rooms.json -o -name config.php -o -name backends.php \
+      -o -name lib.php -o -name admin.php -o -name fcm.php -o -name "fcm-*.json" -o -name keys.yaml \
+      -o -name joins.log -o -name voice-data \) -printf "secret-looking file in the webroot: %p\n"
+    echo "ok-ssh"'
+  if [ -n "${VOICE_GUARD_HOME:-}" ]; then out=$(HOME="$VOICE_GUARD_HOME" bash -c "$remote" 2>&1)
+  else out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1) || { sleep 10; out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1); }; fi
+  if ! printf '%s\n' "$out" | grep -q '^ok-ssh$'; then
+    bad+=("could not check Metanet over ssh: $(printf '%s' "$out" | head -1)")
+  fi
+  while IFS= read -r line; do
+    [ -n "$line" ] && [ "$line" != ok-ssh ] && bad+=("$line")
+  done <<< "$out"
+  if [ ${#bad[@]} -eq 0 ]; then
+    echo "voice-guard check: nothing secret reachable from the web; voice-data, state/ and tls/ private ($(date +%H:%M))"
+    return 0
+  fi
+  echo "voice-guard check FAILED:"
+  printf '  %s\n' "${bad[@]}"
+  [ $notify = 1 ] && say "Voice Room security check: ${#bad[@]} finding(s), first: ${bad[0]}. Run voice-guard check on e14."
+  return 1
+}
+
+# The join log lines that matter (written by join.php / switch.php / lib.php):
+#   OWNER sign-in (room page) ip=…   OWNER sign-in ip=…   OWNER link sign-in ip=…
+#   OWNER LOCKED …                    OWNER password sign-in reopened (…) …
+owner_line() {   # one log line -> one Telegram line, or nothing
+  local l="$1" t ip
+  t=$(printf '%s' "$l" | cut -c12-16)
+  ip=$(printf '%s' "$l" | grep -o ' ip=[^ ]*' | head -1 | cut -c5-)
+  case "$l" in
+    *" OWNER sign-in (room page) "*) echo "Voice Room: signed in as owner with the password on the room page, $t from ${ip:-?}. Not you? Owner page: Sign out on all devices, then a new owner password." ;;
+    *" OWNER sign-in ip="*)          echo "Voice Room: signed in as owner with the password on the owner page, $t from ${ip:-?}. Not you? Owner page: Sign out on all devices, then a new owner password." ;;
+    *" OWNER link sign-in "*)        echo "Voice Room: signed in as owner with the owner link, $t from ${ip:-?}. Not you? voice-room ownerlink makes a new link." ;;
+    *" OWNER LOCKED"*)               echo "Voice Room: owner sign-in with the password is paused ($t) after too many wrong passwords. Your owner link, or Reopen on the owner page, opens it again." ;;
+    *" OWNER password sign-in reopened"*) echo "Voice Room: owner sign-in with the password is open again ($t, via $(printf '%s' "$l" | grep -o 'reopened ([^)]*)' | sed 's/^reopened (//; s/)$//'))." ;;
+  esac
+}
+
+owner_watch() {
+  local ino=0 off=-1 out head newino newoff lines n msg
+  mkdir -p "$(dirname "$STATE")"
+  [ -r "$STATE" ] && read -r ino off < "$STATE"
+  # Prints "STATE <inode> <size>", then the log lines written since <inode> <offset> (also the rest
+  # of joins.log.1 when the log was rotated in between). A first run or an unknown file prints none.
+  local remote='f="$1"; old="$2"; off="$3"
+    ino=$(stat -c %i "$f" 2>/dev/null || echo 0); size=$(stat -c %s "$f" 2>/dev/null || echo 0)
+    echo "STATE $ino $size"
+    [ "$off" -lt 0 ] && exit 0
+    if [ "$ino" = "$old" ]; then
+      [ "$size" -gt "$off" ] && tail -c +$((off + 1)) "$f" | head -c $((size - off))
+    elif [ -f "$f.1" ] && [ "$(stat -c %i "$f.1")" = "$old" ]; then
+      tail -c +$((off + 1)) "$f.1"; head -c "$size" "$f"
+    fi
+    exit 0'   # always 0: with nothing new the last test above is false, and ssh would pass that on as a failure
+  if [ -n "${VOICE_GUARD_LOG:-}" ]; then
+    out=$(bash -c "$remote" _ "$VOICE_GUARD_LOG" "$ino" "$off") || { echo "owner-watch: reading the log failed" >&2; return 1; }
+  else
+    # one retry for a real ssh hiccup
+    out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote") \
+      || { sleep 10; out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote"); } \
+      || { echo "owner-watch: Metanet not reachable (twice)" >&2; return 1; }
+  fi
+  head=$(printf '%s\n' "$out" | head -1)
+  read -r _ newino newoff <<< "$head"
+  [ -n "${newoff:-}" ] || { echo "owner-watch: no state line from Metanet" >&2; return 1; }
+  lines=$(printf '%s\n' "$out" | tail -n +2 | grep -E ' OWNER (sign-in|link sign-in|LOCKED|password sign-in reopened)' || true)
+  n=$(printf '%s' "$lines" | grep -c . || true)
+  local pauses signins ns
+  pauses=$(printf '%s\n' "$lines" | grep -E ' OWNER (LOCKED|password sign-in reopened)' || true)
+  signins=$(printf '%s\n' "$lines" | grep -E ' OWNER (sign-in|link sign-in)' || true)
+  ns=$(printf '%s' "$signins" | grep -c . || true)
+  if [ "$ns" -gt 5 ]; then   # a burst of sign-ins: one line, not a flood
+    msg=$(owner_line "$(printf '%s\n' "$signins" | tail -1)")
+    say "Voice Room: $ns owner sign-ins within 5 minutes. The last one: ${msg#Voice Room: }"
+  elif [ "$ns" -gt 0 ]; then
+    while IFS= read -r l; do msg=$(owner_line "$l"); [ -n "$msg" ] && say "$msg"; done <<< "$signins"
+  fi
+  # a pause or a reopening always gets its own line
+  [ -n "$pauses" ] && while IFS= read -r l; do msg=$(owner_line "$l"); [ -n "$msg" ] && say "$msg"; done <<< "$pauses"
+  echo "$newino $newoff" > "$STATE.new" && mv -f "$STATE.new" "$STATE"
+  [ "$off" -lt 0 ] && echo "owner-watch: started at the end of the join log (inode $newino, $newoff bytes); nothing old sent"
+  [ "$off" -ge 0 ] && echo "owner-watch: $n owner event(s) since the last check"
+  return 0
+}
+
+case "${1:-}" in
+  check) shift; check "$@" ;;
+  owner-watch) owner_watch ;;
+  *) echo "usage: voice-guard check [--notify] | owner-watch" >&2; exit 2 ;;
+esac

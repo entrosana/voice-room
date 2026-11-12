@@ -13,8 +13,11 @@ android {
         applicationId = "com.entrosana.voiceroom"
         minSdk = 26
         targetSdk = 34
-        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 8          // 1 browser wrapper, 2+ native; same key, so each installs over the last
-        versionName = "2.6"
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 10         // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        versionName = "2.8"
+        // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
+        // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
+        buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")
         // Phones: 64- and 32-bit ARM. WebRTC is ~12 MB per CPU type, so the
         // emulator ones are left out unless asked for (-Pabis=x86_64 for a test build).
         ndk {
@@ -32,6 +35,12 @@ android {
         }
     }
     buildTypes {
+        debug {
+            (project.findProperty("site") as String?)?.let { site ->
+                require(Regex("^https?://[A-Za-z0-9.:-]+$").matches(site)) { "-Psite: scheme://host[:port], no path" }
+                buildConfigField("String", "SITE", "\"$site\"")
+            }
+        }
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
@@ -61,4 +70,6 @@ dependencies {
     // join notifications (FCM); no google-services plugin: res/values/firebase.xml carries the config
     implementation(platform("com.google.firebase:firebase-bom:33.7.0"))
     implementation("com.google.firebase:firebase-messaging")
+    // PrivateKeyTest (JVM): the private-room key derivation against the server side's vectors
+    testImplementation("junit:junit:4.13.2")
 }

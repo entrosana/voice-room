@@ -15,20 +15,28 @@ import javax.crypto.spec.SecretKeySpec
  * the pw»). join.php lists the rooms a caller may choose from: the main room, the owner's
  * open rooms, and private rooms (one per individual login; a guest sees one only through
  * its link, "want"). The owner opens, closes and sets passwords on the dashboard.
+ * 2.8 (Gianson: «individual rooms should also be able to be without pw»): a private room may be
+ * open, without a password; only a private room with one is end-to-end encrypted ("e2ee").
  */
 data class RoomInfo(
     val id: String,
     val name: String,
     /** main | owner | private */
     val kind: String,
-    /** This caller has to type a password for it (a private room: everyone, the owner too). */
+    /** This caller has to type a password for it (a locked private room: everyone, the owner too). */
     val pw: Boolean,
-    /** The room has a password of its own; an owner room without one takes the main room password. */
+    /** The room has a password of its own (an owner or private room without one is open to anyone). */
     val own: Boolean,
+    /** End-to-end encrypted: a private room with a password, or (2.8) an owner room made encrypted. */
+    val e2ee: Boolean,
     /** The caller's own private room. */
     val mine: Boolean,
     /** How many are in it now; null when the server doesn't say (guests, others' private rooms). */
     val people: Int?,
+    /** Its link to copy (2.8); null when this caller doesn't get it (someone else's private room). */
+    val link: String? = null,
+    /** In the room list for everyone (2.8); an unlisted room shows only to its owner and through its link. */
+    val listed: Boolean = true,
 ) {
     val private: Boolean get() = kind == "private"
 
@@ -39,54 +47,78 @@ data class RoomInfo(
         fun validId(id: String?) = id != null && ID.matches(id)
 
         /** The main room while the list is not known yet: guests type its password, logins don't. */
-        fun main(guest: Boolean) = RoomInfo(MAIN, "Main room", "main", guest, true, false, null)
+        fun main(guest: Boolean) = RoomInfo(MAIN, "Main room", "main", guest, true, false, false, null)
 
         fun of(j: JSONObject): RoomInfo? {
             val id = j.optString("id")
             if (!validId(id)) return null
             val kind = j.optString("kind").takeIf { it == "main" || it == "owner" || it == "private" } ?: return null
-            if ((kind == "private") != id.startsWith("x")) return null // a private room is always end-to-end encrypted
+            if ((kind == "private") != id.startsWith("x")) return null // private rooms are the x... ids
+            val pw = j.optBoolean("pw", true)
             return RoomInfo(
                 id = id,
                 name = j.optString("name").ifBlank { if (id == MAIN) "Main room" else "Room" },
                 kind = kind,
-                pw = j.optBoolean("pw", true) || kind == "private",
+                pw = pw,
                 own = j.optBoolean("own", true),
+                // join.php says it since 2.8 (private rooms with a password, owner rooms made encrypted);
+                // before, every private room had a password and was encrypted
+                e2ee = kind != "main" && (if (j.has("e2ee")) j.optBoolean("e2ee") else kind == "private" && pw),
                 mine = j.optBoolean("mine", false),
                 people = if (j.isNull("people")) null else j.optInt("people"),
+                link = if (j.isNull("link")) null else j.optString("link").takeIf { it.startsWith("https://") || it.startsWith("http://") },
+                listed = j.optBoolean("listed", true),
             )
         }
     }
 }
 
-/** An individual login's own private room, as join.php "private" answers. */
-data class OwnRoom(val id: String, val name: String, val link: String, val people: Int?) {
+/** An individual login's own private room, as join.php "private" answers; [open]: no password, not
+ *  encrypted (2.8); [label]: the name its owner gave it ("" = the default "<name>'s room"). */
+data class OwnRoom(
+    val id: String, val name: String, val label: String, val link: String, val open: Boolean, val people: Int?,
+    /** In the room list for everyone; unlisted (the default for a new one): only through its link. */
+    val listed: Boolean,
+) {
     companion object {
         fun of(j: JSONObject?): OwnRoom? {
             if (j == null) return null
             val id = j.optString("id")
             if (!id.startsWith("x") || !RoomInfo.validId(id)) return null
-            return OwnRoom(id, j.optString("name"), j.optString("link"), if (j.isNull("people")) null else j.optInt("people"))
+            return OwnRoom(
+                id, j.optString("name"), j.optString("label"), j.optString("link"), j.optBoolean("open", false),
+                if (j.isNull("people")) null else j.optInt("people"), j.optBoolean("listed", false),
+            )
         }
     }
 }
 
 object Rooms {
-    /** join.php "rooms" for this caller: the list, whether they may have a private room, PBKDF2 rounds for a new password. */
-    class Listing(val rooms: List<RoomInfo>, val mayHavePrivate: Boolean, val iter: Int)
+    /** join.php "rooms" for this caller: the list, whether they may have a private room, PBKDF2 rounds
+     *  for a new password, and which room the "want" asked about means (null: none, or gone). */
+    class Listing(val rooms: List<RoomInfo>, val mayHavePrivate: Boolean, val iter: Int, val want: String?)
 
-    /** [login]: a device login, or "owner"; [want]: a room from a link, so that a guest sees a private room too. */
+    /** A room link's #part as join.php takes it ("want"): the room's name (#games), a private room's
+     *  name-id (#annas-room-x0123456789), or an id; the older #r=<id> gives the id. Null: not a room link. */
+    fun linkToken(fragment: String): String? {
+        Regex("(?:^|&)r=(main|[rx][0-9a-f]{10})(?:&|$)").find(fragment)?.let { return it.groupValues[1] }
+        return fragment.takeIf { Regex("^[A-Za-z0-9][A-Za-z0-9-]{0,63}$").matches(it) }?.lowercase()
+    }
+
+    /** [login]: a device login, or "owner"; [want]: a room link's token or a room id, so that a guest
+     *  sees a private room too and the answer says which room a link means. */
     suspend fun list(login: String?, owner: Boolean, want: String?): Listing {
         val body = JSONObject().put("rooms", true)
         when {
             owner -> body.put("owner", true)
             login != null -> body.put("login", login)
         }
-        if (want != null && RoomInfo.validId(want) && want != RoomInfo.MAIN) body.put("want", want)
+        if (!want.isNullOrEmpty() && want != RoomInfo.MAIN && want.length <= 64) body.put("want", want)
         val j = Api.post(Site.JOIN, body)
         val a = j.optJSONArray("rooms")
         val rooms = (0 until (a?.length() ?: 0)).mapNotNull { i -> a?.optJSONObject(i)?.let { RoomInfo.of(it) } }
-        return Listing(rooms, j.optBoolean("private"), j.optInt("iter"))
+        val means = if (j.isNull("want")) null else j.optString("want").takeIf { RoomInfo.validId(it) }
+        return Listing(rooms, j.optBoolean("private"), j.optInt("iter"), means)
     }
 
     /** A private room's password into its proof ("auth") and frame key: join.php "unlock" gives salt and
@@ -106,20 +138,59 @@ object Rooms {
     }
 
     /** Creates your private room, or gives it a new password (everyone in it is disconnected then).
-     *  The password stays here: a new salt, PBKDF2 on this phone, and only "auth" goes to the server. */
-    suspend fun setOwn(login: String, password: String, iter: Int): OwnRoom {
+     *  The password stays here: a new salt, PBKDF2 on this phone, and only "auth" goes to the server.
+     *  An empty password (2.8): an open room, no password, not encrypted (join.php "open": true). */
+    suspend fun setOwn(login: String, password: String, iter: Int, listed: Boolean = false): OwnRoom {
+        // "listed" counts only when this creates the room (join.php): in the room list for everyone, or only via its link
+        if (password.isEmpty()) {
+            val j = Api.post(Site.JOIN, JSONObject().put("private", "set").put("login", login).put("open", true).put("listed", listed))
+            return OwnRoom.of(j.optJSONObject("room")) ?: throw ApiError(502, "room", j)
+        }
         val salt = PrivateKey.newSalt()
         if (!PrivateKey.acceptable(salt, iter)) throw ApiError(502, "iter", JSONObject())
         val k = withContext(Dispatchers.Default) { PrivateKey.derive(password, salt, iter) }
         val j = Api.post(
             Site.JOIN,
-            JSONObject().put("private", "set").put("login", login).put("salt", salt).put("iter", iter).put("auth", k.auth),
+            JSONObject().put("private", "set").put("login", login).put("salt", salt).put("iter", iter).put("auth", k.auth)
+                .put("listed", listed),
         )
         return OwnRoom.of(j.optJSONObject("room")) ?: throw ApiError(502, "room", j)
     }
 
     suspend fun deleteOwn(login: String) {
         Api.post(Site.JOIN, JSONObject().put("private", "delete").put("login", login))
+    }
+
+    /** Gives your private room its own name (2.8; "" = "<your name>'s room"), shown in the room list and in
+     *  its link. A taken name: ApiError 409 with join.php's "message". */
+    suspend fun nameOwn(login: String, name: String): OwnRoom {
+        val j = Api.post(Site.JOIN, JSONObject().put("private", "name").put("login", login).put("name", name))
+        return OwnRoom.of(j.optJSONObject("room")) ?: throw ApiError(502, "room", j)
+    }
+
+    /** Your private room in the room list for everyone, or only for people with its link (2.8). */
+    suspend fun listOwn(login: String, listed: Boolean): OwnRoom {
+        val j = Api.post(Site.JOIN, JSONObject().put("private", "listed").put("login", login).put("listed", listed))
+        return OwnRoom.of(j.optJSONObject("room")) ?: throw ApiError(502, "room", j)
+    }
+
+    /** In your own private room (2.8): whom you muted, the only ones you may unmute. */
+    suspend fun mutes(login: String, room: String): Set<String> {
+        val a = Api.post(Site.JOIN, JSONObject().put("mutes", room).put("login", login)).optJSONArray("muted")
+        return (0 until (a?.length() ?: 0)).mapNotNull { a?.optString(it)?.takeIf { s -> s.isNotEmpty() } }.toSet()
+    }
+
+    /** Mute, unmute or remove ("kick") someone in your own private room: whether it worked, and join.php's
+     *  message for the screen. A refusal (409) is an answer too; other errors throw. */
+    suspend fun moderate(login: String, room: String, action: String, identity: String): Pair<Boolean, String> = try {
+        val j = Api.post(
+            Site.JOIN,
+            JSONObject().put("moderate", action).put("login", login).put("room", room).put("identity", identity),
+        )
+        j.optBoolean("ok", true) to j.optString("message")
+    } catch (e: ApiError) {
+        if (e.status != 409) throw e
+        false to e.body.optString("message")
     }
 }
 

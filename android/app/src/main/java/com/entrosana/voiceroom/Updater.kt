@@ -30,7 +30,8 @@ import java.util.concurrent.TimeUnit
  */
 object Updater {
     private const val TAG = "VoiceRoomUpdate"
-    const val BASE = "https://voice.entrosana.com/download/"
+    /** https://voice.entrosana.com/download/ (a debug build pointed at a test server asks that one instead). */
+    val BASE = Site.BASE + "/download/"
     const val ACTION_STATUS = "com.entrosana.voiceroom.INSTALL_STATUS"
 
     data class Remote(val code: Long, val name: String, val apk: String, val sha256: String, val size: Long)

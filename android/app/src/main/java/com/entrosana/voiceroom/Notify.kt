@@ -15,7 +15,9 @@ import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import com.google.android.gms.tasks.Task
 import com.google.firebase.FirebaseApp
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
@@ -60,22 +62,73 @@ object Notify {
         return if (fresh) p.getString("grant", "").orEmpty() else ""
     }
 
-    private suspend fun token(): String = suspendCancellableCoroutine { cont ->
-        FirebaseMessaging.getInstance().token.addOnCompleteListener { t ->
-            if (t.isSuccessful && t.result != null) cont.resume(t.result) else cont.resumeWithException(t.exception ?: IllegalStateException("no FCM token"))
+    private suspend fun <R> Task<R>.done(): R = suspendCancellableCoroutine { cont ->
+        addOnCompleteListener { t ->
+            if (t.isSuccessful) cont.resume(t.result) else cont.resumeWithException(t.exception ?: IllegalStateException("task failed"))
+        }
+    }
+
+    private suspend fun token(): String = FirebaseMessaging.getInstance().token.done() ?: throw IllegalStateException("no FCM token")
+
+    // ---------------------------------------- registered with Google only while on (2.7)
+    // Gianson 2026-11-11 (approved in his other session): the app must not register with Google
+    // (Firebase) before notifications are switched on, and must drop the registration when they
+    // are switched off. Until 2.6, Firebase's auto-init fetched a token at every app start. Now the
+    // manifest switches auto-init (and analytics) off; enable() turns auto-init on (Firebase keeps
+    // that setting) once the server took the phone, and switching off turns it off again and
+    // deletes the token and the Firebase installation.
+
+    /** At every app start (VoiceApp): on, keep the registration fresh (also for phones updating from
+     *  2.6, where auto-init was never stored); off, drop a registration left from 2.6 or older, once,
+     *  or one a switch-off could not drop (no network). */
+    fun startup(ctx: Context) {
+        if (!available(ctx)) return
+        val app = ctx.applicationContext
+        val p = sp(app)
+        if (isOn(app)) {
+            runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true }.onFailure { Log.w(TAG, "auto-init", it) }
+            if (!p.getBoolean("fcm27", false)) p.edit().putBoolean("fcm27", true).apply()
+        } else if (!p.getBoolean("fcm27", false) || p.getBoolean("fcmDrop", false)) {
+            scope.launch { dropRegistration(app) }
+        } else {
+            Log.i(TAG, "notifications off: no Firebase registration")
+        }
+    }
+
+    /** Firebase forgets this phone: no automatic token any more, the token deleted (with Google too), the
+     *  installation deleted. Neither call creates anything when there is nothing (deleteToken() returns at
+     *  once without a stored token; delete() only asks the server when the installation was registered). */
+    private suspend fun dropRegistration(app: Context) {
+        val p = sp(app)
+        p.edit().putBoolean("fcmDrop", true).apply()
+        val ok = runCatching {
+            val fm = FirebaseMessaging.getInstance()
+            fm.isAutoInitEnabled = false
+            fm.deleteToken().done()
+            FirebaseInstallations.getInstance().delete().done()
+        }
+        ok.onFailure { Log.w(TAG, "dropping the Firebase registration failed, again at the next start", it) }
+        if (ok.isSuccess) {
+            p.edit().putBoolean("fcmDrop", false).putBoolean("fcm27", true).apply()
+            Log.i(TAG, "Firebase registration dropped: auto-init off, token and installation deleted")
         }
     }
 
     /** Switch on: register this phone. Throws [Fail] with a text for the screen. */
     suspend fun enable(ctx: Context) {
         val g = grant(ctx).ifEmpty { throw Fail("Join the room once on this phone, then switch this on.") }
+        val app = ctx.applicationContext
         val t = try { token() } catch (e: Exception) {
             Log.w(TAG, "token", e)
+            if (!isOn(app)) dropRegistration(app)
             throw Fail("This phone can't get push messages (Google Play services missing or blocked?).")
         }
+        Log.i(TAG, "FCM token fetched, subscribing at ${Site.NOTIFY}")
         val j = try {
             Api.post(Site.NOTIFY, JSONObject().put("action", "subscribe").put("grant", g).put("fcm", t))
         } catch (e: ApiError) {
+            Log.w(TAG, "subscribe refused: HTTP ${e.status} ${e.code}")
+            if (!isOn(app)) dropRegistration(app) // still off: Google doesn't keep this phone either (refresh(): on, keep it)
             throw Fail(
                 when {
                     e.status == 401 -> "Join the room once on this phone, then switch this on."
@@ -86,13 +139,16 @@ object Notify {
                 },
             )
         } catch (e: Exception) {
+            if (!isOn(app)) dropRegistration(app)
             throw Fail(T.NETWORK)
         }
-        sp(ctx).edit().putBoolean("on", true).putString("sid", j.optString("sid")).putString("token", t).apply()
+        sp(ctx).edit().putBoolean("on", true).putString("sid", j.optString("sid")).putString("token", t).putBoolean("fcm27", true).apply()
+        runCatching { FirebaseMessaging.getInstance().isAutoInitEnabled = true } // kept by Firebase: token renewals go on
         channel(ctx)
     }
 
-    /** Switch off: the server forgets this phone. Off locally even when the server can't be reached. */
+    /** Switch off: the server forgets this phone, and so does Google (Firebase). Off locally even when
+     *  neither can be reached (then the Firebase part is tried again at the next start). */
     suspend fun disable(ctx: Context) {
         val p = sp(ctx)
         val sid = p.getString("sid", "").orEmpty()
@@ -101,6 +157,7 @@ object Notify {
         if (sid.isNotEmpty() && g.isNotEmpty()) {
             runCatching { Api.post(Site.NOTIFY, JSONObject().put("action", "unsubscribe").put("grant", g).put("sid", sid)) }
         }
+        dropRegistration(ctx.applicationContext)
     }
 
     /** After a join, or when Firebase hands out a new token: register again if the token changed. */

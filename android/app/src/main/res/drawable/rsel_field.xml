@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2.8: the room drop-down's field (site/style.css .rsel-btn): surface-2, 1dp control border, 10dp corners;
+     open (activated): cyan border and a soft 3dp glow around it. The glow ring is drawn inside these bounds,
+     so the field itself is inset by 3dp (the layout gives it -3dp margins). -->
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_activated="true">
+        <layer-list>
+            <item><shape><solid android:color="#2E2BD4E8" /><corners android:radius="13dp" /></shape></item>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape><solid android:color="@color/surface2" /><stroke android:width="1dp" android:color="@color/seal" /><corners android:radius="10dp" /></shape>
+            </item>
+        </layer-list>
+    </item>
+    <item android:state_pressed="true">
+        <layer-list>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape><solid android:color="@color/surface2" /><stroke android:width="1dp" android:color="@color/muted" /><corners android:radius="10dp" /></shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <item android:left="3dp" android:top="3dp" android:right="3dp" android:bottom="3dp">
+                <shape><solid android:color="@color/surface2" /><stroke android:width="1dp" android:color="@color/control" /><corners android:radius="10dp" /></shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>

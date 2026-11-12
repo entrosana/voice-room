@@ -24,10 +24,14 @@ import java.util.concurrent.TimeUnit
  * (notify.php). The room itself runs here, in the app, through the LiveKit SDK.
  */
 object Site {
-    const val HOST = "voice.entrosana.com"
-    const val BASE = "https://$HOST"
-    const val JOIN = "$BASE/join.php"
-    const val NOTIFY = "$BASE/notify.php"
+    /** The host of the links people share: personal (#k=...) and rooms (#games, #annas-room-x0123456789, #r=<id>). */
+    const val LINK_HOST = "voice.entrosana.com"
+    /** https://voice.entrosana.com. Only a debug build can be pointed at a test server
+     *  (gradle -Psite=http://10.0.2.2:8791, build.gradle.kts); release builds have this fixed. */
+    val BASE: String = BuildConfig.SITE.trimEnd('/')
+    val HOST: String = BASE.toHttpUrl().host
+    val JOIN = "$BASE/join.php"
+    val NOTIFY = "$BASE/notify.php"
 }
 
 /** English only. Same texts as the web page (app.js T), worded for an app where a browser differs. */
@@ -62,11 +66,56 @@ object T {
     const val PW_SHORT = "Please enter a password."
     const val PW_MISMATCH = "The two passwords don't match."
     const val PW_SAVED = "Password saved. You are logged in."
-    const val NAME_TAKEN = "Someone already has that name. Choose another one."
+    const val NAME_TAKEN = "That name is taken. Choose another one."
     const val NEED_CURRENT = "Enter your current password to save changes."
     const val WRONG_CURRENT = "Wrong current password."
     const val SAVED = "Saved."
     const val SAVED_PW = "Saved. On your other devices, log in again with the new password."
+
+    // rooms (2.7)
+    const val UNLOCKING = "Unlocking…"
+    const val ROOM_GONE = "That room is closed or no longer exists."
+    const val OPEN_ROOM = "Open room: no password needed."
+    const val NAME_LOGIN = "That name belongs to an individual login. Log in with it, or choose another name."
+    const val NAME_USED = "Someone already uses that name right now. Choose another one."
+    const val NAME_ROOM = "That name belongs to a room. Choose another one."
+    const val BAD_ROOM_NAME = "The name must be 1 to 32 characters."
+    const val DIDNT_WORK = "That didn't work."
+    const val PRIV_NOTE = "Private room, end-to-end encrypted: its password never leaves this device."
+    const val ENC_NOTE = "End-to-end encrypted: its password never leaves this device."
+    // what a room is, in the picker (the web page's badges)
+    const val B_PRIVATE = "Private"
+    const val B_ENCRYPTED = "Encrypted"
+    const val B_OPEN = "Open"
+    const val B_PASSWORD = "Password"
+    const val B_UNLISTED = "Unlisted"
+    const val B_YOURS = "Yours"
+    const val PRIV_IS_LISTED = "Everyone sees it in the room list."
+    const val PRIV_IS_UNLISTED = "Only people with its link find it."
+    const val PRIV_LIST = "Show it in the room list"
+    const val PRIV_UNLIST = "Hide it from the room list"
+    const val PRIV_LISTED_NOW = "Your room is in the room list now: everyone sees it."
+    const val PRIV_UNLISTED_NOW = "Your room is hidden from the room list now: only people with its link find it."
+
+    fun linkCopied(name: String) = "Link to $name copied."
+    const val OPEN_PRIV_NOTE = "Open room: no password needed. Not end-to-end encrypted."
+    const val E2EE_FAIL = "Encryption isn't working, so the others can't hear you. Leave and join again."
+    const val PRIV_ABOUT = "With a password, only people who have it can hear your room, the owner included: the password never leaves your device, and the audio is end-to-end encrypted. Without one, your room is open: anyone with its link can join, and it is not encrypted. Send the link (and the password) to whoever you want in it."
+    const val PRIV_IS_OPEN = "Right now your room is open: no password, not encrypted."
+    const val PRIV_IS_LOCKED = "Right now your room has a password and is end-to-end encrypted."
+    const val PRIV_ASK_OPEN = "Without a password, anyone with the link can join your room and listen, and it is not end-to-end encrypted. Make it open?"
+    const val PRIV_CREATED = "Your private room is ready. Send its link and password to whoever you want in it."
+    const val PRIV_MADE_OPEN = "Your open room is ready. Anyone with its link can join."
+    const val PRIV_NOW_OPEN = "Your room is open now. Everyone who was in it was disconnected."
+    const val PRIV_LOCKED = "Your room has a password now and is end-to-end encrypted. Everyone who was in it was disconnected."
+    const val PRIV_CHANGED = "New password set. Everyone who was in your room was disconnected."
+    const val NOTHING_CHANGED = "Nothing changed."
+
+    fun privNamed(name: String) = "Saved. Your room is called $name now; its link changed with it, and the old link still works."
+    const val PRIV_DELETED = "Your private room is deleted."
+    const val COPIED = "Link copied."
+
+    fun inIt(n: Int) = when (n) { 0 -> "Nobody in it"; 1 -> "1 person in it"; else -> "$n people in it" } // as the web page
 }
 
 /** Your own microphone quality, as on the web page: the bitrate, and the fallback on a weak link. */
@@ -95,6 +144,17 @@ class Prefs(ctx: Context) {
     var quality: Quality
         get() = Quality.of(sp.getString("quality", null))
         set(v) = sp.edit().putString("quality", v.id).apply()
+
+    /** The room chosen last (join.php room id); the main room when it is gone. */
+    var room: String
+        get() = sp.getString("room", null)?.takeIf { RoomInfo.validId(it) } ?: RoomInfo.MAIN
+        set(v) = sp.edit().putString("room", v).apply()
+
+    /** The room a link brought (2.8): the only one sent as "want", so an unlisted room stays in the list
+     *  across app starts for a guest who came by its link. Forgotten on logout. "" = none. */
+    var linkRoom: String
+        get() = sp.getString("linkRoom", null)?.takeIf { RoomInfo.validId(it) && it != RoomInfo.MAIN }.orEmpty()
+        set(v) = sp.edit().putString("linkRoom", v).apply()
 
     /** Notifications and Bluetooth are asked for once; the microphone whenever it is missing. */
     var askedOptional: Boolean
@@ -164,6 +224,7 @@ class VoiceApp : Application() {
         super.onCreate()
         Cookies.init(this)
         Notify.channel(this) // exists before the first join note, which Android may draw itself
+        Notify.startup(this) // 2.7: registered with Google (Firebase) only while notifications are on
     }
 }
 
@@ -259,6 +320,21 @@ object Voice {
     /** What your microphone sends now, and whether that is the weak-link fallback. */
     val bitrate = MutableStateFlow(0)
     val degraded = MutableStateFlow(false)
+
+    /** Which room you are in (join.php room_id / room_name), whether it is end-to-end encrypted, and
+     *  whether it is your own private room (2.8: then you mute and remove the others in it). */
+    data class Where(val id: String, val name: String, val e2ee: Boolean, val mine: Boolean = false, val link: String? = null) {
+        companion object {
+            val MAIN = Where(RoomInfo.MAIN, "Main room", false)
+        }
+    }
+
+    val where = MutableStateFlow(Where.MAIN)
+
+    /** A private room's frame key, handed from the screen to the room service in memory only:
+     *  an Intent would carry it through Android's system server. Taken (and cleared) by the service. */
+    @Volatile
+    var key: String? = null
 
     @Volatile
     var room: Room? = null
