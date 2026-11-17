@@ -1793,14 +1793,43 @@ function private_act(array $cfg, string $action, string $identity, array $room):
 }
 
 /** Owner actions on someone in a room (not a private one): mute or unmute their microphone, or remove them. Returns [ok, message]. */
+// Who the owner's mutes are checked against (owner.php, owner_act): everyone outside the private rooms, plus
+// the people of each private room the owner account is in right now. The owner moderates there too (owner,
+// 2026-11-17: «make sure owner has always rights to mute and kick») and sees who is there anyway.
+function owner_people(array $cfg): ?array
+{
+    $out = people_everywhere($cfg);
+    if ($out === null) {
+        return null;
+    }
+    $now = rooms_now($cfg) ?? [];
+    foreach (array_keys(rooms_load()) as $id) {
+        $lk = room_lk($cfg, (string)$id);
+        if (((string)$id)[0] !== 'x' || !array_key_exists($lk, $now)) {
+            continue;
+        }
+        $here = room_people($cfg, $lk) ?? [];
+        if (in_array('owner', array_column($here, 'person'), true)) {
+            foreach ($here as $p) {
+                $out[] = $p + ['room' => (string)$id];
+            }
+        }
+    }
+    return $out;
+}
+
 function owner_act(array $cfg, string $action, string $identity, string $roomId = 'main'): array
 {
     $room = room_get($roomId);
-    if ($room === null || $room['kind'] === 'private') {
+    if ($room === null) {
         return [false, 'Not possible in that room.'];
     }
     $lk = room_lk($cfg, $roomId);
     $people = room_people($cfg, $lk) ?? [];
+    if ($room['kind'] === 'private' && !in_array('owner', array_column($people, 'person'), true)) {
+        // someone's private room: only while the owner account is in it (an encrypted one takes its password)
+        return [false, 'Only while you are in that room.'];
+    }
     $p = null;
     foreach ($people as $x) {
         if ($x['identity'] === $identity) {
@@ -1833,7 +1862,7 @@ function owner_act(array $cfg, string $action, string $identity, string $roomId 
         if ($p['mic_sid'] === '' || $p['mic'] !== 'muted') {
             return [true, "$label is not muted."];
         }
-        if (!in_array($identity, owner_muted(people_everywhere($cfg) ?? $people), true)) {
+        if (!in_array($identity, owner_muted(owner_people($cfg) ?? $people), true)) {
             return [false, "$label muted themselves, so only they can unmute."];
         }
         [$st, $body] = twirp($cfg, 'MutePublishedTrack', ['room' => $lk, 'identity' => $identity, 'track_sid' => $p['mic_sid'], 'muted' => false]);

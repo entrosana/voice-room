@@ -83,6 +83,7 @@
     copiedRoom: 'Link to %s copied.',
     copyByHand: 'Copy this link: %s',
     e2eeErr: "Someone's audio couldn't be decrypted. They may be using an old password of this room.",
+    e2eeWho: (names) => `${names.length === 1 ? `${names[0]}'s audio` : `Audio from ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`} can't be decrypted. They may be using an old password of this room.`,
   };
 
   let room = null;
@@ -1087,10 +1088,12 @@
 
   // ------------------------------------------------------------ owner controls
   // Signed in as owner (the cookie the owner link sets)? Then every other
-  // person's row gets Mute and Remove; owner.php checks the cookie again for
-  // each action. Muted people can unmute themselves; the owner can unmute
-  // only those the owner muted (2026-11-09). Removed people can rejoin unless
-  // their link is revoked or the room password changes.
+  // person's row gets Mute and Remove, in every room the owner is in, someone's
+  // private room too (owner, 2026-11-17: «make sure owner has always rights to
+  // mute and kick»); owner.php checks the cookie again for each action. Muted
+  // people can unmute themselves; the owner can unmute only those the owner
+  // muted (2026-11-09). Removed people can rejoin unless their link is revoked
+  // or the room password changes.
   let isOwner = false;
   let modMine = false;          // in your own private room you mute and remove too (owner, 2026-11-12)
   let ownerMuted = new Set();   // identities the owner muted (owner.php), the only ones the owner may unmute
@@ -1106,14 +1109,14 @@
       return;
     }
     try {
-      const r = await fetch('owner.php', { cache: 'no-store', credentials: 'same-origin' });
+      const r = await fetch('owner.php', { cache: 'no-store', credentials: 'same-origin' });   // its list covers the private room the owner is in
       const j = await r.json();
       isOwner = !!j.owner;
       ownerMuted = new Set(Array.isArray(j.muted) ? j.muted : []);
     } catch (_) {
       isOwner = false;
     }
-    $('people').classList.toggle('owner', isOwner && !(current && current.private));   // never in someone's private room
+    $('people').classList.toggle('owner', isOwner);   // every room, private ones too (2026-11-17)
     if (room) render();
   }
   let ownerRecheck = null;   // after mutes and unmutes in the room: who may the owner unmute now?
@@ -1151,6 +1154,37 @@
     ownerSoon();
   });
 
+  // Audio that can't be decrypted (encrypted rooms). LiveKit reports it again about every 2 s for as long as
+  // someone's frames don't decrypt, and a single report can come while a connection is being set up again.
+  // So the message names whom it is about and goes away by itself 6 s after the last report; a key that
+  // really doesn't fit keeps it up. (owner, 2026-11-17: «check the voice encryption fault»; it used to stay
+  // until you left, after even one report.)
+  const e2eeFails = new Map();   // name → time of the last report
+  let e2eeTimer = null;
+  let e2eeShown = '';
+  function e2eeTrouble(p) {
+    const who = p ? (p.name || String(p.identity || '').split('~')[0]) : '';
+    e2eeFails.set(who, performance.now());
+    if (!e2eeTimer) e2eeTimer = setInterval(e2eeShow, 1000);
+    e2eeShow();
+  }
+  function e2eeShow() {
+    const now = performance.now();
+    for (const [k, t] of e2eeFails) if (now - t > 6000) e2eeFails.delete(k);
+    if (!e2eeFails.size) { e2eeReset(); return; }
+    const names = [...e2eeFails.keys()].filter(Boolean);
+    const text = names.length && names.length === e2eeFails.size ? T.e2eeWho(names) : T.e2eeErr;
+    if ($('roomMsg').textContent !== text) msg('roomMsg', text, true);
+    e2eeShown = text;
+  }
+  function e2eeReset() {
+    clearInterval(e2eeTimer);
+    e2eeTimer = null;
+    e2eeFails.clear();
+    if (e2eeShown && $('roomMsg').textContent === e2eeShown) msg('roomMsg', '');   // only our own message
+    e2eeShown = '';
+  }
+
   function wire(r) {
     const E = LK.RoomEvent;
     r.on(E.TrackSubscribed, (track, _pub, p) => {
@@ -1182,7 +1216,7 @@
       .on(E.Reconnecting, () => setStatus(T.reconnecting))
       .on(E.Reconnected, () => { sfxQuiet(2000); setStatus(T.connected, true); })
       .on(E.MediaDevicesError, (err) => { msg('roomMsg', micErrorText(err), true); showMicRetry(true); })
-      .on(E.EncryptionError, () => msg('roomMsg', T.e2eeErr, true))
+      .on(E.EncryptionError, (_err, p) => e2eeTrouble(p))
       .on(E.Disconnected, (reason) => left(r, reason));
   }
 
@@ -1496,6 +1530,7 @@
     micList = '';
     stopViz();
     nsDrop();
+    e2eeReset();
     const D = LK.DisconnectReason || {};
     const text = reason === D.CLIENT_INITIATED ? T.leftSelf
       : (reason === D.PARTICIPANT_REMOVED || reason === D.ROOM_DELETED) ? T.removed : T.lost;

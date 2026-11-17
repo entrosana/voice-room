@@ -4,7 +4,8 @@
  * cookie that /owner sets (SameSite=Strict, so only this site can use it).
  *   GET  /owner.php                                    -> {owner: true|false, name, muted: [identities the owner muted]}
  *   POST /owner.php {"action":"mute"|"unmute"|"kick","identity","room"} -> {ok, message}
- *        room: the room id the owner is in ("main" if missing); never a private room
+ *        room: the room id the owner is in ("main" if missing); a private room only while the owner
+ *        account is in it (owner, 2026-11-17: «make sure owner has always rights to mute and kick»)
  */
 declare(strict_types=1);
 
@@ -29,7 +30,7 @@ if ($method === 'GET') {
     if ($owner) {
         owner_cookie_renew($_COOKIE[OWNER_COOKIE] ?? null);   // opening the room counts as a visit too
     }
-    $everyone = $owner ? people_everywhere($cfg) : null;   // all rooms but the private ones
+    $everyone = $owner ? owner_people($cfg) : null;   // all rooms but private ones the owner isn't in
     reply(200, ['owner' => $owner, 'name' => $owner ? (owner_user() !== '' ? owner_user() : 'Owner') : null,
         'muted' => $everyone !== null ? owner_muted($everyone) : []]);   // whom the owner may unmute
 }
