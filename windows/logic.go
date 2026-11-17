@@ -23,7 +23,7 @@ import (
 )
 
 // version of this app: also in winres/winres.json, and what publish.sh announces.
-const version = "2.4.1"
+const version = "2.5.1"
 
 // ------------------------------------------------- who is in the room
 

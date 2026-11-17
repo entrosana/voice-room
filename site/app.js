@@ -41,6 +41,11 @@
     micUnnamed: 'Microphone',
     micBack: "That microphone didn't work, so you're still on the one before.",
     micLost: "That microphone didn't work. Choose another one.",
+    // noise suppression (2026-11-17)
+    nsOff: 'Nothing is filtered: for music or a quiet room.',
+    nsStandard: "Your browser's filter: steady noise like a fan.",
+    nsStrong: 'Keeps your voice, drops typing, fans and traffic. Runs on this device.',
+    nsFail: "Strong noise suppression doesn't work in this browser, so Standard is on.",
     // rooms (2026-11-11)
     roomGone: 'That room is closed or no longer exists.',
     unlocking: 'Unlocking…',
@@ -83,6 +88,136 @@
   let room = null;
   let notifyAllowed = false;   // the notification switch may show (see placeNotify)
   let actx = null;   // one AudioContext for every participant's visualizer
+
+  // ------------------------------------------------------------ join and leave sounds
+  // A plop when someone joins the room you are in, the same plop backwards when someone leaves (owner
+  // 2026-11-17: «create plopp sound for some one joining», «use this as plop sound», «play it in reverse
+  // when someone leaves», «keep it high quality», «make it sound immeaditly when some one drops out»).
+  // /plopp-join.wav and /plopp-leave.wav (sounds/make.py: the owner's file, 44.1 kHz 16-bit stereo, only
+  // the silence before the pop cut), decoded once into actx, which the Join tap started. Someone whose
+  // connection dies is reported "lost" by the media server within seconds, long before it drops them
+  // (about 20 s): the leave plop plays then, once; should they come back after all, the join plop.
+  // Only for people seen alive since this device joined (they joined meanwhile, or their audio was seen
+  // arriving): someone whose connection was already dead when you came in is still listed for a while,
+  // sometimes with an old "excellent", and leaving them out spares you a plop for a ghost.
+  // The Android app does the same (VoiceService sfx*).
+  const sfx = { join: null, leave: null, loading: false, last: 0, quietUntil: 0, gone: new Set(), alive: new Set() };
+  function sfxStart() {
+    sfx.quietUntil = performance.now() + 1500;
+    sfx.gone.clear();
+    sfx.alive.clear();
+    sfxWatchStart();
+    if (sfx.loading || !actx) return;
+    sfx.loading = true;
+    const get = (u) => fetch(u)
+      .then((res) => { if (!res.ok) throw new Error(u); return res.arrayBuffer(); })
+      .then((b) => new Promise((ok, no) => actx.decodeAudioData(b, ok, no)));
+    // ?v=: a new sound is fetched at once, not taken from the browser's cache (2: Pop_4, 2026-11-17)
+    Promise.all([get('/plopp-join.wav?v=2'), get('/plopp-leave.wav?v=2')])
+      .then(([j, l]) => { sfx.join = j; sfx.leave = l; })
+      .catch(() => { sfx.loading = false; });   // tried again at the next join
+  }
+  function sfxQuiet(ms) { sfx.quietUntil = performance.now() + ms; }
+  function sfxPlay(which) {
+    const now = performance.now();
+    if (!actx || !sfx[which] || now < sfx.quietUntil || now - sfx.last < 700) return;
+    sfx.last = now;
+    if (actx.state === 'suspended') actx.resume().catch(() => {});
+    const src = actx.createBufferSource();
+    src.buffer = sfx[which];
+    const g = actx.createGain();
+    g.gain.value = 0.6 * Math.min(1, volume / VOL_NORMAL);   // follows the volume row: 0 % is silent too
+    src.connect(g).connect(actx.destination);
+    if (g.gain.value > 0) sfxGate(src.buffer.duration + (actx.outputLatency || actx.baseLatency || 0) + 0.3);
+    src.start();
+  }
+  // The plop must never reach the others through your microphone (owner, 2026-11-17: «make sure the entry
+  // sound can not echo up»). Not every browser's echo canceller counts a page's own sounds, so for the
+  // plop, the time it takes to come out and 0.3 s of room echo, the microphone sends silence. Not a mute:
+  // nobody sees one. With Strong it's RNNoise's output that is silenced; without, the microphone itself,
+  // and then a mute pressed in between stays a mute (LiveKit owns that track's switch while muted).
+  let sfxGateTimer = null;
+  let sfxGated = null;   // { local, sent, processed }: the track sent silent now
+  function sfxGate(seconds) {
+    const pub = room && room.localParticipant.getTrackPublication(LK.Track.Source.Microphone);
+    const t = pub && pub.track;
+    if (!sfxGated) {
+      if (!t || t.isMuted || !t.mediaStreamTrack) return;   // nothing goes out anyway
+      sfxGated = { local: t, sent: t.mediaStreamTrack, processed: !!(t.getProcessor && t.getProcessor()) };
+      sfxGated.sent.enabled = false;
+    }
+    clearTimeout(sfxGateTimer);
+    sfxGateTimer = setTimeout(sfxUngate, Math.round(seconds * 1000));
+  }
+  function sfxUngate() {
+    clearTimeout(sfxGateTimer);
+    sfxGateTimer = null;
+    const g = sfxGated;
+    sfxGated = null;
+    if (g && (g.processed || !g.local.isMuted)) g.sent.enabled = true;
+  }
+  const sfxId = (p) => (p && p.identity) || '';
+  function sfxArrived(p) { const id = sfxId(p); sfx.gone.delete(id); sfx.alive.add(id); sfxPlay('join'); }
+  function sfxLeft(p) {
+    const id = sfxId(p);
+    const wasAlive = sfx.alive.delete(id);
+    if (sfx.gone.delete(id) || !wasAlive) return;   // played when the connection was lost, or a ghost
+    sfxPlay('leave');
+  }
+  function sfxDropped(id) { if (sfx.alive.delete(id)) { sfx.gone.add(id); sfxPlay('leave'); } }
+  function sfxSeen(id) {
+    if (sfx.gone.delete(id)) sfxPlay('join');   // back after all
+    sfx.alive.add(id);
+  }
+  // Faster than "lost": the moment someone's connection dies, their audio stops arriving. While their
+  // microphone is on, packets keep coming even in silence (Opus sends a little every 400 ms), so 2.5 s
+  // without any means gone. A muted microphone sends nothing and is left to "lost" and the drop. When
+  // everyone's audio stops at once, it is this device's own connection, not them: no plop then.
+  const DROP_MS = 2500;
+  let sfxTimer = null;
+  function sfxWatchStop() { clearInterval(sfxTimer); sfxTimer = null; }
+  function sfxWatchStart() {
+    sfxWatchStop();
+    const seen = new Map();   // identity -> [packets received, when the count last grew]
+    sfxTimer = setInterval(async () => {
+      const r = room;
+      if (!r || r.state !== 'connected') return;
+      const now = performance.now();
+      const stalled = [];
+      let live = 0;
+      for (const p of r.remoteParticipants.values()) {
+        const pub = p.getTrackPublication(LK.Track.Source.Microphone);
+        const t = pub && pub.track;
+        const id = sfxId(p);
+        if (!t || pub.isMuted || !t.receiver) {   // nothing to check: taken as alive
+          seen.delete(id);
+          if (!sfx.gone.has(id)) sfx.alive.add(id);
+          continue;
+        }
+        let n = -1;
+        try {
+          (await t.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp') n = x.packetsReceived; });
+        } catch (_) { continue; }
+        if (!(n >= 0)) continue;
+        const prev = seen.get(id);
+        if (!prev || n !== prev[0]) {
+          seen.set(id, [n, now]);
+          live++;
+          if (prev) sfxSeen(id);   // audio flowing since we started watching: alive (again)
+        } else if (now - prev[1] > DROP_MS) {
+          stalled.push(id);
+        }
+      }
+      if (room !== r || (stalled.length > 1 && !live)) return;   // all at once: our own connection
+      for (const id of stalled) sfxDropped(id);
+    }, 1000);
+  }
+  function sfxQuality(q, p) {
+    if (!room || !p || p === room.localParticipant) return;
+    const id = sfxId(p);
+    if (q === 'lost') sfxDropped(id);
+    else if (sfx.gone.has(id) && (q === 'excellent' || q === 'good' || q === 'poor')) sfxSeen(id);   // back after all
+  }
 
   function msg(id, text, isErr = false) {
     const el = $(id);
@@ -795,6 +930,7 @@
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!actx && AC) { try { actx = new AC(); } catch (_) { actx = null; } }
     if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
+    if (ns === 'strong') nsContext();   // Strong noise suppression's own one, in the same click
     busy(true);
     msg('joinMsg', T.checking);
     let j;
@@ -878,7 +1014,7 @@
       adaptiveStream: false,
       dynacast: false,
       disconnectOnPageLeave: true,
-      audioCaptureDefaults: Object.assign({ echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audioCaptureDefaults: Object.assign({ echoCancellation: true, noiseSuppression: ns === 'standard', autoGainControl: true },
         mic ? { deviceId: { exact: mic } } : {}),
       // 48 kbit/s Opus (fullband voice). RED (a backup copy of the previous
       // packet) comes from join.php: off on the Metanet SFU, where media runs
@@ -905,6 +1041,7 @@
         await r.setE2EEEnabled(true);
       }
       await r.connect(j.url, j.token);
+      sfxStart();   // the people already in the room fill in now: no plop for them
     } catch (e) {
       room = null;
       current = null;
@@ -1020,23 +1157,30 @@
       if (track.kind !== 'audio') return;
       const el = track.attach();
       el.dataset.participant = p.identity;
+      applyVolume(el);
       $('audio').appendChild(el);
       render();
     })
-      .on(E.TrackUnsubscribed, (track) => { track.detach().forEach((el) => el.remove()); render(); })
-      .on(E.ParticipantConnected, render)
-      .on(E.ParticipantDisconnected, render)
+      .on(E.TrackUnsubscribed, (track) => {
+        track.detach().forEach((el) => el.remove());
+        // someone who left: LiveKit has emptied their element already, so detach() finds none (2026-11-17)
+        $('audio').querySelectorAll('audio').forEach((el) => { if (!el.srcObject || !el.srcObject.getAudioTracks().length) el.remove(); });
+        applyVolumeAll();   // a removed voice's gain path goes too
+        render();
+      })
+      .on(E.ParticipantConnected, (p) => { sfxArrived(p); render(); })
+      .on(E.ParticipantDisconnected, (p) => { sfxLeft(p); render(); })
       .on(E.ActiveSpeakersChanged, render)
       .on(E.TrackMuted, () => { render(); ownerSoon(); })
       .on(E.TrackUnmuted, () => { render(); ownerSoon(); })
-      .on(E.LocalTrackPublished, () => { setBitrate(targetBitrate()); render(); renderMics(); })
+      .on(E.LocalTrackPublished, () => { setBitrate(targetBitrate()); render(); renderMics(); nsSync(); })
       .on(E.LocalTrackUnpublished, render)
       .on(E.MediaDevicesChanged, () => renderMics())   // a headset plugged in or out
       .on(E.ActiveDeviceChanged, (kind) => { if (kind === 'audioinput') renderMics(); })
-      .on(E.ConnectionQualityChanged, (q, p) => { adapt(q, p); render(); })
+      .on(E.ConnectionQualityChanged, (q, p) => { adapt(q, p); sfxQuality(q, p); render(); })
       .on(E.AudioPlaybackStatusChanged, audioBanner)
       .on(E.Reconnecting, () => setStatus(T.reconnecting))
-      .on(E.Reconnected, () => setStatus(T.connected, true))
+      .on(E.Reconnected, () => { sfxQuiet(2000); setStatus(T.connected, true); })
       .on(E.MediaDevicesError, (err) => { msg('roomMsg', micErrorText(err), true); showMicRetry(true); })
       .on(E.EncryptionError, () => msg('roomMsg', T.e2eeErr, true))
       .on(E.Disconnected, (reason) => left(r, reason));
@@ -1065,7 +1209,7 @@
   }
 
   function renderQuality() {
-    document.querySelectorAll('.seg button').forEach((b) => {
+    document.querySelectorAll('.seg button[data-q]').forEach((b) => {
       b.setAttribute('aria-checked', String(b.dataset.q === quality));
     });
     const info = $('qInfo');
@@ -1076,7 +1220,7 @@
     info.classList.toggle('down', degraded);
   }
 
-  document.querySelectorAll('.seg button').forEach((b) => {
+  document.querySelectorAll('.seg button[data-q]').forEach((b) => {
     b.addEventListener('click', () => {
       if (!QUALITY[b.dataset.q] || b.dataset.q === quality) return;
       quality = b.dataset.q;
@@ -1113,8 +1257,230 @@
     }
   }
 
+  // ------------------------------------------------------------ noise suppression
+  // Off: nothing filtered (music, a quiet room). Standard: the browser's own
+  // filter, good for steady noise like a fan; what everyone had until now.
+  // Strong: RNNoise, a small neural network that keeps voice and drops typing,
+  // fans and traffic. It runs on this device in an AudioWorklet at 48 kHz
+  // (rnnoise-worklet.js and rnnoise*.wasm from @sapphi-red/web-noise-suppressor
+  // 0.4.1; the CSP in index.php allows WebAssembly for it). The browser's filter
+  // is off then, so the two don't work on the same sound. Your own choice,
+  // remembered on this device (voice.ns) like the mic quality. (owner, 2026-11-17)
+  const NS = ['off', 'standard', 'strong'];
+  const NS_V = '?v=0.4.1';
+  const AC48 = window.AudioContext;   // not webkitAudioContext: that one takes no sample rate
+  const nsStrongOk = !!(AC48 && window.AudioWorkletNode && window.WebAssembly);
+  let ns = store.get('voice.ns');
+  if (!NS.includes(ns) || (ns === 'strong' && !nsStrongOk)) ns = 'standard';
+  let nsCtx = null;          // Strong's AudioContext: made in a click, kept for the page
+  let nsWasm = null;         // the RNNoise binary, fetched once
+  let nsModule = false;      // the worklet is loaded into nsCtx
+  let nsProc = null;         // the RNNoise processor on the microphone now
+  let nsQueue = Promise.resolve();   // one change at a time
+
+  // Made or woken in a click (join, the Strong button): browsers start an
+  // AudioContext only then, and one that isn't running would send silence.
+  function nsContext() {
+    try {
+      if (!nsCtx) nsCtx = new AC48({ sampleRate: 48000, latencyHint: 'interactive' });
+      if (nsCtx.state !== 'running') nsCtx.resume().catch(() => {});
+    } catch (_) { nsCtx = null; }
+  }
+
+  async function nsPrepare() {
+    if (!nsCtx) throw new Error('no AudioContext');
+    if (!nsWasm) {
+      // the SIMD build where the browser has WebAssembly SIMD (wasm-feature-detect's test module)
+      const simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3,
+        2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+      const r = await fetch((simd ? 'rnnoise_simd.wasm' : 'rnnoise.wasm') + NS_V);
+      if (!r.ok) throw new Error(`rnnoise ${r.status}`);
+      nsWasm = await r.arrayBuffer();
+    }
+    if (!nsModule) { await nsCtx.audioWorklet.addModule('rnnoise-worklet.js' + NS_V); nsModule = true; }
+    if (nsCtx.state !== 'running') {
+      await Promise.race([nsCtx.resume(), new Promise((res) => setTimeout(res, 500))]).catch(() => {});
+      if (nsCtx.state !== 'running') { const e = new Error('asleep'); e.asleep = true; throw e; }
+    }
+  }
+
+  // A LiveKit audio processor: microphone, RNNoise, the track that is sent.
+  function rnnoise() {
+    let src = null;
+    let node = null;
+    const p = {
+      name: 'rnnoise',
+      processedTrack: undefined,
+      async init({ track }) {
+        src = nsCtx.createMediaStreamSource(new MediaStream([track]));
+        node = new AudioWorkletNode(nsCtx, '@sapphi-red/web-noise-suppressor/rnnoise', {
+          channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],   // mono, as sent
+          processorOptions: { maxChannels: 1, wasmBinary: nsWasm },
+        });
+        const dest = nsCtx.createMediaStreamDestination();
+        dest.channelCount = 1;
+        src.connect(node);
+        node.connect(dest);
+        p.processedTrack = dest.stream.getAudioTracks()[0];
+      },
+      async restart(opts) { await p.destroy(); await p.init(opts); },   // another microphone
+      async destroy() {
+        try { if (src) src.disconnect(); } catch (_) { /* gone */ }
+        try { if (node) { node.disconnect(); node.port.postMessage('destroy'); } } catch (_) { /* gone */ }
+        if (p.processedTrack) p.processedTrack.stop();
+        src = null;
+        node = null;
+        p.processedTrack = undefined;
+      },
+    };
+    return p;
+  }
+
+  // Brings the microphone in line with `ns`: RNNoise on or off, and the
+  // browser's filter on or off (a fresh capture of the same microphone; a
+  // running one can't switch it).
+  function nsSync() {
+    nsQueue = nsQueue.then(nsApply).catch(() => { /* nsApply reports */ });
+    return nsQueue;
+  }
+  async function nsApply() {
+    const r = room;
+    const pub = r && r.localParticipant.getTrackPublication(LK.Track.Source.Microphone);
+    const track = pub && pub.track;
+    const want = ns;
+    if (r) r.options.audioCaptureDefaults.noiseSuppression = want === 'standard';   // the next capture too
+    if (!track) return;
+    try {
+      if (track.getProcessor() && want !== 'strong') { await track.stopProcessor(); nsProc = null; }
+      const st = track.getSourceTrackSettings();
+      if (typeof st.noiseSuppression === 'boolean' && st.noiseSuppression !== (want === 'standard')) {
+        await track.restartTrack(Object.assign({}, r.options.audioCaptureDefaults,
+          st.deviceId ? { deviceId: { exact: st.deviceId } } : {}));
+      }
+      if (want === 'strong' && !track.getProcessor()) {
+        await nsPrepare();
+        track.setAudioContext(nsCtx);
+        nsProc = rnnoise();
+        await track.setProcessor(nsProc);
+      }
+    } catch (e) {
+      if (want !== 'strong') return;
+      try { if (track.getProcessor()) await track.stopProcessor(); } catch (_) { /* fine */ }
+      nsProc = null;
+      ns = 'standard';   // Standard for now
+      if (e && e.asleep) {
+        // no click on the page yet to start the sound engine: Strong with the next one
+        document.addEventListener('pointerdown', () => { nsContext(); ns = 'strong'; renderNs(); nsSync(); }, { once: true });
+      } else {
+        store.set('voice.ns', ns);
+        msg('roomMsg', T.nsFail, true);
+      }
+      renderNs();
+      await nsApply();
+      return;
+    }
+    render();   // your ring now follows what the others hear
+  }
+
+  function nsDrop() {   // after leaving: RNNoise's nodes go, its context sleeps
+    if (nsProc) { nsProc.destroy(); nsProc = null; }
+    if (nsCtx && nsCtx.state === 'running') nsCtx.suspend().catch(() => {});
+  }
+
+  const nsText = { off: T.nsOff, standard: T.nsStandard, strong: T.nsStrong };
+  function renderNs() {
+    document.querySelectorAll('.seg button[data-ns]').forEach((b) => {
+      b.setAttribute('aria-checked', String(b.dataset.ns === ns));
+      if (b.dataset.ns === 'strong') b.hidden = !nsStrongOk;
+    });
+    $('nsInfo').textContent = nsText[ns];
+  }
+  document.querySelectorAll('.seg button[data-ns]').forEach((b) => {
+    b.addEventListener('click', () => {
+      if (!NS.includes(b.dataset.ns) || b.dataset.ns === ns) return;
+      ns = b.dataset.ns;
+      store.set('voice.ns', ns);
+      if (ns === 'strong') nsContext();   // in this click, so it may start
+      if ($('roomMsg').textContent === T.nsFail) msg('roomMsg', '');
+      renderNs();
+      nsSync();
+    });
+  });
+  renderNs();
+
+  // ------------------------------------------------------------ volume
+  // How loud the others are on this device (remembered: voice.volume). 50 % is
+  // the level everyone heard before, a moderate one, so the slider starts in the
+  // middle (owner, 2026-11-17). Below 50 % each voice's audio element plays
+  // quieter. Above it, up to twice as loud at 100 %, the voice goes through the
+  // page's AudioContext (actx) with a gain, and its element is muted so it isn't
+  // heard twice: an element can't play louder than its full volume. iPhones
+  // ignore an element's volume (their side buttons do this), so there the row
+  // stays hidden.
+  const VOL_NORMAL = 50;
+  const volOk = (() => {
+    try { const a = document.createElement('audio'); a.volume = 0.5; return Math.abs(a.volume - 0.5) < 0.01; } catch (_) { return false; }
+  })();
+  let volume = parseInt(store.get('voice.volume'), 10);
+  if (!(volume >= 0 && volume <= 100)) volume = VOL_NORMAL;
+  const volRange = $('volRange');
+  const boosts = new Map();   // audio element → its gain path while above 50 %
+  let volCtx = null;          // the AudioContext whose start we listen for
+  function dropBoost(el) {
+    const b = boosts.get(el);
+    if (!b) return;
+    try { b.src.disconnect(); b.gain.disconnect(); } catch (_) { /* gone */ }
+    boosts.delete(el);
+  }
+  function applyVolume(el) {
+    const g = volume / VOL_NORMAL;   // 0 … 2
+    if (actx && actx !== volCtx) { volCtx = actx; actx.addEventListener('statechange', applyVolumeAll); }
+    const ctx = actx && actx.state === 'running' ? actx : null;   // a stopped one would leave the voice silent
+    if (g > 1 && ctx && el.srcObject && el.srcObject.getAudioTracks().length) {
+      let b = boosts.get(el);
+      if (!b || b.stream !== el.srcObject) {
+        dropBoost(el);
+        try {
+          const src = ctx.createMediaStreamSource(el.srcObject);
+          const gain = ctx.createGain();
+          src.connect(gain);
+          gain.connect(ctx.destination);
+          b = { src, gain, stream: el.srcObject };
+          boosts.set(el, b);
+        } catch (_) { b = null; }
+      }
+      if (b) {
+        b.gain.gain.value = g;
+        el.muted = true;
+        return;
+      }
+    }
+    dropBoost(el);
+    el.muted = false;
+    try { el.volume = Math.min(1, g); } catch (_) { /* fine */ }
+  }
+  function applyVolumeAll() {
+    for (const el of [...boosts.keys()]) if (!el.isConnected) dropBoost(el);   // gone from the page
+    $('audio').querySelectorAll('audio').forEach(applyVolume);
+  }
+  function renderVolume() {
+    volRange.value = String(volume);
+    volRange.style.setProperty('--pct', `${volume}%`);
+    volRange.setAttribute('aria-valuetext', `${volume}%`);
+    $('volNum').textContent = `${volume}%`;
+  }
+  volRange.addEventListener('input', () => {
+    volume = Math.max(0, Math.min(100, parseInt(volRange.value, 10) || 0));
+    renderVolume();
+    applyVolumeAll();
+  });
+  volRange.addEventListener('change', () => store.set('voice.volume', String(volume)));
+  $('volRow').hidden = !volOk;
+  renderVolume();
+
   function left(r, reason) {
     if (room !== r) return;
+    sfxWatchStop();
     clearTimeout(upgradeTimer);
     upgradeTimer = null;
     degraded = false;
@@ -1125,9 +1491,11 @@
     showMicRetry(false);
     $('people').classList.remove('owner');
     $('audio').replaceChildren();
+    for (const el of [...boosts.keys()]) dropBoost(el);
     $('micRow').hidden = true;
     micList = '';
     stopViz();
+    nsDrop();
     const D = LK.DisconnectReason || {};
     const text = reason === D.CLIENT_INITIATED ? T.leftSelf
       : (reason === D.PARTICIPANT_REMOVED || reason === D.ROOM_DELETED) ? T.removed : T.lost;
@@ -1144,6 +1512,7 @@
   $('audioBtn').addEventListener('click', async () => {
     if (!room) return;
     if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
+    if (ns === 'strong') nsContext();
     try { await room.startAudio(); } catch (_) { /* keep banner */ }
     audioBanner();
   });

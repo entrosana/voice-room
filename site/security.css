@@ -1,7 +1,8 @@
-/* voice.entrosana.com/security: a reference page on top of style.css (same tokens, ground and
-   fonts). Contents on the left, sticky; the text on the right. On a phone the contents come first
-   and a "Contents" button stays in the corner. No scripts: the part you jumped to is marked with
-   :target (and its entry in the contents with :has(), where the browser has it).
+/* voice.entrosana.com/security and its pages (/security/protection, …): reference pages on top
+   of style.css (same tokens, ground and fonts). Contents on the left, sticky: the six pages, the
+   one you are on opened to its sections. On a phone the pages come first as tabs, then "On this
+   page", and a "Contents" button stays in the corner. No scripts: the part you jumped to is marked
+   with :target (and its entry in the contents with :has(), where the browser has it).
    Source of truth: e14 ~/voice-metanet/site/security.css */
 
 html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lands at once */
@@ -27,7 +28,9 @@ html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lan
 }
 .doc-head .brand { margin: 0; min-width: 0; }
 .doc-head .mark { width: 48px; height: 48px; display: block; }
-.doc-head h1 { font-size: clamp(1.45rem, 1.15rem + 1.2vw, 1.9rem); }
+.site-title { margin: 0; font-size: clamp(1.45rem, 1.15rem + 1.2vw, 1.9rem); font-weight: 500; line-height: 1.04; letter-spacing: -.01em; }
+.site-title a { color: var(--ink); text-decoration: none; }
+.site-title a:hover, .site-title a:focus-visible { color: var(--seal-2); outline: none; }
 .backlink {
   flex: none;
   padding: .42em .95em;
@@ -55,11 +58,6 @@ html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lan
   font-family: var(--font-mono); font-size: var(--step--1); font-weight: 500;
   letter-spacing: .2em; text-transform: uppercase; color: var(--seal);
 }
-.toc .grp {
-  margin: 16px 0 5px;
-  font-family: var(--font-mono); font-size: .72rem;
-  letter-spacing: .16em; text-transform: uppercase; color: var(--muted);
-}
 .toc ol { list-style: none; margin: 0; padding: 0; }
 .toc a {
   display: block;
@@ -68,15 +66,12 @@ html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lan
   color: var(--ink-2); text-decoration: none; line-height: 1.35;
   transition: color .12s, border-color .12s;
 }
-.toc ol ol a { padding-left: 22px; font-size: .87rem; color: var(--muted); }
-/* a section's sub-entries show while you are in it; a browser without :has() shows them all */
-@supports selector(:has(a)) {
-  .toc ol ol { display: none; }
-  .docs:has(#travel:target, #tls:target, #audio:target, #server-rooms:target, #private:target, #encrypted-owner-rooms:target, #ticket:target, #ip:target) .toc .t-travel > ol,
-  .docs:has(#in:target, #general-login:target, #individual-login:target, #rooms:target, #sessions:target, #owner-signin:target) .toc .t-in > ol,
-  .docs:has(#android:target, #android-download:target, #android-signature:target, #android-permissions:target, #android-google:target, #android-data:target, #android-updates:target, #android-verify:target) .toc .t-android > ol,
-  .docs:has(#windows:target, #windows-download:target, #windows-what:target, #windows-tray:target, #windows-data:target, #windows-updates:target, #windows-verify:target) .toc .t-windows > ol { display: block; }
-}
+.toc .pages { margin-top: 10px; }
+.toc .pages > li > a { padding: 6px 10px; font-size: .98rem; color: var(--ink); }
+.toc .pg.cur > a { color: var(--seal); border-left-color: var(--seal); font-weight: 600; }
+.toc .secs { margin: 2px 0 8px; }
+.toc .secs a { padding-left: 22px; font-size: .9rem; color: var(--ink-2); }
+.toc .secs ol a { padding-left: 34px; font-size: .86rem; color: var(--muted); }
 .toc a:hover { color: var(--ink); border-left-color: var(--line-2); }
 .toc a:focus-visible { outline: 2px solid var(--seal); outline-offset: 1px; border-radius: 2px; }
 
@@ -126,10 +121,50 @@ html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lan
 
 /* the text */
 .doc-main { min-width: 0; max-width: 760px; }
+.eyebrow {
+  margin: 0 0 4px;
+  font-family: var(--font-mono); font-size: var(--step--1); letter-spacing: .2em; text-transform: uppercase; color: var(--seal);
+}
+.doc-main h1 { margin: 0 0 10px; font-size: clamp(1.7rem, 1.35rem + 1.3vw, 2.2rem); font-weight: 500; line-height: 1.1; letter-spacing: -.015em; }
 .lead { margin: 0 0 6px; font-size: 1.12rem; color: var(--ink); }
 .meta { margin: 0 0 8px; font-size: var(--step--1); color: var(--muted); }
 .doc-main section { margin-top: 44px; }
 .doc-main section:first-of-type { margin-top: 30px; }
+
+/* "On this page": phones only (wide screens have it in the contents) */
+.onpage { display: none; }
+
+/* the overview's way into the pages */
+.cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.doc-main a.card-link {
+  display: block; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  color: var(--ink-2); text-decoration: none;
+  transition: border-color .15s;
+}
+.doc-main a.card-link:hover, .doc-main a.card-link:focus-visible { border-color: var(--seal); color: var(--ink-2); outline: none; }
+.card-title { display: block; margin-bottom: 3px; font-size: 1.08rem; font-weight: 600; color: var(--ink); }
+.card-title::after { content: " \2192"; color: var(--seal); }
+.card-text { display: block; font-size: .95rem; }
+
+/* previous and next page */
+.pager { display: flex; gap: 14px; margin-top: 52px; }
+.doc-main .pager a {
+  flex: 0 1 50%; display: block; padding: 12px 16px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  color: var(--ink); text-decoration: none; font-weight: 600;
+  transition: border-color .15s;
+}
+.doc-main .pager a:hover, .doc-main .pager a:focus-visible { border-color: var(--seal); color: var(--ink); outline: none; }
+.pager a span {
+  display: block; margin-bottom: 2px;
+  font-family: var(--font-mono); font-size: var(--step--1); font-weight: 400;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--muted);
+}
+.pager .prev span::before { content: "\2190  "; }
+.pager .next { margin-left: auto; text-align: right; }
+.pager .next span::after { content: "  \2192"; }
 .doc-main h2 {
   margin: 0 0 14px; padding-bottom: 8px;
   border-bottom: 1px solid var(--line);
@@ -270,13 +305,21 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; outline:
     padding: 14px 16px 16px;
     background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
     box-shadow: var(--shadow);
-    columns: 2; column-gap: 20px;
   }
-  .toc-title { column-span: all; }
-  .toc-grp { break-inside: avoid; }
-  .toc .grp { margin-top: 12px; }
-  .toc ol ol { display: none !important; }
-  .toc a { padding: 4px 8px; }
+  .toc .pages { display: flex; flex-wrap: wrap; gap: 8px; }
+  .toc .pages > li > a {
+    padding: .3em .85em; border: 1px solid var(--control); border-radius: 999px; font-size: .95rem;
+  }
+  .toc .pg.cur > a { border-color: var(--seal); }
+  .toc .secs { display: none; }
+  .onpage { display: block; margin: 18px 0 0; padding: 12px 14px; border-left: 2px solid var(--line); }
+  .onpage-title {
+    margin: 0 0 4px !important;
+    font-family: var(--font-mono); font-size: var(--step--1); letter-spacing: .14em; text-transform: uppercase; color: var(--muted) !important;
+  }
+  .onpage ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+  .doc-main .onpage a { color: var(--ink-2); text-decoration: none; }
+  .doc-main .onpage a:hover { color: var(--seal); }
   .doc-main section:first-of-type { margin-top: 26px; }
   .totop {
     display: inline-block;
@@ -292,7 +335,7 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; outline:
   .doc-main { padding-bottom: 36px; }
 }
 @media (max-width: 720px) {
-  .glance { grid-template-columns: minmax(0, 1fr); }
+  .glance, .cards { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .doc-head { flex-wrap: wrap; }
@@ -310,12 +353,9 @@ h2:hover .anchor, h3:hover .anchor, .anchor:focus-visible { opacity: 1; outline:
   .kv, .kv.cmds { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .kv dd { margin-bottom: 10px; }
 }
-@media (max-width: 380px) {
-  .toc { columns: 1; }
-}
 
 @media print {
-  .toc, .totop, .skip, .backlink, .anchor { display: none !important; }
+  .toc, .totop, .skip, .backlink, .anchor, .onpage, .pager { display: none !important; }
   .doc { display: block; }
   body { background: #fff !important; color: #000; }
   .doc-main p, .tbl td, .points, .plain, .kv dd, .callout { color: #000 !important; }

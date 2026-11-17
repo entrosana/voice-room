@@ -734,6 +734,191 @@
                 android:text="Connecting…"
                 android:textColor="@color/ink2"
                 android:textSize="15sp" />
+            <!-- 2.12: the settings fold into "Options" right above the people (Gianson 2026-11-17: «ok», «same
+                 for android app», as the web page's Options). Folded, its line shows them, e.g. "48 kbit/s ·
+                 Strong · 50%"; open or closed is remembered (Prefs.optsOpen). The rows inside are unchanged. -->
+            <LinearLayout
+                android:id="@+id/optsHead"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="-3dp"
+                android:layout_marginEnd="-3dp"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/opts_head"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center_vertical"
+                android:minHeight="56dp"
+                android:orientation="horizontal"
+                android:paddingStart="17dp"
+                android:paddingTop="10dp"
+                android:paddingEnd="17dp"
+                android:paddingBottom="10dp">
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_tune"
+                    app:tint="@color/ink2" />
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="sans-serif-medium"
+                        android:text="Options"
+                        android:textColor="@color/ink"
+                        android:textSize="16sp" />
+                    <TextView
+                        android:id="@+id/optsSum"
+                        style="@style/Mono"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:singleLine="true" />
+                </LinearLayout>
+                <ImageView
+                    android:id="@+id/optsChev"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_chevron_down"
+                    app:tint="@color/ink2" />
+            </LinearLayout>
+            <LinearLayout
+                android:id="@+id/optsBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="-12dp"
+                android:layout_marginBottom="18dp"
+                android:background="@drawable/opts_body"
+                android:orientation="vertical"
+                android:paddingStart="14dp"
+                android:paddingTop="2dp"
+                android:paddingEnd="14dp"
+                android:paddingBottom="16dp"
+                android:visibility="gone">
+                <!-- which microphone you talk into, readable in full, tap to pick another
+                     (Gianson 2026-11-11, as on the web; it replaced the third button "Blu…") -->
+                <LinearLayout
+                    android:id="@+id/micRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+                    <TextView
+                        style="@style/Label"
+                        android:layout_marginTop="18dp"
+                        android:labelFor="@+id/micBtn"
+                        android:text="Your microphone and loudspeaker" />
+                    <TextView
+                        android:id="@+id/micBtn"
+                        style="@style/Pill.Ghost"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:gravity="start|center_vertical"
+                        android:paddingTop="10dp"
+                        android:paddingBottom="10dp"
+                        android:singleLine="false"
+                        android:maxLines="2"
+                        android:ellipsize="end"
+                        android:drawableStart="@drawable/ic_mic"
+                        android:drawableEnd="@drawable/ic_chevron_down" />
+                </LinearLayout>
+                <TextView
+                    style="@style/Label"
+                    android:layout_marginTop="18dp"
+                    android:text="Your mic quality" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/qSaver"
+                        style="@style/Pill.Seg"
+                        android:text="Saver" />
+                    <TextView
+                        android:id="@+id/qStandard"
+                        style="@style/Pill.Seg"
+                        android:layout_marginStart="6dp"
+                        android:text="Standard" />
+                    <TextView
+                        android:id="@+id/qHigh"
+                        style="@style/Pill.Seg"
+                        android:layout_marginStart="6dp"
+                        android:text="High" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/qInfo"
+                    style="@style/Mono"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+                <!-- noise suppression and how loud the others are (2.9, Gianson 2026-11-17, as on the web) -->
+                <TextView
+                    style="@style/Label"
+                    android:layout_marginTop="18dp"
+                    android:text="Noise suppression" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+                    <TextView
+                        android:id="@+id/nsOff"
+                        style="@style/Pill.Seg"
+                        android:text="Off" />
+                    <TextView
+                        android:id="@+id/nsStandard"
+                        style="@style/Pill.Seg"
+                        android:layout_marginStart="6dp"
+                        android:text="Standard" />
+                    <TextView
+                        android:id="@+id/nsStrong"
+                        style="@style/Pill.Seg"
+                        android:layout_marginStart="6dp"
+                        android:text="Strong" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/nsInfo"
+                    style="@style/Mono"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" />
+                <TextView
+                    style="@style/Label"
+                    android:layout_marginTop="18dp"
+                    android:labelFor="@+id/volBar"
+                    android:text="Volume" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <SeekBar
+                        android:id="@+id/volBar"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:max="20"
+                        android:progressBackgroundTint="@color/control"
+                        android:progressTint="@color/seal"
+                        android:thumbTint="@color/seal" />
+                    <TextView
+                        android:id="@+id/volNum"
+                        style="@style/Mono"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:gravity="end"
+                        android:minWidth="48dp"
+                        android:textColor="@color/ink2" />
+                </LinearLayout>
+            </LinearLayout>
             <LinearLayout
                 android:id="@+id/people"
                 android:layout_width="match_parent"
@@ -764,63 +949,6 @@
                     android:text="Leave"
                     android:textColor="@color/warn" />
             </LinearLayout>
-            <!-- which microphone you talk into, readable in full, tap to pick another
-                 (Gianson 2026-11-11, as on the web; it replaced the third button "Blu…") -->
-            <LinearLayout
-                android:id="@+id/micRow"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:visibility="gone">
-                <TextView
-                    style="@style/Label"
-                    android:layout_marginTop="18dp"
-                    android:labelFor="@+id/micBtn"
-                    android:text="Your microphone" />
-                <TextView
-                    android:id="@+id/micBtn"
-                    style="@style/Pill.Ghost"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:minHeight="48dp"
-                    android:gravity="start|center_vertical"
-                    android:paddingTop="10dp"
-                    android:paddingBottom="10dp"
-                    android:singleLine="false"
-                    android:maxLines="2"
-                    android:ellipsize="end"
-                    android:drawableStart="@drawable/ic_mic"
-                    android:drawableEnd="@drawable/ic_chevron_down" />
-            </LinearLayout>
-            <TextView
-                style="@style/Label"
-                android:layout_marginTop="18dp"
-                android:text="Your mic quality" />
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal">
-                <TextView
-                    android:id="@+id/qSaver"
-                    style="@style/Pill.Seg"
-                    android:text="Saver" />
-                <TextView
-                    android:id="@+id/qStandard"
-                    style="@style/Pill.Seg"
-                    android:layout_marginStart="6dp"
-                    android:text="Standard" />
-                <TextView
-                    android:id="@+id/qHigh"
-                    style="@style/Pill.Seg"
-                    android:layout_marginStart="6dp"
-                    android:text="High" />
-            </LinearLayout>
-            <TextView
-                android:id="@+id/qInfo"
-                style="@style/Mono"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp" />
             <TextView
                 android:id="@+id/roomMsg"
                 style="@style/Msg" />

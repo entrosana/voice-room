@@ -361,6 +361,65 @@ button svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .switch[aria-checked="true"] span { transform: translateX(20px); background: var(--seal); }
 .switch:disabled { opacity: .5; cursor: not-allowed; }
 
+/* volume: a slider between its label and the number (2026-11-17); --pct is set by app.js */
+.vol .range { flex: 1 1 120px; }
+.vnum { min-width: 4.5ch; text-align: right; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.range {
+  --pct: 50%;
+  display: block; width: auto; min-width: 0; height: 26px;
+  margin: 0; padding: 0;
+  border: 0; border-radius: 0;   /* none of the text fields' box (input, above) */
+  appearance: none; -webkit-appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+.range::-webkit-slider-runnable-track {
+  height: 6px; border-radius: 999px;
+  background: linear-gradient(to right, var(--seal) 0 var(--pct), var(--control) var(--pct) 100%);
+}
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 18px; height: 18px; margin-top: -6px;
+  border: 0; border-radius: 50%;
+  background: var(--seal);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--seal) 20%, transparent);
+}
+.range::-moz-range-track { height: 6px; border-radius: 999px; background: var(--control); }
+.range::-moz-range-progress { height: 6px; border-radius: 999px; background: var(--seal); }
+.range::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--seal); }
+.range:focus-visible { outline: 2px solid var(--seal); outline-offset: 4px; border-radius: 999px; }
+
+/* your options, folded above the people (2026-11-17): the room picker's look; open, the body hangs under
+   the button in one frame. Full card width at every screen size; a long summary ends in "…". */
+.opts { margin: 0 0 12px; }
+.opts > summary { list-style: none; cursor: pointer; }
+.opts > summary::-webkit-details-marker { display: none; }
+.opts-btn {
+  display: grid; grid-template-columns: 20px minmax(0, 1fr) 12px; align-items: center; gap: 12px;
+  width: 100%; min-height: 3.25rem; padding: .5em .95em .5em 1em;
+  background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--control); border-radius: 10px;
+  box-shadow: inset 0 1px 2px rgba(22, 24, 29, .05);
+  transition: border-color .15s, box-shadow .15s;
+}
+.opts-btn:hover { border-color: var(--muted); }
+.opts-btn:focus-visible { outline: 2px solid var(--seal); outline-offset: 2px; }
+.opts[open] > .opts-btn {
+  border-color: var(--seal); border-radius: 10px 10px 0 0;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--seal) 18%, transparent);
+}
+.opts-ico { width: 20px; height: 20px; fill: var(--seal); }
+.opts-txt { display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
+.opts-title { font-family: var(--font-sans); font-size: 1rem; font-weight: 500; line-height: 1.3; }
+.opts-sum {
+  font-family: var(--font-mono); font-size: var(--step--1); line-height: 1.3; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.opts-chev { width: 12px; height: 8px; fill: none; stroke: var(--ink-2); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.opts[open] .opts-chev { transform: rotate(180deg); }
+.opts-body { padding: 2px 1em 16px; background: var(--surface-2); border: 1px solid var(--seal); border-top: 0; border-radius: 0 0 10px 10px; }
+@media (prefers-reduced-motion: reduce) { .opts-chev, .opts-btn { transition: none; } }
+
 /* owner dashboard (switch.php at /owner) */
 .shell.wide { max-width: 640px; }
 .flash {

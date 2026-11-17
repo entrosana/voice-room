@@ -47,8 +47,11 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
+            <!-- 2.10: no longer locked to portrait (owner 2026-11-17: «Make it automatically adapt to the size of the
+                 screen»). Turning is a size change for this activity, not a restart: the room, typed text and open
+                 menus stay, and MainActivity.edgeToEdge() re-centres the column. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -78,7 +81,7 @@
             android:resource="@color/seal" />
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="joins" />
+            android:value="joins_plopp" />
         <!-- 2.7: no registration with Google (Firebase) at app start: only while "Tell me when
              someone joins" is on (Notify.enable turns auto-init on, switching off turns it off
              and deletes the token). No analytics at all. -->

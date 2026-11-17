@@ -92,19 +92,22 @@ function fcm_push(string $token, array $msg): int
     $title = (string)($msg['title'] ?? '');
     $text = (string)($msg['body'] ?? '');
     $tag = (string)($msg['tag'] ?? '');
+    // quiet: the note for someone who is in that room (lib.php notify_joined): no sound, the room plays its plop.
+    // Its channel exists from Android 2.10; older apps don't have it and fall back to their default channel.
+    $quiet = !empty($msg['quiet']);
     $body = json_encode(['message' => [
         'token' => $token,
         'notification' => $text !== '' ? ['title' => $title, 'body' => $text] : ['title' => $title],
-        'data' => ['title' => $title, 'body' => $text, 'tag' => $tag],
+        'data' => ['title' => $title, 'body' => $text, 'tag' => $tag, 'quiet' => $quiet ? '1' : ''],
         'android' => [
             'priority' => 'high',
             'ttl' => '3600s',
             'notification' => [
-                'channel_id' => 'joins',              // the app's "Someone joins" channel
+                'channel_id' => $quiet ? 'joins_quiet' : 'joins',   // the app's "Someone joins" channel (2.9: falls back to joins_plopp)
                 'tag' => $tag !== '' ? $tag : 'voice-room',   // a newer note replaces the older one
                 'icon' => 'ic_notification',          // the app's ring icon
                 'color' => '#2BD4E8',
-                'default_sound' => true,
+                'default_sound' => !$quiet,
                 'notification_priority' => 'PRIORITY_HIGH',
                 'visibility' => 'PUBLIC',
             ],

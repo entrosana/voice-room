@@ -116,6 +116,23 @@ object T {
     const val COPIED = "Link copied."
 
     fun inIt(n: Int) = when (n) { 0 -> "Nobody in it"; 1 -> "1 person in it"; else -> "$n people in it" } // as the web page
+
+    // noise suppression (2.9, the web page's words)
+    const val NS_OFF = "Nothing is filtered: for music or a quiet room."
+    const val NS_STANDARD = "The standard filter: steady noise like a fan."
+    const val NS_STRONG = "Keeps your voice, drops typing, fans and traffic. Runs on this phone."
+}
+
+/** Noise suppression (2.9, as on the web page): Off; Standard = WebRTC's own filter (what 2.8 had);
+ *  Strong = RNNoise (Rnnoise.kt) with WebRTC's filter off, so the two don't work on the same sound. */
+enum class NoiseMode(val id: String, val info: String) {
+    OFF("off", T.NS_OFF),
+    STANDARD("standard", T.NS_STANDARD),
+    STRONG("strong", T.NS_STRONG);
+
+    companion object {
+        fun of(id: String?): NoiseMode = values().firstOrNull { it.id == id } ?: STANDARD
+    }
 }
 
 /** Your own microphone quality, as on the web page: the bitrate, and the fallback on a weak link. */
@@ -144,6 +161,21 @@ class Prefs(ctx: Context) {
     var quality: Quality
         get() = Quality.of(sp.getString("quality", null))
         set(v) = sp.edit().putString("quality", v.id).apply()
+
+    /** Noise suppression (2.9); Strong only where the RNNoise library loaded. */
+    var ns: NoiseMode
+        get() = NoiseMode.of(sp.getString("ns", null)).let { if (it == NoiseMode.STRONG && !Rnnoise.loaded) NoiseMode.STANDARD else it }
+        set(v) = sp.edit().putString("ns", v.id).apply()
+
+    /** "Options" in the room open (2.12): remembered like the settings inside it; folded by default. */
+    var optsOpen: Boolean
+        get() = sp.getBoolean("optsOpen", false)
+        set(v) = sp.edit().putBoolean("optsOpen", v).apply()
+
+    /** How loud the others are, 0–100 (2.9): 50 = as before (gain 1), 100 = twice as loud. */
+    var volume: Int
+        get() = sp.getInt("volume", 50).coerceIn(0, 100)
+        set(v) = sp.edit().putInt("volume", v.coerceIn(0, 100)).apply()
 
     /** The room chosen last (join.php room id); the main room when it is gone. */
     var room: String

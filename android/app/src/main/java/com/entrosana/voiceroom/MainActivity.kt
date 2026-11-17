@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.AudioManager
@@ -22,6 +23,7 @@ import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.autofill.AutofillManager
 import android.view.inputmethod.EditorInfo
 import android.widget.CheckBox
@@ -30,6 +32,7 @@ import android.widget.LinearLayout
 import android.widget.PopupMenu
 import android.widget.RadioGroup
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +41,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.text.buildSpannedString
 import androidx.core.text.inSpans
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updateLayoutParams
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
@@ -133,6 +140,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var leaveBtn: TextView
     private lateinit var seg: List<TextView>
     private lateinit var qInfo: TextView
+    private lateinit var nsSeg: List<TextView> // noise suppression and volume (2.9)
+    private lateinit var nsInfo: TextView
+    private lateinit var volBar: SeekBar
+    private lateinit var volNum: TextView
+    private lateinit var optsHead: View // "Options" above the people (2.12): the settings fold in there
+    private lateinit var optsBody: View
+    private lateinit var optsSum: TextView
+    private lateinit var optsChev: View
     private lateinit var roomMsg: TextView
     private val dot = GradientDrawable()
     private lateinit var updateCard: View
@@ -217,15 +232,71 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * The ground runs behind the status bar and the navigation bar (owner 2026-11-17, on a screenshot
+     * of 2.8: «the colours got cut off. That shouldnt be»). Up to 2.8 the theme painted both bars flat
+     * in the ground colour while the page's glow and grain stopped at their edges. Now both bars are
+     * transparent, the window itself draws the ground under them, and the page keeps clear of the bars,
+     * a camera cutout and the keyboard by its margins, so scrolling and the room picker work as before.
+     */
+    private fun edgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= 28) {   // into the camera notch's strip too (on its side when turned)
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {   // no grey scrim behind the gesture bar or the buttons
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        WindowCompat.getInsetsController(window, window.decorView).run {
+            isAppearanceLightStatusBars = false   // light icons on the dark ground
+            isAppearanceLightNavigationBars = false
+        }
+        window.setBackgroundDrawableResource(R.drawable.bg_ground)
+        val page = findViewById<View>(R.id.scroll)
+        page.background = null   // the window draws the ground now, edge to edge
+        // The page adapts to the screen (owner 2026-11-17: «Make it automatically adapt to the size of the
+        // screen»): on a phone it fills the width as before; wider (a tablet, a phone on its side, a
+        // foldable, split screen) the column stays at a readable 560dp, centred on the ground.
+        val column = (page as ViewGroup).getChildAt(0)
+        val baseStart = column.paddingStart
+        val baseEnd = column.paddingEnd
+        val maxWidth = (560 * resources.displayMetrics.density).toInt()
+        page.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+            val extra = ((v.width - baseStart - baseEnd - maxWidth) / 2).coerceAtLeast(0)
+            if (column.paddingStart != baseStart + extra) {
+                column.setPaddingRelative(baseStart + extra, column.paddingTop, baseEnd + extra, column.paddingBottom)
+            }
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(page) { v, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.updateLayoutParams<ViewGroup.MarginLayoutParams> {
+                topMargin = bars.top
+                leftMargin = bars.left
+                rightMargin = bars.right
+                bottomMargin = maxOf(bars.bottom, ime.bottom)
+            }
+            WindowInsetsCompat.CONSUMED
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        edgeToEdge()
         prefs = Prefs(this)
         Login.load(prefs)
         bind()
         if (nameIn.text.isEmpty()) nameIn.setText(prefs.name)
         renderAccount()
         renderQuality()
+        renderNs()
+        renderVolume()
         renderRoomHead()
         if (savedInstanceState == null) takeLink(intent)
         ContextCompat.registerReceiver(this, installStatus, IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
@@ -366,6 +437,14 @@ class MainActivity : AppCompatActivity() {
         leaveBtn = findViewById(R.id.leaveBtn)
         seg = listOf(findViewById(R.id.qSaver), findViewById(R.id.qStandard), findViewById(R.id.qHigh))
         qInfo = findViewById(R.id.qInfo)
+        nsSeg = listOf(findViewById(R.id.nsOff), findViewById(R.id.nsStandard), findViewById(R.id.nsStrong))
+        nsInfo = findViewById(R.id.nsInfo)
+        volBar = findViewById(R.id.volBar)
+        volNum = findViewById(R.id.volNum)
+        optsHead = findViewById(R.id.optsHead)
+        optsBody = findViewById(R.id.optsBody)
+        optsSum = findViewById(R.id.optsSum)
+        optsChev = findViewById(R.id.optsChev)
         roomMsg = findViewById(R.id.roomMsg)
         updateCard = findViewById(R.id.updateCard)
         updText = findViewById(R.id.updText)
@@ -417,6 +496,21 @@ class MainActivity : AppCompatActivity() {
         micBtn.setOnClickListener { pickMic() }
         leaveBtn.setOnClickListener { VoiceService.send(this, VoiceService.ACTION_LEAVE) }
         Quality.values().forEachIndexed { i, q -> seg[i].setOnClickListener { pickQuality(q) } }
+        NoiseMode.values().forEachIndexed { i, m -> nsSeg[i].setOnClickListener { pickNs(m) } }
+        optsHead.setOnClickListener { prefs.optsOpen = !prefs.optsOpen; renderOpts() }
+        nsSeg[2].visibility = if (Rnnoise.loaded) View.VISIBLE else View.GONE // Strong needs the RNNoise library
+        volBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar, p: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                prefs.volume = p * 5
+                renderVolume()
+                if (Voice.phase.value != Voice.Phase.IDLE) VoiceService.send(this@MainActivity, VoiceService.ACTION_VOLUME)
+            }
+
+            override fun onStartTrackingTouch(bar: SeekBar) {}
+
+            override fun onStopTrackingTouch(bar: SeekBar) {}
+        })
         joinMsg.setOnClickListener { if (micBlocked) openAppSettings() }
         findViewById<View>(R.id.credit).setOnClickListener { open("https://entrosana.com") }
         renderVersion()
@@ -1546,7 +1640,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderOutput() {
         val now = Voice.output.value
         micBtn.text = now
-        micBtn.contentDescription = "Your microphone: $now. Tap to choose another."
+        micBtn.contentDescription = "Your microphone and loudspeaker: $now. Tap to choose another."
         micRow.visibility = if (now.isEmpty()) View.GONE else View.VISIBLE
     }
 
@@ -1598,9 +1692,56 @@ class MainActivity : AppCompatActivity() {
         val now = if (Voice.bitrate.value > 0) Voice.bitrate.value else q.high
         qInfo.text = if (down) "${kbps(now)} for now: your connection is weak (${kbps(q.high)} when it recovers)" else kbps(now)
         qInfo.setTextColor(getColor(if (down) R.color.warn else R.color.muted))
+        renderOpts()
     }
 
     private fun kbps(bps: Int) = "${(bps + 500) / 1000} kbit/s"
+
+    /** Noise suppression (2.9, as on the web page): remembered, applied at once in the room (VoiceService.applyNs). */
+    private fun pickNs(m: NoiseMode) {
+        if (m == prefs.ns) return
+        prefs.ns = m
+        renderNs()
+        if (Voice.phase.value != Voice.Phase.IDLE) VoiceService.send(this, VoiceService.ACTION_NS)
+    }
+
+    private fun renderNs() {
+        val m = prefs.ns
+        NoiseMode.values().forEachIndexed { i, x ->
+            val on = x == m
+            nsSeg[i].setBackgroundResource(if (on) R.drawable.pill_on else R.drawable.pill_ghost)
+            nsSeg[i].setTextColor(getColor(if (on) R.color.sealInk else R.color.ink2))
+        }
+        nsInfo.text = m.info
+        nsInfo.setTextColor(getColor(R.color.muted))
+        renderOpts()
+    }
+
+    /** Volume (2.9): 0–100 % in steps of 5; 50 % = as loud as before, 100 % = twice (VoiceService.applyVolume). */
+    private fun renderVolume() {
+        val v = prefs.volume
+        volBar.progress = v / 5
+        volNum.text = "$v%"
+        if (Build.VERSION.SDK_INT >= 30) volBar.stateDescription = "$v%"
+        renderOpts()
+    }
+
+    /** "Options" (2.12, Gianson 2026-11-17: «same for android app», as the web page's opts.js): open or folded as
+     *  last left; folded, its line shows the settings inside, e.g. "48 kbit/s · Strong · 50%". */
+    private fun renderOpts() {
+        val open = prefs.optsOpen
+        optsBody.visibility = if (open) View.VISIBLE else View.GONE
+        optsChev.rotation = if (open) 180f else 0f
+        optsHead.isActivated = open // the cyan border, as the room drop-down when open
+        val sum = listOf(
+            qInfo.text.toString().substringBefore(" for now"), // also while the link is weak
+            nsSeg[prefs.ns.ordinal].text.toString(),
+            volNum.text.toString(),
+        ).filter { it.isNotBlank() }.joinToString(" · ")
+        if (optsSum.text.toString() != sum) optsSum.text = sum
+        optsHead.contentDescription = "Options: $sum"
+        if (Build.VERSION.SDK_INT >= 30) optsHead.stateDescription = if (open) "open" else "folded"
+    }
 
     private fun say(tv: TextView, text: String?, err: Boolean = false) {
         tv.text = text.orEmpty()

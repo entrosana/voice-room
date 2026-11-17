@@ -1,0 +1,42 @@
+<!doctype html><meta charset="utf-8"><title>ns peer</title>
+<script src="livekit-client.umd.js"></script>
+<script>
+// The listener for test/ns.sh (2.9): joins the test room, sends its own voice-like sound (so the app has a
+// voice to turn up and down), and logs every second how loud each other person arrives here
+// ("rms <identity> <dBFS>", an analyser on the received track).
+(async () => {
+  const q = new URLSearchParams(location.search);
+  const r = new LivekitClient.Room();
+  const ac = new AudioContext();
+  const an = {};
+  r.on('participantConnected', (p) => console.log('remote joined', p.identity));
+  r.on('participantDisconnected', (p) => console.log('remote left', p.identity));
+  r.on('trackSubscribed', (t, pub, p) => {
+    console.log('subscribed', p.identity, t.kind);
+    document.body.appendChild(t.attach());
+    const src = ac.createMediaStreamSource(new MediaStream([t.mediaStreamTrack]));
+    const a = ac.createAnalyser();
+    a.fftSize = 2048;
+    src.connect(a);
+    an[p.identity] = { a, buf: new Float32Array(2048), sum: 0, n: 0 };
+  });
+  await r.connect(q.get('url'), q.get('token'));
+  await r.localParticipant.setMicrophoneEnabled(true);
+  console.log('peer published');
+  setInterval(() => {
+    for (const k in an) {
+      const x = an[k];
+      x.a.getFloatTimeDomainData(x.buf);
+      for (const v of x.buf) { x.sum += v * v; x.n++; }
+    }
+  }, 40);
+  setInterval(() => {
+    for (const k in an) {
+      const x = an[k];
+      console.log('rms', k, (10 * Math.log10(x.sum / Math.max(1, x.n) + 1e-12)).toFixed(1));
+      x.sum = 0;
+      x.n = 0;
+    }
+  }, 1000);
+})().catch((e) => console.log('peer error', String(e)));
+</script>

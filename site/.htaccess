@@ -29,7 +29,9 @@ RewriteRule ^$ index.php [L]
 RewriteRule ^switch$ switch.php [L]
 RewriteRule ^owner$ switch.php [L]
 RewriteRule ^security$ security.php [L]
+# the security pages (2026-11-12): /security/protection, /security/access, … (security.php ?p=)
+RewriteRule ^security/(protection|access|data|apps|operations)$ security.php?p=$1 [L]
 RewriteRule ^download/(VoiceRoom\.(apk|exe)|version\.json|windows\.json)$ - [L]
-RewriteRule ^(index\.php|join\.php|switch\.php|security\.php|security\.css|notify\.php|owner\.php|owner\.js|app\.js|style\.css|favicon\.svg|robots\.txt|livekit-client\.umd\.js|livekit-client\.e2ee\.worker\.js|inconsolata-latin\.woff2|manifest\.webmanifest|sw\.js|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$ - [L]
+RewriteRule ^(index\.php|plopp-join\.wav|plopp-leave\.wav|join\.php|switch\.php|security\.php|security\.css|notify\.php|owner\.php|owner\.js|app\.js|opts\.js|style\.css|favicon\.svg|robots\.txt|livekit-client\.umd\.js|livekit-client\.e2ee\.worker\.js|rnnoise-worklet\.js|rnnoise\.wasm|rnnoise_simd\.wasm|inconsolata-latin\.woff2|manifest\.webmanifest|sw\.js|icon-192\.png|icon-512\.png|icon-maskable-512\.png|apple-touch-icon\.png)$ - [L]
 RewriteCond %{REQUEST_URI} !^/\.well-known/
 RewriteRule ^ - [R=404,L]

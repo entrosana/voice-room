@@ -8,12 +8,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.SoundPool
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -26,6 +29,7 @@ import io.livekit.android.AudioType
 import io.livekit.android.LiveKit
 import io.livekit.android.LiveKitOverrides
 import io.livekit.android.RoomOptions
+import io.livekit.android.audio.AudioProcessorOptions
 import io.livekit.android.audio.AudioSwitchHandler
 import io.livekit.android.e2ee.BaseKeyProvider
 import io.livekit.android.e2ee.E2EEOptions
@@ -36,8 +40,11 @@ import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.track.AudioTrack
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
+import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.Track
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,6 +71,8 @@ class VoiceService : LifecycleService() {
         const val ACTION_LEAVE = "com.entrosana.voiceroom.LEAVE"
         const val ACTION_QUALITY = "com.entrosana.voiceroom.QUALITY"
         const val ACTION_OUTPUT = "com.entrosana.voiceroom.OUTPUT"
+        const val ACTION_NS = "com.entrosana.voiceroom.NS"
+        const val ACTION_VOLUME = "com.entrosana.voiceroom.VOLUME"
         private const val EXTRA_DEVICE = "device"
 
         /** Enter the room with what join.php answered. */
@@ -90,6 +99,7 @@ class VoiceService : LifecycleService() {
 
     private var active = false // from JOIN until teardown
     private var room: Room? = null
+    private var rnn: RnnoiseProcessor? = null // the room's RNNoise ("Strong" noise suppression)
     private var red = false
     private var grant = ""
     private var events: Job? = null
@@ -97,6 +107,181 @@ class VoiceService : LifecycleService() {
     private var upgrade: Job? = null
     private var debugStats: Job? = null
     private val mic = Mutex() // one microphone change at a time
+
+    // The plop when someone joins the room you are in, and the same plop backwards when someone leaves
+    // (owner 2026-11-17: «create plopp sound for some one joining», «play it in reverse when someone
+    // leaves», «use this as plop sound», «keep it high quality»): res/raw/plopp_join and plopp_leave,
+    // 44.1 kHz 16-bit stereo as delivered (made by voice-metanet/sounds/make.py). Played on the call's
+    // own audio path, so it comes out where the voices do (headset or loudspeaker) at the call volume.
+    private var sfx: SoundPool? = null
+    private var sfxJoin = 0
+    private var sfxLeave = 0
+    private var sfxLast = 0L
+    private var sfxQuietUntil = 0L // just connected or reconnected: the room fills in, nobody new arrives
+
+    private fun sfxLoad() {
+        if (sfx != null) return
+        val pool = SoundPool.Builder()
+            .setMaxStreams(2)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build(),
+            )
+            .build()
+        sfxJoin = pool.load(this, R.raw.plopp_join, 1)
+        sfxLeave = pool.load(this, R.raw.plopp_leave, 1)
+        sfxMs = intArrayOf(wavMillis(R.raw.plopp_join), wavMillis(R.raw.plopp_leave))
+        sfx = pool
+    }
+
+    private fun sfxRelease() {
+        sfxWatch?.cancel()
+        sfxWatch = null
+        micGateJob?.cancel()
+        micGateJob = null
+        sfx?.release()
+        sfx = null
+    }
+
+    // The leave plop at once when someone drops out (owner 2026-11-17: «make it sound immeaditly when some one
+    // drops out»), as on the web page (app.js sfx*). The media server keeps a vanished participant for about
+    // 20 s; their audio stops at once. While their microphone is on, packets keep coming even in silence
+    // (Opus sends a little every 400 ms), so 2.5 s without any means gone; the server's "lost" counts too.
+    // Only for people seen alive since this phone joined (they joined meanwhile, or their audio arrived),
+    // so a ghost from before gets no plop; when everyone's audio stops at once it is this phone's own
+    // connection, and nobody is plopped out.
+    private val sfxAlive = HashSet<String>()
+    private val sfxGone = HashSet<String>() // plopped out already, not yet dropped by the server
+    private var sfxWatch: Job? = null
+
+    private fun sfxId(p: Participant) = p.identity?.value ?: ""
+
+    private fun sfxArrived(p: Participant) {
+        val id = sfxId(p)
+        sfxGone.remove(id)
+        sfxAlive.add(id)
+        sfxPlay(sfxJoin, "joined")
+    }
+
+    private fun sfxLeft(p: Participant) {
+        val id = sfxId(p)
+        val wasAlive = sfxAlive.remove(id)
+        if (sfxGone.remove(id) || !wasAlive) return // played when the connection was lost, or a ghost
+        sfxPlay(sfxLeave, "left")
+    }
+
+    private fun sfxDropped(id: String, why: String) {
+        if (sfxAlive.remove(id)) {
+            sfxGone.add(id)
+            sfxPlay(sfxLeave, "dropped ($why)")
+        }
+    }
+
+    private fun sfxSeen(id: String) {
+        if (sfxGone.remove(id)) sfxPlay(sfxJoin, "back")
+        sfxAlive.add(id)
+    }
+
+    private fun sfxQuality(p: Participant, q: ConnectionQuality) {
+        val id = sfxId(p)
+        if (q == ConnectionQuality.LOST) {
+            sfxDropped(id, "lost")
+        } else if (id in sfxGone && (q == ConnectionQuality.EXCELLENT || q == ConnectionQuality.GOOD || q == ConnectionQuality.POOR)) {
+            sfxSeen(id)
+        }
+    }
+
+    private fun sfxWatchStart(r: Room) {
+        sfxWatch?.cancel()
+        sfxAlive.clear()
+        sfxGone.clear()
+        sfxWatch = lifecycleScope.launch {
+            val seen = HashMap<String, Pair<Double, Long>>() // identity -> packets received, when that last grew
+            while (isActive && room === r) {
+                delay(1000)
+                if (Voice.phase.value != Voice.Phase.LIVE) continue
+                val now = SystemClock.elapsedRealtime()
+                val stalled = ArrayList<String>()
+                var live = 0
+                for (p in r.remoteParticipants.values) {
+                    val id = sfxId(p)
+                    val pub = p.getTrackPublication(Track.Source.MICROPHONE)
+                    val t = pub?.track as? AudioTrack
+                    if (pub == null || t == null || pub.muted) { // nothing to check: taken as alive
+                        seen.remove(id)
+                        if (id !in sfxGone) sfxAlive.add(id)
+                        continue
+                    }
+                    val rep = runCatching { t.getRTCStats() }.getOrNull() ?: continue
+                    val n = (rep.statsMap.values.firstOrNull { it.type == "inbound-rtp" }?.members?.get("packetsReceived") as? Number)
+                        ?.toDouble() ?: continue
+                    val prev = seen[id]
+                    if (prev == null || n != prev.first) {
+                        seen[id] = n to now
+                        live++
+                        if (prev != null) sfxSeen(id) // audio flowing since we started watching: alive (again)
+                    } else if (now - prev.second > 2500) {
+                        stalled.add(id)
+                    }
+                }
+                if (room !== r || (stalled.size > 1 && live == 0)) continue // all at once: our own connection
+                for (id in stalled) sfxDropped(id, "no audio")
+            }
+        }
+    }
+
+    /** One plop at a time: two people arriving together, or a burst after a network change, play once. */
+    private fun sfxPlay(id: Int, what: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (Voice.phase.value != Voice.Phase.LIVE || now < sfxQuietUntil || now - sfxLast < 700) return
+        sfxLast = now
+        // follows the volume row like the voices, as on the web page (2.13): 0 % is silent, and then no gate either
+        val vol = 0.6f * (Prefs(this).volume / 50f).coerceAtMost(1f)
+        if (vol <= 0f) return
+        val gated = micGate((if (id == sfxLeave) sfxMs[1] else sfxMs[0]) + 300L)
+        sfx?.play(id, vol, vol, 1, 0, 1f)
+        Log.i(TAG, "sound: $what" + if (gated > 0) " (microphone off for $gated ms)" else "")
+    }
+
+    // The plop must never reach the others through the microphone (owner 2026-11-17: «make sure the entry sound
+    // can not echo up»). SoundPool plays outside WebRTC, so its echo canceller has no reference for it, and on the
+    // loudspeaker the microphone would pick it up. So the microphone track sends silence for the plop's length +
+    // 300 ms of echo tail (no mute is signalled, nobody sees one), then it is back, unless you muted meanwhile.
+    private var sfxMs = intArrayOf(300, 300) // join, leave: their length in ms, from the WAV headers
+    private var micGateJob: Job? = null
+
+    /** Returns the gate's length in ms, 0 if the microphone was off anyway. */
+    private fun micGate(ms: Long): Long {
+        val lp = room?.localParticipant ?: return 0
+        if (!lp.isMicrophoneEnabled) return 0 // muted: nothing goes out anyway
+        val t = lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack ?: return 0
+        if (runCatching { t.enabled = false }.isFailure) return 0
+        micGateJob?.cancel()
+        micGateJob = lifecycleScope.launch {
+            delay(ms)
+            if (room?.localParticipant?.isMicrophoneEnabled == true) runCatching { t.enabled = true } // a mute meanwhile stays a mute
+        }
+        return ms
+    }
+
+    /** A PCM WAV's length in ms from its 44-byte header (make.py writes plain ones); 300 if it can't be read. */
+    private fun wavMillis(res: Int): Int = runCatching {
+        resources.openRawResource(res).use { inp ->
+            val h = ByteArray(44)
+            var n = 0
+            while (n < 44) {
+                val k = inp.read(h, n, 44 - n)
+                if (k < 0) break
+                n += k
+            }
+            val b = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val byteRate = b.getInt(28)
+            val dataLen = b.getInt(40)
+            if (n == 44 && byteRate > 0 && dataLen > 0) (dataLen * 1000L / byteRate).toInt() else 300
+        }
+    }.getOrDefault(300)
     private var wake: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
     private var shown = ""
@@ -109,6 +294,8 @@ class VoiceService : LifecycleService() {
             ACTION_LEAVE -> if (active) end(T.LEFT_SELF, false)
             ACTION_QUALITY -> room?.let { applyBitrate(it) }
             ACTION_OUTPUT -> pickOutput(intent.getStringExtra(EXTRA_DEVICE))
+            ACTION_NS -> room?.let { applyNs(it) }
+            ACTION_VOLUME -> room?.let { applyVolume(it) }
         }
         if (!active) stopSelf() // nothing to hold (e.g. restarted without a room)
         return START_NOT_STICKY
@@ -151,17 +338,22 @@ class VoiceService : LifecycleService() {
         lifecycleScope.launch { connect(r, url, token) }
     }
 
+    /** The microphone's WebRTC settings; its noise filter only for Standard (2.9). */
+    private fun captureOptions(ns: NoiseMode) = LocalAudioTrackOptions(
+        echoCancellation = true,
+        noiseSuppression = ns == NoiseMode.STANDARD,
+        autoGainControl = true,
+        highPassFilter = true,
+    )
+
     private fun createRoom(key: String?): Room {
+        val ns = Prefs(this).ns
+        // RNNoise sits in every room's audio processing; Strong just doesn't bypass it (applyNs)
+        val proc = if (Rnnoise.loaded) RnnoiseProcessor() else null
+        rnn = proc
         val r = LiveKit.create(
             applicationContext,
-            options = RoomOptions(
-                audioTrackCaptureDefaults = LocalAudioTrackOptions(
-                    echoCancellation = true,
-                    noiseSuppression = true,
-                    autoGainControl = true,
-                    highPassFilter = true,
-                ),
-            ),
+            options = RoomOptions(audioTrackCaptureDefaults = captureOptions(ns)),
             overrides = LiveKitOverrides(
                 audioOptions = AudioOptions(
                     // Call audio (voice-communication mode), so echo cancellation has the
@@ -173,16 +365,21 @@ class VoiceService : LifecycleService() {
                         b.setUseHardwareAcousticEchoCanceler(false)
                         b.setUseHardwareNoiseSuppressor(false)
                     },
+                    audioProcessorOptions = proc?.let {
+                        AudioProcessorOptions(capturePostProcessor = it, capturePostBypass = ns != NoiseMode.STRONG)
+                    },
                 ),
             ),
         )
         // 48 kbit/s Opus by default; RED (a backup copy of the previous packet) as join.php says.
         r.audioTrackPublishDefaults = AudioTrackPublishDefaults(target(), true, red, false)
-        // A headset when there is one, else the loudspeaker: a room, not a phone call.
+        // The loudspeaker first (owner 2026-11-17: «make the standard selection accesed by phone the
+        // loudspeaker»): a room, not a phone call. A headset is one tap away under "Your microphone and
+        // loudspeaker"; until 2.9 a connected headset or Bluetooth device came first.
         (r.audioHandler as? AudioSwitchHandler)?.preferredDeviceList = listOf<Class<out AudioDevice>>(
+            AudioDevice.Speakerphone::class.java,
             AudioDevice.BluetoothHeadset::class.java,
             AudioDevice.WiredHeadset::class.java,
-            AudioDevice.Speakerphone::class.java,
             AudioDevice.Earpiece::class.java,
         )
         if (key != null) r.e2eeOptions = E2EEOptions(keyProvider = sharedKey(key))
@@ -232,6 +429,9 @@ class VoiceService : LifecycleService() {
             end(T.CONNECT_FAIL, true)
             return
         }
+        sfxQuietUntil = SystemClock.elapsedRealtime() + 1500
+        sfxLoad()
+        sfxWatchStart(r)
         Voice.phase.value = Voice.Phase.LIVE
         reportJoined()
         Notify.saveGrant(applicationContext, grant) // lets "Tell me when someone joins" register for 30 days
@@ -263,6 +463,7 @@ class VoiceService : LifecycleService() {
                 refresh(r)
             }
             is RoomEvent.Reconnected -> {
+                sfxQuietUntil = SystemClock.elapsedRealtime() + 2000
                 Voice.phase.value = Voice.Phase.LIVE
                 refresh(r)
             }
@@ -276,9 +477,17 @@ class VoiceService : LifecycleService() {
                 end(text, ev.reason != DisconnectReason.CLIENT_INITIATED)
             }
             is RoomEvent.ConnectionQualityChanged ->
-                if (ev.participant === r.localParticipant) adapt(r, ev.quality)
-            is RoomEvent.ParticipantConnected, is RoomEvent.ParticipantDisconnected -> refresh(r)
+                if (ev.participant === r.localParticipant) adapt(r, ev.quality) else sfxQuality(ev.participant, ev.quality)
+            is RoomEvent.ParticipantConnected -> {
+                sfxArrived(ev.participant)
+                refresh(r)
+            }
+            is RoomEvent.ParticipantDisconnected -> {
+                sfxLeft(ev.participant)
+                refresh(r)
+            }
             is RoomEvent.TrackE2EEStateEvent -> onEncryption(r, ev)
+            is RoomEvent.TrackSubscribed -> (ev.track as? RemoteAudioTrack)?.setVolume(gain()) // Volume (2.9)
             else -> {}
         }
     }
@@ -342,6 +551,11 @@ class VoiceService : LifecycleService() {
                     Voice.roomMsg.value = Voice.Msg(T.MIC_DENIED, true)
                     return@withLock
                 }
+                if (on && nsPending) {
+                    // noise suppression changed while muted: unmute with a fresh microphone (applyNs)
+                    nsPending = false
+                    (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { lp.unpublishTrack(it, true) }
+                }
                 try {
                     lp.setMicrophoneEnabled(on)
                     Voice.roomMsg.value = null
@@ -364,6 +578,59 @@ class VoiceService : LifecycleService() {
 
     private fun applyBitrate(r: Room) {
         lifecycleScope.launch { mic.withLock { setSenderBitrate(r) } }
+    }
+
+    private var nsPending = false // WebRTC's filter changed while muted: a fresh microphone on unmute
+
+    /** Noise suppression as picked (Prefs.ns, 2.9). RNNoise is switched at once (its bypass). WebRTC's
+     *  own filter is fixed when a microphone track is made, so for a change there the microphone is
+     *  published again (a moment of silence); while muted, that waits for the unmute (toggleMute). */
+    private fun applyNs(r: Room) {
+        lifecycleScope.launch {
+            mic.withLock {
+                val ns = Prefs(this@VoiceService).ns
+                if (rnn != null) r.audioProcessingController.setBypassForCapturePostProcessing(ns != NoiseMode.STRONG)
+                val want = captureOptions(ns)
+                if (r.audioTrackCaptureDefaults.noiseSuppression == want.noiseSuppression) {
+                    Log.i(TAG, "noise suppression ${ns.id}")
+                    return@withLock
+                }
+                r.audioTrackCaptureDefaults = want
+                val lp = r.localParticipant
+                val track = lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack
+                if (track == null || !lp.isMicrophoneEnabled) {
+                    nsPending = track != null
+                    Log.i(TAG, "noise suppression ${ns.id}: WebRTC filter ${if (want.noiseSuppression) "on" else "off"} with the next microphone")
+                    return@withLock
+                }
+                lp.unpublishTrack(track, true)
+                lp.setMicrophoneEnabled(true)
+                var waited = 0
+                while (room === r && lp.getTrackPublication(Track.Source.MICROPHONE) == null && waited < 5000) {
+                    delay(250)
+                    waited += 250
+                }
+                setSenderBitrate(r)
+                (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this@VoiceService, it) }
+                Log.i(TAG, "noise suppression ${ns.id}: WebRTC filter ${if (want.noiseSuppression) "on" else "off"}, microphone published again")
+            }
+            refresh(r)
+        }
+    }
+
+    /** How loud the others are (Prefs.volume, 2.9, as on the web page): 50 % is the level before (gain 1),
+     *  100 % twice as loud. WebRTC applies the gain to each voice received. */
+    private fun gain() = Prefs(this).volume / 50.0
+
+    private fun applyVolume(r: Room) {
+        val g = gain()
+        var n = 0
+        for (p in r.remoteParticipants.values) {
+            for ((_, t) in p.audioTrackPublications) {
+                (t as? RemoteAudioTrack)?.let { it.setVolume(g); n++ }
+            }
+        }
+        Log.i(TAG, "volume ${Prefs(this).volume}% (gain $g) on $n voice(s)")
     }
 
     /** Caller holds [mic]. The next publish and the live sender both follow [target]. */
@@ -457,10 +724,14 @@ class VoiceService : LifecycleService() {
         if (r != null) {
             runCatching { r.disconnect() }
             // Let the leave message go out before the connection is taken apart.
-            Handler(Looper.getMainLooper()).postDelayed({ runCatching { r.release() } }, 1500)
+            val proc = rnn
+            Handler(Looper.getMainLooper()).postDelayed({ runCatching { r.release() }; proc?.release() }, 1500)
         }
+        rnn = null
+        nsPending = false
         runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = AudioManager.MODE_NORMAL }
         letGo()
+        sfxRelease()
         Voice.phase.value = Voice.Phase.IDLE
         Voice.muted.value = false
         Voice.degraded.value = false

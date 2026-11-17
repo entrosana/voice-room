@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -39,7 +40,16 @@ import kotlin.coroutines.resumeWithException
  */
 object Notify {
     private const val TAG = "VoiceRoomNotify"
-    private const val CHANNEL = "joins"
+    // 2.9: join notes sound the plop (res/raw/plopp_join; owner 2026-11-17 «create plopp sound for some one
+    // joining», «use this as plop sound»). A channel's sound can't be changed once it exists, so a new id;
+    // the old one is deleted, and FCM's notes, which still name "joins", fall back to the manifest's
+    // default channel, which is this one. Apps up to 2.8 keep "joins" with the phone's sound.
+    private const val CHANNEL = "joins_plopp"
+    private const val OLD_CHANNEL = "joins"
+    // A join to the room you are in (owner 2026-11-17: «Make notifications when someone enters the room i am in»):
+    // shown like the others but without a sound, because the room plays its plop. FCM's notes name it when the
+    // server knows you are in that room (fcm.php "quiet"); older apps don't have it and fall back to the default.
+    private const val QUIET_CHANNEL = "joins_quiet"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     class Fail(val text: String) : Exception(text)
@@ -244,13 +254,32 @@ object Notify {
     }
 
     fun channel(ctx: Context) {
-        val ch = NotificationChannel(CHANNEL, "Someone joins", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "When someone joins the Voice Room and you are not in it."
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        if (nm.getNotificationChannel(CHANNEL) == null) {
+            val ch = NotificationChannel(CHANNEL, "Someone joins", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "When someone joins the Voice Room and you are not in it."
+                setSound(
+                    Uri.parse("android.resource://${ctx.packageName}/raw/plopp_join"),
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+            }
+            nm.createNotificationChannel(ch)
         }
-        ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+        if (nm.getNotificationChannel(QUIET_CHANNEL) == null) {
+            val ch = NotificationChannel(QUIET_CHANNEL, "Someone joins your room", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "When someone joins the room you are in. No sound: the room plays its plop."
+                setSound(null, null)
+                enableVibration(false)
+            }
+            nm.createNotificationChannel(ch)
+        }
+        if (nm.getNotificationChannel(OLD_CHANNEL) != null) nm.deleteNotificationChannel(OLD_CHANNEL)
     }
 
-    fun show(ctx: Context, title: String, body: String, tag: String) {
+    fun show(ctx: Context, title: String, body: String, tag: String, quiet: Boolean = false) {
         channel(ctx)
         val nm = NotificationManagerCompat.from(ctx)
         if (!nm.areNotificationsEnabled()) return
@@ -258,7 +287,8 @@ object Notify {
             ctx, 10, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val n = NotificationCompat.Builder(ctx, CHANNEL)
+        val n = NotificationCompat.Builder(ctx, if (quiet) QUIET_CHANNEL else CHANNEL)
+            .setSilent(quiet)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(ctx.getColor(R.color.seal))
             .setContentTitle(title)
@@ -286,11 +316,12 @@ class PushService : FirebaseMessagingService() {
     override fun onMessageReceived(message: RemoteMessage) {
         val d = message.data
         val tag = d["tag"].orEmpty()
-        // A join note is no news while you are in the room (the server skips devices in the room
-        // anyway); "Notifications are on" arrives while you are in it, so that one always shows.
-        if (tag == "voice-room-join" && Voice.phase.value != Voice.Phase.IDLE) return
+        // Join notes also while you are in a room (owner 2026-11-17), then quiet: your room plays its plop.
+        // Every room's tag starts with "voice-room-join" ("-<room id>" for rooms other than the main one).
+        val join = tag.startsWith("voice-room-join")
         // switched off here but the server could not be told (e.g. no recent join): drop join notes
-        if (tag == "voice-room-join" && !Notify.isOn(applicationContext)) return
-        Notify.show(applicationContext, d["title"] ?: "Voice Room", d["body"].orEmpty(), tag)
+        if (join && !Notify.isOn(applicationContext)) return
+        val quiet = join && (d["quiet"] == "1" || Voice.phase.value != Voice.Phase.IDLE)
+        Notify.show(applicationContext, d["title"] ?: "Voice Room", d["body"].orEmpty(), tag, quiet)
     }
 }

@@ -26,6 +26,8 @@ class DebugJoinActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("clip", false)) return // read once focused (onWindowFocusChanged), then gone
         if (intent.hasExtra("fake_voice")) DebugHooks.setFakeVoice(this, intent.getBooleanExtra("fake_voice", false))
+        intent.getStringExtra("fake_sound")?.let { DebugHooks.setFakeSound(this, it) } // noise | mix | voice (2.9)
+        intent.getStringExtra("ns")?.let { Prefs(this).ns = NoiseMode.of(it) } // off | standard | strong, before joining (2.9)
         if (intent.getBooleanExtra("selftest", false)) Thread { DebugHooks.selfTest() }.start()
         val url = intent.getStringExtra("lk_url")
         val token = intent.getStringExtra("lk_token")

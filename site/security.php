@@ -4,7 +4,10 @@
 // voice.entrosana.com that states the security protocol and server background honestly»).
 // Rebuilt 2026-11-12 as a reference page, contents on the left, own sections for the apps
 // (owner: «make this more structured. classic docs style with index on left side. make sure its
-// uptodate» · «also make apk and exe section»).
+// uptodate» · «also make apk and exe section»), then split into pages (owner: «divide the sctions.
+// curretnly its all one flow. make protection and overiview and so on different subpages»):
+// /security is the overview, /security/<page> the others (.htaccess rewrites them to
+// security.php?p=<page>). All links here are absolute, because /security/<page> looks like a folder.
 //
 // Every statement was checked on 2026-11-12 against the code (data/lib.php, data/admin.php,
 // site/join.php, site/switch.php, site/app.js, android/, windows/), the published APK and EXE
@@ -33,8 +36,8 @@ header('Cache-Control: no-cache');
 
 // Missing or unknown counts as metanet, as in voice_backend().
 $cloud = trim((string)@file_get_contents(dirname(__DIR__) . '/voice-data/backend')) === 'cloud';
-$v = function (string $f): string {
-    return htmlspecialchars($f . '?v=' . (string)@filemtime(__DIR__ . '/' . $f), ENT_QUOTES);
+$v = function (string $f): string {   // absolute: the subpages sit one level down
+    return htmlspecialchars('/' . $f . '?v=' . (string)@filemtime(__DIR__ . '/' . $f), ENT_QUOTES);
 };
 $e = function (string $s): string {
     return htmlspecialchars($s, ENT_QUOTES);
@@ -60,6 +63,65 @@ const APK_CERT_SHA256 = 'df7f15e8b5bdcdec6f4295dfd88b755f4c8eeef5db65e031e4e5367
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
 $live = '<span class="live" title="Read from the server when this page loads">live</span>';
 $unknown = '<span class="dim">not available right now</span>';
+
+// The pages, in reading order: [title, what it covers]. Their sections (and subsections) feed the
+// contents on the left and the links between pages; the ids are the anchors in the text below.
+$pages = [
+    'overview'   => ['Overview', 'What protects your voice, what is stored, who runs which part, and where the limits are.'],
+    'protection' => ['Protection', 'How your voice travels, where it is end-to-end encrypted, and who sees who is in a room.'],
+    'access'     => ['Access', 'Logins, rooms, lockouts, how passwords are kept, and what the owner can do.'],
+    'data'       => ['Data', 'What is stored and for how long, join notifications, and who runs which part.'],
+    'apps'       => ['Apps', 'The Android and Windows apps: downloads, signatures, permissions and updates.'],
+    'operations' => ['Operations', 'Automatic checks and alerts, reporting a problem, and the history of this page.'],
+];
+$toc = [
+    'overview' => [['glance', 'At a glance'], ['pages', 'The pages']],
+    'protection' => [
+        ['travel', 'How your voice travels', [['tls', 'Connections'], ['audio', 'Audio'], ['server-rooms', "Main room and owner's rooms"],
+            ['private', 'Private rooms'], ['encrypted-owner-rooms', 'Encrypted owner rooms'], ['ticket', 'The ticket to join'], ['ip', 'Your IP address']]],
+        ['presence', 'Who sees who is in a room'],
+    ],
+    'access' => [
+        ['in', 'Getting in', [['general-login', 'General login'], ['individual-login', 'Individual login'], ['rooms', 'Rooms'],
+            ['sessions', 'Staying logged in'], ['owner-signin', 'Owner sign-in']]],
+        ['guessing', 'Guessing and lockouts'], ['hashing', 'How passwords are kept'], ['owner', 'What the owner can do'],
+    ],
+    'data' => [['stored', 'What is stored'], ['notes', 'Join notifications'], ['who', 'Who runs what']],
+    'apps' => [
+        ['android', 'Android app (APK)', [['android-download', 'Download'], ['android-signature', 'Signature'], ['android-permissions', 'Permissions'],
+            ['android-google', 'Google and notifications'], ['android-data', 'On the phone'], ['android-updates', 'Updates'], ['android-verify', 'Check it yourself']]],
+        ['windows', 'Windows app (EXE)', [['windows-download', 'Download'], ['windows-what', 'What it does'], ['windows-tray', 'Tray and notifications'],
+            ['windows-data', 'On the computer'], ['windows-updates', 'Updates'], ['windows-verify', 'Check it yourself']]],
+    ],
+    'operations' => [['checks', 'Checks and alerts'], ['report', 'Found a problem?'], ['history', 'Page history']],
+];
+$where = [];   // anchor id => its page
+foreach ($toc as $pg => $list) {
+    foreach ($list as $sec) {
+        $where[$sec[0]] = $pg;
+        foreach ($sec[2] ?? [] as $sub) {
+            $where[$sub[0]] = $pg;
+        }
+    }
+}
+$p = (string)($_GET['p'] ?? 'overview');
+$found = isset($pages[$p]);
+if (!$found) {   // only a hand-made ?p= gets here: the rewrite passes known names only
+    http_response_code(404);
+    $p = 'overview';
+}
+$url = function (string $pg): string {
+    return $pg === 'overview' ? '/security' : '/security/' . $pg;
+};
+$to = function (string $id) use ($where, $p, $url): string {   // a link to a section, on this page or another
+    $pg = $where[$id] ?? $p;
+    return ($pg === $p ? '' : $url($pg)) . '#' . $id;
+};
+$order = array_keys($pages);
+$i = (int)array_search($p, $order, true);
+$prev = $i > 0 ? $order[$i - 1] : null;
+$next = $i < count($order) - 1 ? $order[$i + 1] : null;
+
 ?><!doctype html>
 <html lang="en">
 <head>
@@ -68,8 +130,8 @@ $unknown = '<span class="dim">not available right now</span>';
 <meta name="robots" content="noindex,nofollow">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#1b1e24">
-<title>Security and data · Voice Room</title>
-<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<title><?= $p === 'overview' ? '' : $e($pages[$p][0]) . ' · ' ?>Security and data · Voice Room</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="<?= $v('style.css') ?>">
 <link rel="stylesheet" href="<?= $v('security.css') ?>">
 </head>
@@ -83,7 +145,7 @@ $unknown = '<span class="dim">not available right now</span>';
       </a>
       <div>
         <p class="sub">Voice Room</p>
-        <h1>Security and data</h1>
+        <p class="site-title"><a href="/security">Security and data</a></p>
       </div>
     </div>
     <a class="backlink" href="/">Back to the room</a>
@@ -92,96 +154,49 @@ $unknown = '<span class="dim">not available right now</span>';
   <div class="doc">
     <nav class="toc" id="contents" aria-label="Contents">
       <p class="toc-title">Contents</p>
-      <div class="toc-grp">
-        <p class="grp">Overview</p>
-        <ol>
-          <li><a href="#glance">At a glance</a></li>
-        </ol>
-      </div>
-      <div class="toc-grp">
-        <p class="grp">Protection</p>
-        <ol>
-          <li class="t-travel"><a href="#travel">How your voice travels</a>
-            <ol>
-              <li><a href="#tls">Connections</a></li>
-              <li><a href="#audio">Audio</a></li>
-              <li><a href="#server-rooms">Main room and owner's rooms</a></li>
-              <li><a href="#private">Private rooms</a></li>
-              <li><a href="#encrypted-owner-rooms">Encrypted owner rooms</a></li>
-              <li><a href="#ticket">The ticket to join</a></li>
-              <li><a href="#ip">Your IP address</a></li>
-            </ol>
-          </li>
-          <li><a href="#presence">Who sees who is in a room</a></li>
-        </ol>
-      </div>
-      <div class="toc-grp">
-        <p class="grp">Access</p>
-        <ol>
-          <li class="t-in"><a href="#in">Getting in</a>
-            <ol>
-              <li><a href="#general-login">General login</a></li>
-              <li><a href="#individual-login">Individual login</a></li>
-              <li><a href="#rooms">Rooms</a></li>
-              <li><a href="#sessions">Staying logged in</a></li>
-              <li><a href="#owner-signin">Owner sign-in</a></li>
-            </ol>
-          </li>
-          <li><a href="#guessing">Guessing and lockouts</a></li>
-          <li><a href="#hashing">How passwords are kept</a></li>
-          <li><a href="#owner">What the owner can do</a></li>
-        </ol>
-      </div>
-      <div class="toc-grp">
-        <p class="grp">Data</p>
-        <ol>
-          <li><a href="#stored">What is stored</a></li>
-          <li><a href="#notes">Join notifications</a></li>
-          <li><a href="#who">Who runs what</a></li>
-        </ol>
-      </div>
-      <div class="toc-grp">
-        <p class="grp">Apps</p>
-        <ol>
-          <li class="t-android"><a href="#android">Android app (APK)</a>
-            <ol>
-              <li><a href="#android-download">Download</a></li>
-              <li><a href="#android-signature">Signature</a></li>
-              <li><a href="#android-permissions">Permissions</a></li>
-              <li><a href="#android-google">Google and notifications</a></li>
-              <li><a href="#android-data">On the phone</a></li>
-              <li><a href="#android-updates">Updates</a></li>
-              <li><a href="#android-verify">Check it yourself</a></li>
-            </ol>
-          </li>
-          <li class="t-windows"><a href="#windows">Windows app (EXE)</a>
-            <ol>
-              <li><a href="#windows-download">Download</a></li>
-              <li><a href="#windows-what">What it does</a></li>
-              <li><a href="#windows-tray">Tray and notifications</a></li>
-              <li><a href="#windows-data">On the computer</a></li>
-              <li><a href="#windows-updates">Updates</a></li>
-              <li><a href="#windows-verify">Check it yourself</a></li>
-            </ol>
-          </li>
-        </ol>
-      </div>
-      <div class="toc-grp">
-        <p class="grp">Operations</p>
-        <ol>
-          <li><a href="#checks">Checks and alerts</a></li>
-          <li><a href="#report">Found a problem?</a></li>
-          <li><a href="#history">Page history</a></li>
-        </ol>
-      </div>
+      <ol class="pages">
+<?php foreach ($pages as $pg => [$title]): $cur = $pg === $p; ?>
+        <li class="pg<?= $cur ? ' cur' : '' ?>"><a href="<?= $url($pg) ?>"<?= $cur ? ' aria-current="page"' : '' ?>><?= $e($title) ?></a>
+<?php if ($cur): ?>
+          <ol class="secs">
+<?php foreach ($toc[$pg] as $sec): ?>
+            <li><a href="#<?= $sec[0] ?>"><?= $e($sec[1]) ?></a>
+<?php if (!empty($sec[2])): ?>
+              <ol>
+<?php foreach ($sec[2] as $sub): ?>
+                <li><a href="#<?= $sub[0] ?>"><?= $e($sub[1]) ?></a></li>
+<?php endforeach; ?>
+              </ol>
+<?php endif; ?>
+            </li>
+<?php endforeach; ?>
+          </ol>
+<?php endif; ?>
+        </li>
+<?php endforeach; ?>
+      </ol>
     </nav>
 
     <main class="doc-main" id="content">
-      <p class="lead">What protects your voice, what is stored, who runs which part, and where the limits are.</p>
+<?php if (!$found): ?>
+      <p class="callout limit"><span class="label">Not found</span>There is no such page. Here is the overview.</p>
+<?php endif; ?>
+      <p class="eyebrow">Security and data</p>
+      <h1><?= $e($pages[$p][0]) ?></h1>
+      <p class="lead"><?= $e($pages[$p][1]) ?></p>
       <p class="meta">Checked against the code and the running system on 12&nbsp;November&nbsp;2026. Values marked <?= $live ?> are read from the server each time this page loads.</p>
+      <nav class="onpage" aria-label="On this page">
+        <p class="onpage-title">On this page</p>
+        <ol>
+<?php foreach ($toc[$p] as $sec): ?>
+          <li><a href="#<?= $sec[0] ?>"><?= $e($sec[1]) ?></a></li>
+<?php endforeach; ?>
+        </ol>
+      </nav>
 
+<?php if ($p === 'overview'): ?>
       <section id="glance" aria-labelledby="glance-h">
-        <h2 id="glance-h">At a glance <a class="anchor" href="#glance" aria-label="Link to this section">#</a></h2>
+        <h2 id="glance-h">At a glance <a class="anchor" href="<?= $to('glance') ?>" aria-label="Link to this section">#</a></h2>
         <div class="glance">
           <div class="panel ok">
             <h3>What protects you</h3>
@@ -207,39 +222,49 @@ $unknown = '<span class="dim">not available right now</span>';
         </div>
       </section>
 
+      <section id="pages" aria-labelledby="pages-h">
+        <h2 id="pages-h">The pages <a class="anchor" href="#pages" aria-label="Link to this section">#</a></h2>
+        <div class="cards">
+<?php foreach ($pages as $pg => [$title, $what]): if ($pg === 'overview') { continue; } ?>
+          <a class="card-link" href="<?= $url($pg) ?>"><span class="card-title"><?= $e($title) ?></span><span class="card-text"><?= $e($what) ?></span></a>
+<?php endforeach; ?>
+        </div>
+      </section>
+<?php elseif ($p === 'protection'): ?>
       <section id="travel" aria-labelledby="travel-h">
-        <h2 id="travel-h">How your voice travels <a class="anchor" href="#travel" aria-label="Link to this section">#</a></h2>
+        <h2 id="travel-h">How your voice travels <a class="anchor" href="<?= $to('travel') ?>" aria-label="Link to this section">#</a></h2>
         <p>Up to three layers protect what you say: the connection to this site, the connection that carries the audio and, in end-to-end encrypted rooms, encryption from your device to the other devices.</p>
 
-        <h3 id="tls">Connections to this site <a class="anchor" href="#tls" aria-label="Link to this section">#</a></h3>
+        <h3 id="tls">Connections to this site <a class="anchor" href="<?= $to('tls') ?>" aria-label="Link to this section">#</a></h3>
         <p>HTTPS only, with TLS 1.2 or 1.3. Older versions are refused, and every accepted cipher has forward secrecy (ECDHE). The certificates are from Let's Encrypt, and browsers are told to use HTTPS for a year (HSTS). The address points straight at the hosting server, with no CDN or proxy in between. The same holds for port 50443, which carries the signaling of Voice Room's own media server and the Windows app's join notes.</p>
 
-        <h3 id="audio">Your voice <a class="anchor" href="#audio" aria-label="Link to this section">#</a></h3>
+        <h3 id="audio">Your voice <a class="anchor" href="<?= $to('audio') ?>" aria-label="Link to this section">#</a></h3>
         <p>Your device opens an encrypted connection (WebSocket over TLS) to the media server and sends your audio with DTLS-SRTP, the encryption WebRTC requires. It can't be switched off.</p>
+        <p><strong>Noise suppression runs on your own device.</strong> Standard is the built-in filter of your browser or of the Android app; Strong is RNNoise, an open-source filter that the page runs in your browser, and the Android app (from 2.9) on the phone, before anything is encrypted or sent. Off sends your microphone as it is. Your choice and the volume setting stay on this device.</p>
 
-        <h3 id="server-rooms">Main room and the owner's rooms <a class="anchor" href="#server-rooms" aria-label="Link to this section">#</a></h3>
+        <h3 id="server-rooms">Main room and the owner's rooms <a class="anchor" href="<?= $to('server-rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>In the main room and in the owner's rooms that are not end-to-end encrypted, the media server receives each voice, decrypts it and encrypts it again for every listener. That is how a server-based voice room works.</p>
         <div class="callout limit"><span class="label">Not end-to-end</span>The media server, and anyone who controls it, can technically access the audio in these rooms. Private rooms with a password, and owner rooms made end-to-end encrypted, add end-to-end encryption, below.</div>
 
-        <h3 id="private">Private rooms <a class="anchor" href="#private" aria-label="Link to this section">#</a></h3>
+        <h3 id="private">Private rooms <a class="anchor" href="<?= $to('private') ?>" aria-label="Link to this section">#</a></h3>
         <p>Each individual login can have one private room.</p>
         <p><strong>With a password: end-to-end encrypted.</strong> Your device turns the password into two separate values (PBKDF2-SHA-256 with 310,000 rounds and a random salt, then HMAC): a proof for this server, which keeps only a SHA-256 hash of it, and the key that LiveKit's end-to-end encryption (AES-GCM) applies to every audio frame before it leaves your device. The password and the key are never sent. The servers only pass encrypted frames along. Tested on 11&nbsp;November&nbsp;2026 with this code on a test server: a client connected with the server's own keys but without the password got no usable audio.</p>
         <p><strong>Without a password: open.</strong> Its owner can also leave it without a password. Then anyone with its link can join, and when its owner lists it, anyone who picks it in the room list. It is not end-to-end encrypted, so it is like the owner's open rooms. The page asks before making a room open.</p>
         <p><strong>Your own room, your rules.</strong> The owner of a private room can mute and remove people in it while they are in it (they can unmute themselves; only someone muted by the room's owner can be unmuted by them). They can also give it a name of their own: it shows in the room list when the room is listed and in the room's link, next to its random part. The site owner cannot mute or remove anyone in a private room, and nobody can mute or remove the owner's account.</p>
         <div class="callout limit"><span class="label">Limits of private rooms</span>The page and the apps come from this server: a changed page could capture the password as you type it, so you still trust the code as delivered. Whoever holds the encrypted audio or the stored hash could try guesses offline, so a short or common password can be found; choose a long one. The servers still see who connects to a private room and when (names, IP addresses), only not what is said. A new password disconnects everyone in the room.</div>
 
-        <h3 id="encrypted-owner-rooms">Encrypted owner rooms <a class="anchor" href="#encrypted-owner-rooms" aria-label="Link to this section">#</a></h3>
+        <h3 id="encrypted-owner-rooms">Encrypted owner rooms <a class="anchor" href="<?= $to('encrypted-owner-rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>The owner can make any of their rooms end-to-end encrypted, with the same scheme as private rooms. The owner page turns the password into the proof in the owner's own browser, so the password never reaches this server either, and the owner needs it to join like everyone else. The owner can still mute and remove people there: that works without hearing anything.</p>
 
-        <h3 id="ticket">The ticket to join <a class="anchor" href="#ticket" aria-label="Link to this section">#</a></h3>
+        <h3 id="ticket">The ticket to join <a class="anchor" href="<?= $to('ticket') ?>" aria-label="Link to this section">#</a></h3>
         <p>Joining uses a signed ticket that is valid for 10 minutes, for one room and for a microphone only: no camera, no screen sharing, no messages. Each room holds 12 people at most.</p>
 
-        <h3 id="ip">Your IP address <a class="anchor" href="#ip" aria-label="Link to this section">#</a></h3>
-        <p>Other participants never connect to you directly, only to the media server, so they don't see your IP address. The servers do; see <a href="#stored">What is stored</a>.</p>
+        <h3 id="ip">Your IP address <a class="anchor" href="<?= $to('ip') ?>" aria-label="Link to this section">#</a></h3>
+        <p>Other participants never connect to you directly, only to the media server, so they don't see your IP address. The servers do; see <a href="<?= $to('stored') ?>">What is stored</a>.</p>
       </section>
 
       <section id="presence" aria-labelledby="presence-h">
-        <h2 id="presence-h">Who sees who is in a room <a class="anchor" href="#presence" aria-label="Link to this section">#</a></h2>
+        <h2 id="presence-h">Who sees who is in a room <a class="anchor" href="<?= $to('presence') ?>" aria-label="Link to this section">#</a></h2>
         <p><strong>Listed or not.</strong> The owner's rooms are listed in the room list unless the owner unlists one; a private room is unlisted unless its owner lists it. An unlisted room is found only through its link, which carries a random part so the room can't be found by guessing its name. Its name still counts as taken, so a guest who tries that exact name learns that it exists.</p>
         <table class="tbl">
           <thead><tr><th scope="col">Where</th><th scope="col">Who sees it</th><th scope="col">What they see</th></tr></thead>
@@ -248,35 +273,35 @@ $unknown = '<span class="dim">not available right now</span>';
             <tr><td>The room list</td><td data-label="Who sees it">Everyone who opens the page</td><td data-label="What they see">The main room and every listed room that isn't closed. An unlisted room only after opening its link.</td></tr>
             <tr><td>The room list, logged in</td><td data-label="Who sees it">Individual logins and the owner</td><td data-label="What they see">Also how many are in each room; for a private room only its own owner sees that.</td></tr>
             <tr><td>The owner page</td><td data-label="Who sees it">The owner</td><td data-label="What they see">The names in the main room and the owner's rooms; for private rooms only how many are in them.</td></tr>
-            <tr><td>Join notifications</td><td data-label="Who sees it">Whoever switched them on</td><td data-label="What they see">Who joined, see <a href="#notes">Join notifications</a>.</td></tr>
+            <tr><td>Join notifications</td><td data-label="Who sees it">Whoever switched them on</td><td data-label="What they see">Who joined, see <a href="<?= $to('notes') ?>">Join notifications</a>.</td></tr>
             <tr><td>A device that joined</td><td data-label="Who sees it">That device, for 90 days</td><td data-label="What they see">Who is in the main room right now, and the latest joins in the main room and the owner's rooms. The Windows app's tray uses this.</td></tr>
           </tbody>
         </table>
         <p>The last row works with a signed proof of your last join that the page or app keeps. For a guest it stops working when the main room's password changes, for an individual login when the login is revoked.</p>
       </section>
-
+<?php elseif ($p === 'access'): ?>
       <section id="in" aria-labelledby="in-h">
-        <h2 id="in-h">Getting in <a class="anchor" href="#in" aria-label="Link to this section">#</a></h2>
+        <h2 id="in-h">Getting in <a class="anchor" href="<?= $to('in') ?>" aria-label="Link to this section">#</a></h2>
 
-        <h3 id="general-login">General login <a class="anchor" href="#general-login" aria-label="Link to this section">#</a></h3>
+        <h3 id="general-login">General login <a class="anchor" href="<?= $to('general-login') ?>" aria-label="Link to this section">#</a></h3>
         <p>One shared password per room: the main room's, or a room's own password. Anyone who has it can join that room under a name of their choice, as long as no individual login or room has that name and nobody else uses it right now. Beyond that names are not checked: a guest is not necessarily who their name says. If a password gets out, others can join until the owner changes it.</p>
 
-        <h3 id="individual-login">Individual login <a class="anchor" href="#individual-login" aria-label="Link to this section">#</a></h3>
+        <h3 id="individual-login">Individual login <a class="anchor" href="<?= $to('individual-login') ?>" aria-label="Link to this section">#</a></h3>
         <p>The owner gives you a personal link. It works once, to choose your own password; after that you log in with your name and password. Names are unique, also against the owner's username and every room's name, and no guest can use one. There is no minimum length or other password rule, so the strength is up to you.</p>
 
-        <h3 id="rooms">Rooms <a class="anchor" href="#rooms" aria-label="Link to this section">#</a></h3>
+        <h3 id="rooms">Rooms <a class="anchor" href="<?= $to('rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>Besides the main room, the owner can open rooms. A room with its own password needs that password from everyone but the owner; an end-to-end encrypted one needs it from the owner too; a room without one is open, and anyone who finds it can join it under any name. A private room with a password needs it from everyone, the owner included, and this server only ever sees the proof made from it; one without a password is open.</p>
 
-        <h3 id="sessions">Staying logged in <a class="anchor" href="#sessions" aria-label="Link to this section">#</a></h3>
+        <h3 id="sessions">Staying logged in <a class="anchor" href="<?= $to('sessions') ?>" aria-label="Link to this section">#</a></h3>
         <p>Each login is a random device token with no expiry, kept on the server only as a hash; a person keeps at most 20, and the one used least recently goes first. With “Remember me” it stays in this browser's storage, otherwise it ends when you close the tab or app. Anyone who can use this device and browser can use it too. Log out ends it on the server, and a new password logs out your other devices.</p>
 
-        <h3 id="owner-signin">Owner sign-in <a class="anchor" href="#owner-signin" aria-label="Link to this section">#</a></h3>
+        <h3 id="owner-signin">Owner sign-in <a class="anchor" href="<?= $to('owner-signin') ?>" aria-label="Link to this section">#</a></h3>
         <p>A separate owner password, or the owner link. Only the owner gets a cookie: signed, sent over HTTPS only, hidden from scripts (HttpOnly) and not sent with requests from other sites (SameSite=Strict). Without “Remember me” it lasts 12 hours; with it, it has no time limit. “Sign out on all devices” on the owner page ends every owner sign-in at once, and a new owner password signs out the other devices.</p>
         <p>Every owner sign-in is reported to the owner by Telegram within about 5 minutes, with its time and IP address, so a sign-in by someone else would be noticed.</p>
       </section>
 
       <section id="guessing" aria-labelledby="guessing-h">
-        <h2 id="guessing-h">Guessing and lockouts <a class="anchor" href="#guessing" aria-label="Link to this section">#</a></h2>
+        <h2 id="guessing-h">Guessing and lockouts <a class="anchor" href="<?= $to('guessing') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
           <li><strong>Per address.</strong> After 8 wrong passwords within 15 minutes, that address is blocked for up to 15 minutes. This covers the room passwords, individual logins and the owner's sign-in. IPv6 addresses count by network (/64).</li>
           <li><strong>Owner password, all addresses together.</strong> After 20 wrong owner passwords within 24 hours, from wherever they come, signing in as owner with the password pauses until the owner reopens it, with the owner link or on the owner page. The owner gets a Telegram message when it pauses.</li>
@@ -286,12 +311,12 @@ $unknown = '<span class="dim">not available right now</span>';
       </section>
 
       <section id="hashing" aria-labelledby="hashing-h">
-        <h2 id="hashing-h">How passwords are kept <a class="anchor" href="#hashing" aria-label="Link to this section">#</a></h2>
+        <h2 id="hashing-h">How passwords are kept <a class="anchor" href="<?= $to('hashing') ?>" aria-label="Link to this section">#</a></h2>
         <p>The room passwords, your own password and the owner password are stored only as bcrypt hashes. bcrypt reads at most 72 bytes, so passwords set on this site are run through SHA-256 first, and every character of a long one counts. Personal links, device logins, the owner link and the proofs for end-to-end encrypted rooms are stored only as SHA-256 hashes. No password is kept in plain text on the server, and the password of an end-to-end encrypted room never reaches it at all.</p>
       </section>
 
       <section id="owner" aria-labelledby="owner-h">
-        <h2 id="owner-h">What the owner can do <a class="anchor" href="#owner" aria-label="Link to this section">#</a></h2>
+        <h2 id="owner-h">What the owner can do <a class="anchor" href="<?= $to('owner') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="points plain">
           <li>See who is in the main room and in the owner's rooms, mute anyone there and remove anyone there.</li>
           <li>Switch someone's microphone back on only after muting it, and only while that mute stands. If you muted yourself, only you can unmute.</li>
@@ -301,9 +326,9 @@ $unknown = '<span class="dim">not available right now</span>';
         </ul>
         <div class="callout limit"><span class="label">Trust</span>These limits are built into this site's code. The owner also holds the keys to the server and the audio service. With them, someone could technically change the code, or listen to the main room and the owner's rooms that are not end-to-end encrypted without showing up. In a private room with a password, or an encrypted owner room, those keys only let someone connect and see who is there, not hear anything; hearing it would take the password, for example by changing the page to capture it. Voice Room has no such function, but using it means trusting its owner.</div>
       </section>
-
+<?php elseif ($p === 'data'): ?>
       <section id="stored" aria-labelledby="stored-h">
-        <h2 id="stored-h">What is stored <a class="anchor" href="#stored" aria-label="Link to this section">#</a></h2>
+        <h2 id="stored-h">What is stored <a class="anchor" href="<?= $to('stored') ?>" aria-label="Link to this section">#</a></h2>
         <p>All of it on the Metanet server in Switzerland, unless the row says otherwise.</p>
         <table class="tbl stored">
           <thead><tr><th scope="col">Data</th><th scope="col">What exactly</th><th scope="col">Kept</th></tr></thead>
@@ -318,25 +343,26 @@ $unknown = '<span class="dim">not available right now</span>';
             <tr><td>Web server log</td><td data-label="What exactly">IP address, time, page and browser of every request, as on any web host.</td><td data-label="Kept">Under Metanet's standard log rotation.</td></tr>
             <tr><td>Media server</td><td data-label="What exactly">LiveKit Cloud<?= $cloud ? ' (in use now)' : ' (when in use)' ?> sees your IP address, your name and connection data, and keeps its records under <?= $lkPolicy ?>. Voice Room's own server<?= $cloud ? ' (when in use)' : ' (in use now)' ?> writes a technical log with names and connection details.</td><td data-label="Kept">LiveKit: per its policy. Own server: rotated at 20&nbsp;MB.</td></tr>
             <tr><td>Backup</td><td data-label="What exactly">One encrypted copy (AES-256) of the data above, made by hand on 11&nbsp;November&nbsp;2026 as a restore point, on the owner's own computer in Switzerland and its nightly disk copy. Its join log holds the IP addresses of the 14 days before.</td><td data-label="Kept">Until the owner deletes it. The IP addresses in it are not removed after 14 days.</td></tr>
-            <tr><td>On your device</td><td data-label="What exactly">A random device ID, your name, the room you chose last, microphone choice and quality, your login token (with “Remember me”), the proof of your last join and your notification setting, in the browser's storage or the app's settings. No cookies, except the owner's sign-in. The apps keep a little more, see <a href="#android-data">Android</a> and <a href="#windows-data">Windows</a>.</td><td data-label="Kept">Until you clear the browser's or app's data. Logging out removes the login token.</td></tr>
+            <tr><td>On your device</td><td data-label="What exactly">A random device ID, your name, the room you chose last, microphone choice and quality, noise suppression and volume, your login token (with “Remember me”), the proof of your last join and your notification setting, in the browser's storage or the app's settings. No cookies, except the owner's sign-in. The apps keep a little more, see <a href="<?= $to('android-data') ?>">Android</a> and <a href="<?= $to('windows-data') ?>">Windows</a>.</td><td data-label="Kept">Until you clear the browser's or app's data. Logging out removes the login token.</td></tr>
             <tr><td>Not stored</td><td data-label="What exactly">No audio, no recordings, no chat (there is none), no passwords in plain text.</td><td data-label="Kept">&nbsp;</td></tr>
           </tbody>
         </table>
       </section>
 
       <section id="notes" aria-labelledby="notes-h">
-        <h2 id="notes-h">Join notifications <a class="anchor" href="#notes" aria-label="Link to this section">#</a></h2>
+        <h2 id="notes-h">Join notifications <a class="anchor" href="<?= $to('notes') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
           <li><strong>In the browser.</strong> Web Push. The message is encrypted for your device (RFC 8291) and signed by this server (VAPID). Your browser's push service (Google, Mozilla, Apple or Microsoft) delivers it without being able to read it, but it sees that and when a message goes to your device.</li>
           <li><strong>Android app.</strong> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”, and the room's name for rooms other than the main one) in readable form.</li>
           <li><strong>Windows app.</strong> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
           <li><strong>Which joins.</strong> Joins to the main room and the owner's rooms, listed or not, go to everyone who has notifications on (with the room's name, except for the main room). A join to a private room goes only to that room's owner, and to nobody else. That note carries the joiner's name, which on Android passes through Google like every other note.</li>
+          <li><strong>Also in the room.</strong> Since 17&nbsp;November&nbsp;2026 the people already in that room get the note too; only the joiner's own devices don't. The room page plays its own sound for it (a short plop when someone joins, the same plop backwards when someone leaves or drops out), so in the browser the note comes without a sound. The Android app from 2.10 and the Windows app from 2.5 show it without a sound too; older versions of the Android app show it with their usual sound.</li>
           <li><strong>Turning them on</strong> needs a join from that device within the last 30 days.</li>
         </ul>
       </section>
 
       <section id="who" aria-labelledby="who-h">
-        <h2 id="who-h">Who runs what <a class="anchor" href="#who" aria-label="Link to this section">#</a></h2>
+        <h2 id="who-h">Who runs what <a class="anchor" href="<?= $to('who') ?>" aria-label="Link to this section">#</a></h2>
         <table class="tbl two">
           <thead><tr><th scope="col">Part</th><th scope="col">Run by, and where</th></tr></thead>
           <tbody>
@@ -350,34 +376,34 @@ $unknown = '<span class="dim">not available right now</span>';
 <?php endif; ?>
             <tr><td>Notifications</td><td data-label="Run by, and where">Your browser's push service (Google, Mozilla, Apple or Microsoft, depending on the browser). For the Android app Google Firebase Cloud Messaging, for the Windows app this server directly.</td></tr>
             <tr><td>Domain name</td><td data-label="Run by, and where">DNS at Cloudflare, and only DNS: your traffic does not pass through Cloudflare.</td></tr>
-            <tr><td>Everything else</td><td data-label="Run by, and where">Nothing. The page loads nothing from other sites: no trackers, ads, analytics, fonts or scripts from third parties. Its security policy (CSP) lets it talk only to this server and the audio service.</td></tr>
+            <tr><td>Everything else</td><td data-label="Run by, and where">Nothing. The page loads nothing from other sites: no trackers, ads, analytics, fonts or scripts from third parties. Its security policy (CSP) lets it talk only to this server and the audio service. The room page also lets the browser compile WebAssembly ('wasm-unsafe-eval') for the noise filter; it still allows no other dynamic code and only scripts from voice.entrosana.com.</td></tr>
             <tr><td>Run by</td><td data-label="Run by, and where">The room's owner, for entrosana, as a small private service.</td></tr>
           </tbody>
         </table>
       </section>
-
+<?php elseif ($p === 'apps'): ?>
       <section id="android" aria-labelledby="android-h">
-        <h2 id="android-h">Android app (APK) <a class="anchor" href="#android" aria-label="Link to this section">#</a></h2>
+        <h2 id="android-h">Android app (APK) <a class="anchor" href="<?= $to('android') ?>" aria-label="Link to this section">#</a></h2>
         <p>Voice Room's own Android app, built on LiveKit's open-source Android SDK, not a browser wrapper. It asks this site for the same join ticket as the web page and talks to the media server directly.</p>
 
-        <h3 id="android-download">Download <a class="anchor" href="#android-download" aria-label="Link to this section">#</a></h3>
+        <h3 id="android-download">Download <a class="anchor" href="<?= $to('android-download') ?>" aria-label="Link to this section">#</a></h3>
         <dl class="kv">
           <dt>Version</dt><dd><?= $apkName !== '' ? $e($apkName) . ((int)($apk['versionCode'] ?? 0) > 0 ? ' <span class="dim">(version code ' . (int)$apk['versionCode'] . ')</span>' : '') . ' ' . $live : $unknown ?></dd>
-          <dt>File</dt><dd><a href="download/VoiceRoom.apk">VoiceRoom.apk</a><?= $mb($apk['size'] ?? null) !== '' ? ', ' . $mb($apk['size']) : '' ?></dd>
+          <dt>File</dt><dd><a href="/download/VoiceRoom.apk">VoiceRoom.apk</a><?= $mb($apk['size'] ?? null) !== '' ? ', ' . $mb($apk['size']) : '' ?></dd>
           <dt>SHA-256</dt><dd><?= $sha($apk['sha256'] ?? null) !== '' ? '<code class="hash">' . $sha($apk['sha256']) . '</code>' : $unknown ?></dd>
           <dt>Package</dt><dd><code>com.entrosana.voiceroom</code></dd>
           <dt>Needs</dt><dd>Android 8.0 or newer</dd>
         </dl>
         <p>From this site only, not from Google Play, so Google does not review it. To install it, Android asks you to allow installing apps from your browser.</p>
 
-        <h3 id="android-signature">Signature <a class="anchor" href="#android-signature" aria-label="Link to this section">#</a></h3>
+        <h3 id="android-signature">Signature <a class="anchor" href="<?= $to('android-signature') ?>" aria-label="Link to this section">#</a></h3>
         <dl class="kv">
           <dt>Signed by</dt><dd>Voice Room's own key: certificate “CN=Voice Room, O=entrosana, C=CH”, RSA 3072 bit, APK Signature Scheme v2</dd>
           <dt>Certificate SHA-256</dt><dd><code class="hash"><?= APK_CERT_SHA256 ?></code></dd>
         </dl>
-        <p>Android installs an update only when it is signed with the same key as the installed app. Once the app is on your phone, nobody without that key can replace it, not even someone in control of this server. The first install has no such check; see <a href="#android-verify">Check it yourself</a>.</p>
+        <p>Android installs an update only when it is signed with the same key as the installed app. Once the app is on your phone, nobody without that key can replace it, not even someone in control of this server. The first install has no such check; see <a href="<?= $to('android-verify') ?>">Check it yourself</a>.</p>
 
-        <h3 id="android-permissions">Permissions <a class="anchor" href="#android-permissions" aria-label="Link to this section">#</a></h3>
+        <h3 id="android-permissions">Permissions <a class="anchor" href="<?= $to('android-permissions') ?>" aria-label="Link to this section">#</a></h3>
         <table class="tbl two">
           <thead><tr><th scope="col">Permission</th><th scope="col">What for</th></tr></thead>
           <tbody>
@@ -391,67 +417,67 @@ $unknown = '<span class="dim">not available right now</span>';
             <tr><td>Firebase messages</td><td data-label="What for">To receive join notes through Google Firebase Cloud Messaging.</td></tr>
           </tbody>
         </table>
-        <p>The camera and screen-capture permissions that the LiveKit library would bring along are removed from the app. It contains no analytics or advertising libraries, and Firebase's own analytics collection is switched off.</p>
+        <p>The camera and screen-capture permissions that the LiveKit library would bring along are removed from the app. It contains no analytics or advertising libraries, and Firebase's own analytics collection is switched off. From 2.9 it also contains RNNoise (BSD licence) for the Strong noise suppression, run on the phone; its licence notice is in the app.</p>
 
-        <h3 id="android-google">Google and notifications <a class="anchor" href="#android-google" aria-label="Link to this section">#</a></h3>
+        <h3 id="android-google">Google and notifications <a class="anchor" href="<?= $to('android-google') ?>" aria-label="Link to this section">#</a></h3>
 <?php if ($lazyFcm): ?>
-        <p>The app contains Google's Firebase messaging library. From version 2.7 it registers the phone with Google only when you switch notifications on, and switching them off deletes that registration. Versions 2.6 and older still register when the app starts, until they are updated. Join notes reach the phone through Google in readable form, see <a href="#notes">Join notifications</a>.</p>
+        <p>The app contains Google's Firebase messaging library. From version 2.7 it registers the phone with Google only when you switch notifications on, and switching them off deletes that registration. Versions 2.6 and older still register when the app starts, until they are updated. Join notes reach the phone through Google in readable form, see <a href="<?= $to('notes') ?>">Join notifications</a>.</p>
 <?php else: ?>
-        <p>The app contains Google's Firebase messaging library, which registers the phone with Google when the app starts, even if notifications stay off. Join notes reach the phone through Google in readable form, see <a href="#notes">Join notifications</a>.</p>
+        <p>The app contains Google's Firebase messaging library, which registers the phone with Google when the app starts, even if notifications stay off. Join notes reach the phone through Google in readable form, see <a href="<?= $to('notes') ?>">Join notifications</a>.</p>
 <?php endif; ?>
 
-        <h3 id="android-data">On the phone <a class="anchor" href="#android-data" aria-label="Link to this section">#</a></h3>
-        <p>In the app's own storage: a random device ID, your name, the room you chose last, the sound quality, your login (with “Remember me”), the proof of your last join, your notification setting and, if you sign in as owner in the app, the owner's sign-in cookie. A private room's password is not stored. Android's backup is switched off for the app, so none of this goes into a cloud backup or onto a new phone.</p>
+        <h3 id="android-data">On the phone <a class="anchor" href="<?= $to('android-data') ?>" aria-label="Link to this section">#</a></h3>
+        <p>In the app's own storage: a random device ID, your name, the room you chose last, the sound quality, noise suppression and volume, your login (with “Remember me”), the proof of your last join, your notification setting and, if you sign in as owner in the app, the owner's sign-in cookie. A private room's password is not stored. Android's backup is switched off for the app, so none of this goes into a cloud backup or onto a new phone.</p>
 
-        <h3 id="android-updates">Updates <a class="anchor" href="#android-updates" aria-label="Link to this section">#</a></h3>
+        <h3 id="android-updates">Updates <a class="anchor" href="<?= $to('android-updates') ?>" aria-label="Link to this section">#</a></h3>
         <p>The app reads <code>download/version.json</code> on this server. When it lists a newer version, the app downloads it, checks it against the SHA-256 listed there, and hands it to Android's installer, which asks you to confirm. Android accepts it only when it carries the same signing key.</p>
 
-        <h3 id="android-verify">Check it yourself <a class="anchor" href="#android-verify" aria-label="Link to this section">#</a></h3>
-        <p>The file's SHA-256, to compare with the one under <a href="#android-download">Download</a>:</p>
+        <h3 id="android-verify">Check it yourself <a class="anchor" href="<?= $to('android-verify') ?>" aria-label="Link to this section">#</a></h3>
+        <p>The file's SHA-256, to compare with the one under <a href="<?= $to('android-download') ?>">Download</a>:</p>
         <dl class="kv cmds">
           <dt>Linux</dt><dd><pre class="cmd"><code>sha256sum VoiceRoom.apk</code></pre></dd>
           <dt>macOS</dt><dd><pre class="cmd"><code>shasum -a 256 VoiceRoom.apk</code></pre></dd>
           <dt>Windows</dt><dd><pre class="cmd"><code>Get-FileHash VoiceRoom.apk -Algorithm SHA256</code></pre></dd>
         </dl>
-        <p>The signing certificate, with <code>apksigner</code> from Android's SDK build tools. The line “Signer #1 certificate SHA-256 digest” must show the certificate SHA-256 under <a href="#android-signature">Signature</a>.</p>
+        <p>The signing certificate, with <code>apksigner</code> from Android's SDK build tools. The line “Signer #1 certificate SHA-256 digest” must show the certificate SHA-256 under <a href="<?= $to('android-signature') ?>">Signature</a>.</p>
         <pre class="cmd"><code>apksigner verify --print-certs VoiceRoom.apk</code></pre>
         <div class="callout limit"><span class="label">Same server</span>Both values are published on this same server. They show that your copy is the one offered here and undamaged; they can't show that this server is honest. Note the certificate fingerprint: if it is ever different, don't install.</div>
       </section>
 
       <section id="windows" aria-labelledby="windows-h">
-        <h2 id="windows-h">Windows app (EXE) <a class="anchor" href="#windows" aria-label="Link to this section">#</a></h2>
+        <h2 id="windows-h">Windows app (EXE) <a class="anchor" href="<?= $to('windows') ?>" aria-label="Link to this section">#</a></h2>
         <p>A small program that opens this site in its own window, without browser tabs or an address bar.</p>
 
-        <h3 id="windows-download">Download <a class="anchor" href="#windows-download" aria-label="Link to this section">#</a></h3>
+        <h3 id="windows-download">Download <a class="anchor" href="<?= $to('windows-download') ?>" aria-label="Link to this section">#</a></h3>
         <dl class="kv">
           <dt>Version</dt><dd><?= $exeName !== '' ? $e($exeName) . ' ' . $live : $unknown ?></dd>
-          <dt>File</dt><dd><a href="download/VoiceRoom.exe">VoiceRoom.exe</a><?= $mb($exe['size'] ?? null) !== '' ? ', ' . $mb($exe['size']) : '' ?></dd>
+          <dt>File</dt><dd><a href="/download/VoiceRoom.exe">VoiceRoom.exe</a><?= $mb($exe['size'] ?? null) !== '' ? ', ' . $mb($exe['size']) : '' ?></dd>
           <dt>SHA-256</dt><dd><?= $sha($exe['sha256'] ?? null) !== '' ? '<code class="hash">' . $sha($exe['sha256']) . '</code>' : $unknown ?></dd>
           <dt>Needs</dt><dd>Windows 10 or 11, 64-bit</dd>
         </dl>
         <p>From this site only. It is not code-signed, which is why Windows SmartScreen warns on the first start (More info, then Run anyway). There is no installer and it needs no administrator rights: it runs from where you saved it, as your user.</p>
 
-        <h3 id="windows-what">What it does <a class="anchor" href="#windows-what" aria-label="Link to this section">#</a></h3>
+        <h3 id="windows-what">What it does <a class="anchor" href="<?= $to('windows-what') ?>" aria-label="Link to this section">#</a></h3>
         <p>The window uses Microsoft's Edge WebView2 engine, which is part of Windows 10 and 11; without it the app falls back to Edge's or Chrome's app mode. It shows only voice.entrosana.com: other links, mail links and downloads open in your default browser or mail program. It grants the page's permission requests without asking each time; the site itself allows only the microphone, and its Permissions-Policy refuses camera, location and screen capture.</p>
 
-        <h3 id="windows-tray">Tray and notifications <a class="anchor" href="#windows-tray" aria-label="Link to this section">#</a></h3>
-        <p>Closing the window keeps Voice Room in the notification area, after leaving the room if you are in it, so nobody stays in a room unseen. From there it shows a Windows notification when someone joins, never while you are in the room yourself. It hears of joins through a direct, encrypted stream from this server (TLS on port 50443); where that port is blocked, it asks the server at short intervals instead. For the icon's tooltip it also asks now and then who is in the main room. Both use the proof of your last join, valid for 90 days. Right-click the icon for Open, notifications on or off, Start with Windows and Quit.</p>
+        <h3 id="windows-tray">Tray and notifications <a class="anchor" href="<?= $to('windows-tray') ?>" aria-label="Link to this section">#</a></h3>
+        <p>Closing the window keeps Voice Room in the notification area, after leaving the room if you are in it, so nobody stays in a room unseen. From there it shows a Windows notification when someone joins, with Voice Room's own short sound (from 2.5); while you are in the room it shows it without a sound, because the room page plays the sound itself. It hears of joins through a direct, encrypted stream from this server (TLS on port 50443); where that port is blocked, it asks the server at short intervals instead. For the icon's tooltip it also asks now and then who is in the main room. Both use the proof of your last join, valid for 90 days. Right-click the icon for Open, notifications on or off, Start with Windows and Quit.</p>
 
-        <h3 id="windows-data">On the computer <a class="anchor" href="#windows-data" aria-label="Link to this section">#</a></h3>
+        <h3 id="windows-data">On the computer <a class="anchor" href="<?= $to('windows-data') ?>" aria-label="Link to this section">#</a></h3>
         <p>Everything it keeps is under <code>%LOCALAPPDATA%\VoiceRoom</code>: the window's own browser profile (the page's storage with device ID, name, login with “Remember me” and sound quality, and the microphone permission), the tray settings, and <code>tray.log</code>, a small log of the join notes it showed, written fresh at each start. “Start with Windows” is off until you tick it in the tray menu; it then adds an entry under your user's Run key in the registry.</p>
 
-        <h3 id="windows-updates">Updates <a class="anchor" href="#windows-updates" aria-label="Link to this section">#</a></h3>
+        <h3 id="windows-updates">Updates <a class="anchor" href="<?= $to('windows-updates') ?>" aria-label="Link to this section">#</a></h3>
         <p>Check for updates is in the tray menu and on the room page's “Get the app” line. The app reads <code>download/windows.json</code> on this server (version, size and SHA-256), downloads the new EXE, checks its size and SHA-256, swaps it in for the old one and restarts.</p>
         <div class="callout limit"><span class="label">Not signed</span>Because the app carries no code signature, this check catches a broken download, not a compromised server, and Windows can't vouch for the file either.</div>
 
-        <h3 id="windows-verify">Check it yourself <a class="anchor" href="#windows-verify" aria-label="Link to this section">#</a></h3>
-        <p>In PowerShell, in the folder with the file. The hash it prints, in capitals, must match the SHA-256 under <a href="#windows-download">Download</a>.</p>
+        <h3 id="windows-verify">Check it yourself <a class="anchor" href="<?= $to('windows-verify') ?>" aria-label="Link to this section">#</a></h3>
+        <p>In PowerShell, in the folder with the file. The hash it prints, in capitals, must match the SHA-256 under <a href="<?= $to('windows-download') ?>">Download</a>.</p>
         <pre class="cmd"><code>Get-FileHash .\VoiceRoom.exe -Algorithm SHA256</code></pre>
         <div class="callout limit"><span class="label">Same server</span>The hash is published on this same server: it shows that your copy is the one offered here and undamaged, not that this server is honest.</div>
       </section>
-
+<?php elseif ($p === 'operations'): ?>
       <section id="checks" aria-labelledby="checks-h">
-        <h2 id="checks-h">Checks and alerts <a class="anchor" href="#checks" aria-label="Link to this section">#</a></h2>
+        <h2 id="checks-h">Checks and alerts <a class="anchor" href="<?= $to('checks') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
           <li><strong>Nothing secret on the web.</strong> Every day, and after updates of the site, an automatic check asks the site from outside for the files that hold logins, rooms, password hashes, keys and logs, and confirms that none can be fetched. On the server it checks that the folders holding them are open only to the hosting account, and that no such file sits in the public web folder. A finding goes to the owner by Telegram.</li>
           <li><strong>Owner sign-ins.</strong> Every owner sign-in, and every pause or reopening of owner sign-in with the password, reaches the owner by Telegram within about 5 minutes, with time and IP address.</li>
@@ -460,18 +486,30 @@ $unknown = '<span class="dim">not available right now</span>';
       </section>
 
       <section id="report" aria-labelledby="report-h">
-        <h2 id="report-h">Found a security problem? <a class="anchor" href="#report" aria-label="Link to this section">#</a></h2>
+        <h2 id="report-h">Found a security problem? <a class="anchor" href="<?= $to('report') ?>" aria-label="Link to this section">#</a></h2>
         <p>Please write to <a href="mailto:info@entrosana.com">info@entrosana.com</a>.</p>
       </section>
 
       <section id="history" aria-labelledby="history-h">
-        <h2 id="history-h">Page history <a class="anchor" href="#history" aria-label="Link to this section">#</a></h2>
+        <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+          <dt>17 Nov 2026</dt><dd>Join notifications also reach the people already in that room (Join notifications). Noise suppression and volume, on the web and in the Android app 2.9 (Your voice, What is stored, Android app). Android app 2.10 and Windows app 2.5: join notes in your own room without a sound (Join notifications, Windows app).</dd>
+          <dt>12 Nov 2026</dt><dd>Split into six pages: Overview, Protection, Access, Data, Apps and Operations. Same content.</dd>
           <dt>12 Nov 2026</dt><dd>Rebuilt with contents. New: who sees who is in a room, sections for the Android and Windows apps, checks and alerts, and under What is stored the wrong owner passwords and the backup. The room changes of that day: rooms listed or not, end-to-end encrypted owner rooms, and nobody can mute or remove the owner's account. Corrected: owner sign-in alerts take up to about 5 minutes; the SHA-256 step before bcrypt applies to passwords set on this site.</dd>
           <dt>11 Nov 2026</dt><dd>Rooms and private rooms with end-to-end encryption; IP addresses removed from the join log after 14 days; owner sign-in with the password pauses after 20 wrong tries in 24 hours.</dd>
           <dt>11 Nov 2026</dt><dd>First version.</dd>
         </dl>
       </section>
+<?php endif; ?>
+
+      <nav class="pager" aria-label="Previous and next page">
+<?php if ($prev !== null): ?>
+        <a class="prev" href="<?= $url($prev) ?>"><span>Previous</span><?= $e($pages[$prev][0]) ?></a>
+<?php endif; ?>
+<?php if ($next !== null): ?>
+        <a class="next" href="<?= $url($next) ?>"><span>Next</span><?= $e($pages[$next][0]) ?></a>
+<?php endif; ?>
+      </nav>
 
       <footer class="doc-foot">
         <span>Checked against the running system on 12 November 2026</span>

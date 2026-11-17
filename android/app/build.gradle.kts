@@ -8,13 +8,17 @@ plugins {
 android {
     namespace = "com.entrosana.voiceroom"
     compileSdk = 34
+    // librnnoise.so ("Strong" noise suppression, 2.9): RNNoise in C, src/main/cpp. NDK and CMake are in
+    // ~/android-toolchain/sdk (ndk/26.1.10909125, cmake/3.22.1).
+    ndkVersion = "26.1.10909125"
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
 
     defaultConfig {
         applicationId = "com.entrosana.voiceroom"
         minSdk = 26
         targetSdk = 34
-        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 10         // 1 browser wrapper, 2+ native; same key, so each installs over the last
-        versionName = "2.8"
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 15         // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        versionName = "2.13"
         // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
         // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
         buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")

@@ -28,6 +28,7 @@
 package main
 
 import (
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +69,9 @@ var (
 	kernel32 = syscall.NewLazyDLL("kernel32.dll")
 	shell32  = syscall.NewLazyDLL("shell32.dll")
 	advapi32 = syscall.NewLazyDLL("advapi32.dll")
+	winmm    = syscall.NewLazyDLL("winmm.dll")
+
+	procPlaySoundW = winmm.NewProc("PlaySoundW")
 
 	procSetForegroundWindow    = user32.NewProc("SetForegroundWindow")
 	procShowWindow             = user32.NewProc("ShowWindow")
@@ -124,6 +128,11 @@ const (
 	niifInfo      = 0x01
 	niifUser      = 0x04
 	niifLargeIcon = 0x20
+	niifNoSound   = 0x10
+
+	sndAsync     = 0x0001
+	sndNoDefault = 0x0002
+	sndMemory    = 0x0004
 
 	mfString       = 0x000
 	mfGrayed       = 0x001
@@ -548,7 +557,7 @@ func (t *tray) menu() {
 	case 6:
 		go t.checkUpdate(true)
 	case 7: // does Windows show this app's notifications at all? (Do Not Disturb, app turned off)
-		t.notify("Test Joined")
+		t.notify("Test Joined", false)
 	}
 }
 
@@ -607,16 +616,18 @@ func (t *tray) setTip(s string) {
 // A Windows notification from the tray icon. UI thread only.
 // An empty title leaves just the text, with Windows' own small "Voice Room"
 // above it (an empty text would take the notification away instead).
-func (t *tray) balloon(head, text string) {
+func (t *tray) balloon(head, text string) { t.balloonFlags(head, text, 0) }
+
+func (t *tray) balloonFlags(head, text string, extra uint32) {
 	d := t.data()
 	d.UFlags = nifInfo
 	setW(d.SzInfoTitle[:], head)
 	setW(d.SzInfo[:], text)
 	// no NIIF_RESPECT_QUIET_TIME: newer Windows can count Do Not Disturb as quiet time
-	d.DwInfoFlags = niifUser | niifLargeIcon
+	d.DwInfoFlags = niifUser | niifLargeIcon | extra
 	d.HBalloonIcon = t.large
 	if t.large == 0 {
-		d.DwInfoFlags = niifInfo // Windows' own info icon when the app icon could not be loaded
+		d.DwInfoFlags = niifInfo | extra // Windows' own info icon when the app icon could not be loaded
 	}
 	r, _, err := procShellNotifyIconW.Call(nimModify, uintptr(unsafe.Pointer(&d)))
 	t.log("notification %q / %q: Windows took it: %v (%v)", head, text, r != 0, err)
@@ -732,9 +743,7 @@ func (t *tray) announce(joins []feedJoin, upTo int) {
 	var names []string
 	for _, j := range joins {
 		why := ""
-		switch {
-		case in:
-			why = "you are in the room"
+		switch {   // also while you are in the room (owner 2026-11-17), then without a sound: the page plops
 		case !on:
 			why = "notifications are off"
 		case me != "" && j.Person == me:
@@ -751,15 +760,34 @@ func (t *tray) announce(joins []feedJoin, upTo int) {
 	}
 	t.mu.Unlock()
 	if text := joinedText(names); text != "" {
-		t.w.Dispatch(func() { t.notify(text) })
+		t.w.Dispatch(func() { t.notify(text, in) })
 	}
 }
 
 // notify: a join notification, just "<name> Joined" (owner: «nothing else»). It
 // goes in the title line with a blank body: a notification without a title is
 // an edge case Windows may skip, and an empty body would take it away.
-func (t *tray) notify(text string) {
-	t.balloon(text, " ")
+// Its sound is Voice Room's plop, not Windows' own (owner 2026-11-17: «create plopp sound for
+// some one joining», «implement with browser and exe also»); in the room it stays silent,
+// because the room page in the window plays the plop itself.
+func (t *tray) notify(text string, inRoom bool) {
+	t.balloonFlags(text, " ", niifNoSound)
+	if !inRoom {
+		plopp()
+	}
+}
+
+// The owner's plop (sounds/make.py: 44.1 kHz 16-bit stereo, the silence before the pop cut),
+// played from memory without blocking; nothing at all if winmm can't be loaded.
+//
+//go:embed plopp-join.wav
+var ploppWav []byte
+
+func plopp() {
+	if len(ploppWav) == 0 || procPlaySoundW.Find() != nil {
+		return
+	}
+	_, _, _ = procPlaySoundW.Call(uintptr(unsafe.Pointer(&ploppWav[0])), 0, sndMemory|sndAsync|sndNoDefault)
 }
 
 // poll: the icon's tooltip (who is in the room) once a minute, and the join

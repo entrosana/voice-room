@@ -37,9 +37,21 @@ object DebugHooks {
 
     fun setFakeVoice(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("fakeVoice", on).apply()
 
+    /** What the fake microphone plays (2.9, noise suppression tests): "voice" (as before), "noise" (pink
+     *  noise, like a fan) or "mix" (the voice over that noise). Also turns the fake microphone on.
+     *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --es fake_sound noise|mix|voice */
+    fun setFakeSound(ctx: Context, sound: String) = sp(ctx).edit().putBoolean("fakeVoice", true).putString("fakeSound", sound).apply()
+
     fun onMic(ctx: Context, track: LocalAudioTrack) {
         if (!sp(ctx).getBoolean("fakeVoice", false)) return
-        track.setAudioBufferCallback(FakeVoice())
+        val sound = sp(ctx).getString("fakeSound", null) ?: "voice"
+        // "file": real speech for the noise suppression test, 48 kHz 16-bit mono little-endian, pushed by
+        // test/ns.sh to the app's own folder (/sdcard/Android/data/com.entrosana.voiceroom/files/fake.pcm)
+        val pcm = if (sound == "file") runCatching {
+            val b = java.io.File(ctx.getExternalFilesDir(null), "fake.pcm").readBytes()
+            ShortArray(b.size / 2) { ((b[2 * it].toInt() and 0xff) or (b[2 * it + 1].toInt() shl 8)).toShort() }
+        }.getOrNull() else null
+        track.setAudioBufferCallback(FakeVoice(sound, pcm))
         Log.i(TAG, "fake voice on the microphone")
     }
 
@@ -104,7 +116,28 @@ object DebugHooks {
     }
 
     /** Replaces the captured microphone samples with a voice-like test sound. */
-    private class FakeVoice : AudioBufferCallback {
+    private class FakeVoice(private val sound: String, private val pcm: ShortArray? = null) : AudioBufferCallback {
+        private val rnd = java.util.Random(7)
+        private var p0 = 0.0
+        private var p1 = 0.0
+        private var p2 = 0.0
+
+        /** Pink noise (Paul Kellet's filter on white noise), about -26 dBFS: a fan or a busy street. */
+        private fun pink(): Double {
+            val w = rnd.nextGaussian() * 0.1
+            p0 = 0.99765 * p0 + w * 0.0990460
+            p1 = 0.96300 * p1 + w * 0.2965164
+            p2 = 0.57000 * p2 + w * 1.0526913
+            return (p0 + p1 + p2 + w * 0.1848) * 0.17   // ≈ -26 dBFS, as the web bench's noise.wav
+        }
+
+        private fun mixed(t: Double): Double = when (sound) {
+            "file" -> pcm?.takeIf { it.isNotEmpty() }?.let { it[((t * 48000).toLong() % it.size).toInt()] / 32768.0 } ?: 0.0
+            "noise" -> pink()
+            "mix" -> sample(t) + 0.5 * pink()
+            else -> sample(t)
+        }
+
         private var n = 0L
 
         override fun onBuffer(
@@ -114,7 +147,7 @@ object DebugHooks {
             val b = buffer.duplicate().order(ByteOrder.LITTLE_ENDIAN)
             val frames = bytesRead / 2 / channelCount
             for (i in 0 until frames) {
-                val v = sample((n + i).toDouble() / sampleRate)
+                val v = mixed((n + i).toDouble() / sampleRate)
                 val s = (v * 32767).toInt().coerceIn(-32768, 32767).toShort()
                 for (c in 0 until channelCount) b.putShort((i * channelCount + c) * 2, s)
             }

@@ -1412,8 +1412,10 @@ function notify_joined(array $cfg, array $g): int
             }
             $own = ($s['person'] !== '' && $s['person'] === $g['p']) || ($s['device'] !== '' && $s['device'] === $g['d']);
             $there = ($s['person'] !== '' && in_array($s['person'], $inP, true)) || ($s['device'] !== '' && in_array($s['device'], $inD, true));
-            if (!$own && !$there) {
-                $t[$sid] = $s;
+            // Also to those in that room (owner 2026-11-17: «Make notifications when someone enters the room i am
+            // in»), only not to the joiner's own devices. Theirs is a quiet note: the room plays its plop already.
+            if (!$own) {
+                $t[$sid] = $s + ['in_room' => $there];
             }
         }
         return [$st, $t];
@@ -1436,7 +1438,7 @@ function notify_joined(array $cfg, array $g): int
     $gone = [];
     foreach ($targets as $sid => $s) {
         try {
-            $st = push_any($s, $msg);   // browser (Web Push) or Android app (FCM)
+            $st = push_any($s, !empty($s['in_room']) ? $msg + ['quiet' => true] : $msg);   // browser (Web Push) or Android app (FCM)
         } catch (Throwable $e) {
             error_log('voice push: ' . $e->getMessage());
             continue;

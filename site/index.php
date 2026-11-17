@@ -4,7 +4,9 @@
 declare(strict_types=1);
 
 header('Content-Type: text/html; charset=utf-8');
-header("Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
+// 'wasm-unsafe-eval': lets the page compile WebAssembly, for the "Strong" noise
+// suppression (RNNoise, app.js; 2026-11-17). It allows no JavaScript eval.
+header("Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
     . "connect-src 'self' wss://voice.entrosana.com:50443 https://voice.entrosana.com:50443 wss://*.livekit.cloud https://*.livekit.cloud; "
     . "media-src 'self' blob: mediastream:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 header('Referrer-Policy: no-referrer');
@@ -213,6 +215,46 @@ $dl = function (string $file, string $label, string $ver): string {
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4h4l5 5V5L7 10H3Zm13.5 2A4.5 4.5 0 0 0 14 7.97v8.05A4.47 4.47 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06A9 9 0 0 0 14 3.23Z"/></svg>
       <span>Tap to hear the others</span>
     </button>
+    <!-- your options, folded above the people (owner, 2026-11-17: «make options as dropdown on top of
+         namelist of users»). The line shows your settings (opts.js); the controls inside are app.js's. -->
+    <details id="opts" class="opts">
+      <summary class="opts-btn">
+        <svg class="opts-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17v2h6v-2H3ZM3 5v2h10V5H3Zm10 16v-2h8v-2h-8v-2h-2v6h2ZM7 9v2H3v2h4v2h2V9H7Zm14 4v-2H11v2h10Zm-6-4h2V7h4V5h-4V3h-2v6Z"/></svg>
+        <span class="opts-txt"><span class="opts-title">Options</span><span id="optsSum" class="opts-sum"></span></span>
+        <svg class="opts-chev" viewBox="0 0 12 8" aria-hidden="true"><path d="M1 1.5l5 5 5-5"/></svg>
+      </summary>
+      <div class="opts-body">
+        <!-- which microphone you talk into, while in the room (owner, 2026-11-11; app.js renderMics) -->
+        <div id="micRow" class="quality mic" hidden>
+          <label for="micSel" class="qlabel">Your microphone</label>
+          <select id="micSel" class="picker"></select>
+        </div>
+        <div class="quality">
+          <span id="qLabel" class="qlabel">Your mic quality</span>
+          <div class="seg" role="radiogroup" aria-labelledby="qLabel">
+            <button type="button" role="radio" aria-checked="false" data-q="saver">Saver</button>
+            <button type="button" role="radio" aria-checked="false" data-q="standard">Standard</button>
+            <button type="button" role="radio" aria-checked="false" data-q="high">High</button>
+          </div>
+          <span id="qInfo" class="qinfo" aria-live="polite"></span>
+        </div>
+        <!-- noise suppression and how loud the others are (owner, 2026-11-17; app.js) -->
+        <div class="quality">
+          <span id="nsLabel" class="qlabel">Noise suppression</span>
+          <div class="seg" role="radiogroup" aria-labelledby="nsLabel">
+            <button type="button" role="radio" aria-checked="false" data-ns="off">Off</button>
+            <button type="button" role="radio" aria-checked="false" data-ns="standard">Standard</button>
+            <button type="button" role="radio" aria-checked="false" data-ns="strong">Strong</button>
+          </div>
+          <span id="nsInfo" class="qinfo" aria-live="polite"></span>
+        </div>
+        <div id="volRow" class="quality vol">
+          <label for="volRange" class="qlabel">Volume</label>
+          <input id="volRange" class="range" type="range" min="0" max="100" step="5" value="50">
+          <span id="volNum" class="vnum" aria-hidden="true">50%</span>
+        </div>
+      </div>
+    </details>
     <ul id="people" class="people"></ul>
     <div class="controls">
       <button id="muteBtn" type="button" class="ctl" aria-pressed="false">
@@ -224,20 +266,6 @@ $dl = function (string $file, string $label, string $ver): string {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1a1 1 0 0 1-.56.9 11.5 11.5 0 0 0-2.66 1.85 1 1 0 0 1-1.41-.02L.29 13.08a1 1 0 0 1 0-1.41A16.94 16.94 0 0 1 12 7c4.54 0 8.66 1.78 11.71 4.67a1 1 0 0 1 0 1.41l-2.48 2.48a1 1 0 0 1-1.41.02 11.27 11.27 0 0 0-2.67-1.85 1 1 0 0 1-.56-.9v-3.1A15.3 15.3 0 0 0 12 9Z"/></svg>
         <span>Leave</span>
       </button>
-    </div>
-    <!-- which microphone you talk into, while in the room (owner, 2026-11-11; app.js renderMics) -->
-    <div id="micRow" class="quality mic" hidden>
-      <label for="micSel" class="qlabel">Your microphone</label>
-      <select id="micSel" class="picker"></select>
-    </div>
-    <div class="quality">
-      <span id="qLabel" class="qlabel">Your mic quality</span>
-      <div class="seg" role="radiogroup" aria-labelledby="qLabel">
-        <button type="button" role="radio" aria-checked="false" data-q="saver">Saver</button>
-        <button type="button" role="radio" aria-checked="false" data-q="standard">Standard</button>
-        <button type="button" role="radio" aria-checked="false" data-q="high">High</button>
-      </div>
-      <span id="qInfo" class="qinfo" aria-live="polite"></span>
     </div>
     <p id="roomMsg" class="msg" role="alert" aria-live="polite"></p>
     <button id="micRetry" type="button" class="ctl small micretry" hidden>Enable microphone</button>
@@ -264,5 +292,6 @@ $dl = function (string $file, string $label, string $ver): string {
 </main>
 <script src="<?= $v('livekit-client.umd.js') ?>"></script>
 <script src="<?= $v('app.js') ?>"></script>
+<script src="<?= $v('opts.js') ?>"></script>
 </body>
 </html>

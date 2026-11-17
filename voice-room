@@ -156,7 +156,7 @@ case "$cmd" in
   deploy)
     cd "$HERE"
     m 'mkdir -p ~/voice-data ~/livekit ~/tmp && chmod 700 ~/voice-data'
-    rsync -rlt --chmod=F644,D755 site/.htaccess site/index.php site/join.php site/notify.php site/owner.php site/owner.js site/switch.php site/security.php site/security.css site/app.js site/style.css site/favicon.svg site/robots.txt site/inconsolata-latin.woff2 site/livekit-client.e2ee.worker.js metanet:voice.entrosana.com/
+    rsync -rlt --chmod=F644,D755 site/.htaccess site/plopp-join.wav site/plopp-leave.wav site/index.php site/join.php site/notify.php site/owner.php site/owner.js site/switch.php site/security.php site/security.css site/app.js site/opts.js site/style.csssite/favicon.svg site/robots.txt site/inconsolata-latin.woff2 site/livekit-client.e2ee.worker.js site/rnnoise-worklet.js site/rnnoise.wasm site/rnnoise_simd.wasm metanet:voice.entrosana.com/
     rsync -rlt --chmod=F600 data/lib.php data/admin.php data/fcm.php metanet:voice-data/   # fcm.php: lib.php requires it
     rsync -rlt --chmod=F755 voice-ctl metanet:livekit/
     rsync -rlt --chmod=F644 wss-front.mjs livekit.yaml metanet:livekit/

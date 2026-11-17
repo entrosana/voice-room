@@ -26,7 +26,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(self.registration.showNotification(m.title || 'Voice Room', {
     body: typeof m.body === 'string' ? m.body : 'Someone joined the room.',   // "<name> Joined" comes with an empty body on purpose
     tag: m.tag || 'voice-room-join',
-    renotify: true,
+    renotify: !m.quiet,
+    silent: !!m.quiet,   // you are in that room yourself: the page plays its plop, the note stays quiet
     icon: '/icon-192.png',
     badge: '/icon-192.png',
     data: { url: m.url || '/' },

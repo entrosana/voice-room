@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2.13: the open Options' own zone (site/style.css .opts-body): surface-2, a cyan border on the sides and below,
+     none on top (the row above closes it), rounded bottom corners. Keeps the settings apart from the people. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape><solid android:color="@color/seal" />
+            <corners android:topLeftRadius="0dp" android:topRightRadius="0dp" android:bottomLeftRadius="10dp" android:bottomRightRadius="10dp" /></shape>
+    </item>
+    <item android:left="1dp" android:right="1dp" android:bottom="1dp">
+        <shape><solid android:color="@color/surface2" />
+            <corners android:topLeftRadius="0dp" android:topRightRadius="0dp" android:bottomLeftRadius="9dp" android:bottomRightRadius="9dp" /></shape>
+    </item>
+</layer-list>
