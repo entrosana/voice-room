@@ -1295,15 +1295,25 @@
   // Off: nothing filtered (music, a quiet room). Standard: the browser's own
   // filter, good for steady noise like a fan; what everyone had until now.
   // Strong: RNNoise, a small neural network that keeps voice and drops typing,
-  // fans and traffic. It runs on this device in an AudioWorklet at 48 kHz
-  // (rnnoise-worklet.js and rnnoise*.wasm from @sapphi-red/web-noise-suppressor
-  // 0.4.1; the CSP in index.php allows WebAssembly for it). The browser's filter
-  // is off then, so the two don't work on the same sound. Your own choice,
-  // remembered on this device (voice.ns) like the mic quality. (owner, 2026-11-17)
+  // fans and traffic. It runs on this device (rnnoise*.wasm from
+  // @sapphi-red/web-noise-suppressor 0.4.1; the CSP in index.php allows
+  // WebAssembly for it). The browser's filter is off then, so the two don't work
+  // on the same sound. Your own choice, remembered on this device (voice.ns)
+  // like the mic quality. (owner, 2026-11-17)
+  // Two routes for Strong (owner, 2026-11-18: «is there a way to reduce latency»):
+  //  - direct (Chrome, Edge, the Windows app): the microphone's 10 ms pieces go
+  //    through RNNoise in a worker and straight into the track that is sent
+  //    (rnnoise-worker.js). It adds RNNoise's own 10 ms and nothing else.
+  //  - worklet (Firefox, Safari, or when the direct one fails): through an
+  //    AudioContext and an AudioWorklet (rnnoise-worklet.js), about 50 ms.
   const NS = ['off', 'standard', 'strong'];
   const NS_V = '?v=0.4.1';
+  const NS_WORKER = 'rnnoise-worker.js?v=1';
   const AC48 = window.AudioContext;   // not webkitAudioContext: that one takes no sample rate
-  const nsStrongOk = !!(AC48 && window.AudioWorkletNode && window.WebAssembly);
+  const nsDirectOk = !!(window.MediaStreamTrackProcessor && window.MediaStreamTrackGenerator && window.Worker && window.WebAssembly);
+  const nsWorkletOk = !!(AC48 && window.AudioWorkletNode && window.WebAssembly);
+  const nsStrongOk = nsDirectOk || nsWorkletOk;
+  let nsDirectBad = false;   // the direct route failed here: the worklet route from then on
   let ns = store.get('voice.ns');
   if (!NS.includes(ns) || (ns === 'strong' && !nsStrongOk)) ns = 'standard';
   let nsCtx = null;          // Strong's AudioContext: made in a click, kept for the page
@@ -1312,25 +1322,31 @@
   let nsProc = null;         // the RNNoise processor on the microphone now
   let nsQueue = Promise.resolve();   // one change at a time
 
-  // Made or woken in a click (join, the Strong button): browsers start an
-  // AudioContext only then, and one that isn't running would send silence.
+  // The worklet route's AudioContext. Made or woken in a click (join, the Strong
+  // button): browsers start an AudioContext only then, and one that isn't
+  // running would send silence. The direct route needs none.
   function nsContext() {
+    if (nsDirectOk && !nsDirectBad) return;
     try {
       if (!nsCtx) nsCtx = new AC48({ sampleRate: 48000, latencyHint: 'interactive' });
       if (nsCtx.state !== 'running') nsCtx.resume().catch(() => {});
     } catch (_) { nsCtx = null; }
   }
 
-  async function nsPrepare() {
+  async function nsWasmLoad() {   // the RNNoise binary, for either route
+    if (nsWasm) return;
+    // the SIMD build where the browser has WebAssembly SIMD (wasm-feature-detect's test module)
+    const simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3,
+      2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+    const r = await fetch((simd ? 'rnnoise_simd.wasm' : 'rnnoise.wasm') + NS_V);
+    if (!r.ok) throw new Error(`rnnoise ${r.status}`);
+    nsWasm = await r.arrayBuffer();
+  }
+
+  async function nsPrepare() {   // the worklet route's parts
+    if (!nsCtx) nsContext();
     if (!nsCtx) throw new Error('no AudioContext');
-    if (!nsWasm) {
-      // the SIMD build where the browser has WebAssembly SIMD (wasm-feature-detect's test module)
-      const simd = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3,
-        2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
-      const r = await fetch((simd ? 'rnnoise_simd.wasm' : 'rnnoise.wasm') + NS_V);
-      if (!r.ok) throw new Error(`rnnoise ${r.status}`);
-      nsWasm = await r.arrayBuffer();
-    }
+    await nsWasmLoad();
     if (!nsModule) { await nsCtx.audioWorklet.addModule('rnnoise-worklet.js' + NS_V); nsModule = true; }
     if (nsCtx.state !== 'running') {
       await Promise.race([nsCtx.resume(), new Promise((res) => setTimeout(res, 500))]).catch(() => {});
@@ -1338,7 +1354,54 @@
     }
   }
 
-  // A LiveKit audio processor: microphone, RNNoise, the track that is sent.
+  // The direct route as a LiveKit audio processor: the microphone track's pieces
+  // are handed to rnnoise-worker.js, which writes the filtered ones into the
+  // track that is sent. If the worker can't load RNNoise, init fails and nsApply
+  // takes the worklet route; if it gives up later (pieces that are not 10 ms at
+  // 48 kHz, an error), it passes the sound on unfiltered and nsDirectFailed
+  // switches routes.
+  function rnnoiseDirect() {
+    let worker = null;
+    const p = {
+      name: 'rnnoise-direct',
+      processedTrack: undefined,
+      async init({ track }) {
+        const pieces = new MediaStreamTrackProcessor({ track });
+        const sent = new MediaStreamTrackGenerator({ kind: 'audio' });
+        const w = new Worker(NS_WORKER);
+        worker = w;
+        await new Promise((ok, no) => {
+          const timer = setTimeout(() => no(new Error('rnnoise worker: no answer')), 5000);
+          w.onerror = () => { clearTimeout(timer); no(new Error('rnnoise worker: did not start')); };
+          w.onmessage = (e) => {
+            const m = e.data || {};
+            if (m.type === 'ready') { clearTimeout(timer); ok(); }
+            if (m.type === 'unsupported' || m.type === 'error') {
+              clearTimeout(timer);
+              no(new Error(`rnnoise worker: ${m.type}`));   // before "ready": init fails
+              nsDirectFailed();                             // after it: the other route
+            }
+          };
+          w.postMessage({ type: 'start', wasm: nsWasm, readable: pieces.readable, writable: sent.writable }, [pieces.readable, sent.writable]);
+        });
+        p.processedTrack = sent;
+      },
+      async restart(opts) { await p.destroy(); await p.init(opts); },   // another microphone
+      async destroy() {
+        if (worker) { worker.onmessage = null; worker.onerror = null; worker.terminate(); worker = null; }
+        if (p.processedTrack) p.processedTrack.stop();
+        p.processedTrack = undefined;
+      },
+    };
+    return p;
+  }
+  function nsDirectFailed() {
+    if (nsDirectBad) return;
+    nsDirectBad = true;
+    nsSync();
+  }
+
+  // The worklet route as a LiveKit audio processor: microphone, RNNoise, the track that is sent.
   function rnnoise() {
     let src = null;
     let node = null;
@@ -1385,13 +1448,31 @@
     if (r) r.options.audioCaptureDefaults.noiseSuppression = want === 'standard';   // the next capture too
     if (!track) return;
     try {
-      if (track.getProcessor() && want !== 'strong') { await track.stopProcessor(); nsProc = null; }
+      const direct = nsDirectOk && !nsDirectBad;
+      const cur = track.getProcessor();
+      if (cur && (want !== 'strong' || cur.name !== (direct ? 'rnnoise-direct' : 'rnnoise'))) {   // off, or the other route
+        await track.stopProcessor();
+        nsProc = null;
+      }
       const st = track.getSourceTrackSettings();
       if (typeof st.noiseSuppression === 'boolean' && st.noiseSuppression !== (want === 'standard')) {
         await track.restartTrack(Object.assign({}, r.options.audioCaptureDefaults,
           st.deviceId ? { deviceId: { exact: st.deviceId } } : {}));
       }
+      if (want === 'strong' && !track.getProcessor() && direct) {
+        try {
+          await nsWasmLoad();
+          track.setAudioContext(actx || nsCtx || new AC48());   // LiveKit wants one set; this route doesn't use it
+          nsProc = rnnoiseDirect();
+          await track.setProcessor(nsProc);
+        } catch (_) {   // the worklet route instead, from now on
+          nsDirectBad = true;
+          try { if (track.getProcessor()) await track.stopProcessor(); else if (nsProc) await nsProc.destroy(); } catch (_e) { /* fine */ }
+          nsProc = null;
+        }
+      }
       if (want === 'strong' && !track.getProcessor()) {
+        if (!nsWorkletOk) throw new Error('no route for RNNoise');
         await nsPrepare();
         track.setAudioContext(nsCtx);
         nsProc = rnnoise();
@@ -1416,7 +1497,7 @@
     render();   // your ring now follows what the others hear
   }
 
-  function nsDrop() {   // after leaving: RNNoise's nodes go, its context sleeps
+  function nsDrop() {   // after leaving: RNNoise's worker or nodes go, the worklet route's context sleeps
     if (nsProc) { nsProc.destroy(); nsProc = null; }
     if (nsCtx && nsCtx.state === 'running') nsCtx.suspend().catch(() => {});
   }
