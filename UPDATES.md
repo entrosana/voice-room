@@ -52,12 +52,13 @@ a progress bar, the checksum checked. What that takes:
 The risk: Play Protect again. If it blocks a version, nobody can install or update until another one
 passes: the opposite of uncomplicated.
 
-**Recommended:** stay with A now, and try B only as a test, in this order: register with Google first (see
-below; needed from 2027 anyway, and a registered developer is the likeliest way for an app that installs its
-own updates to be accepted, though nobody has promised that); then build B as a test version that is not
-published, and look at Play Protect's verdict on the emulator with Google Play and on his phone, as e14 did for
-2.16; then decide. Reason: the cause of 2.15's block is not known. 2.13 and 2.14 passed with the same
-permission, so B may pass too, but a block costs more than three taps save.
+**Decided by the owner (2026-11-23): stay with A.** B, "one tap", is a task of its own (his words: «create
+task for one tap»): an unpublished test version, in this order: register with Google first (see below; needed
+from 2027 anyway, and a registered developer is the likeliest way for an app that installs its own updates to
+be accepted, though nobody has promised that); then build B as a test version that is not published, and look
+at Play Protect's verdict on the emulator with Google Play and on his phone, as e14 did for 2.16; then he
+decides. Reason: the cause of 2.15's block is not known. 2.13 and 2.14 passed with the same permission, so B
+may pass too, but a block costs more than three taps save.
 
 Either way:
 - **When something fails** the old version stays and the notice says why and what to do.
@@ -116,7 +117,8 @@ is a different job: say which.
 
 ## Needed from the owner
 
-1. Android: A or B (above). A needs nothing but his word for the next publish.
+1. Android: decided, A stays (above); it needs nothing but his word for the next publish. One tap (B) is
+   queued as a test.
 2. His word for each publish, as now. Nothing else on the site changes.
 3. A signing key for Windows: made on e14, the private half in `pass` and used by `publish.sh` there, never on
    the server; the public half goes into the source.
@@ -133,7 +135,7 @@ is a different job: say which.
 1. The Rust app's updater (new; testable on the bench with a version file of its own and a test key). It is
    the larger gain: today's Windows app neither looks by itself nor can tell a forged update from a real one.
 2. Android, way A's wording, with the next Android build on e14.
-3. Google's registration; then, if he wants one tap, way B as a test version.
+3. Google's registration; then the queued task: way B, one tap, as a test version that is not published.
 4. The change-over from the WebView2 app.
 
 ## Checked on the web (2026-11-23)

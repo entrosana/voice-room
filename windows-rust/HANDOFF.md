@@ -27,8 +27,9 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
 
 - **Code:** version 0.5.0, in this folder. Written in a cloud session on 2026-11-23 on top of `native-rust`
   (b40cd80; `main` has moved on since, to f842140 on GitHub and further on e14: Android 2.14 to 2.17.1, the
-  page's birds, `site/switch.php`; nothing of that touches `windows-rust/`), as commits on the session's branch `sygnif-agent/loving-cannon-jp5qxu`; they reach GitHub when the
-  owner says push. Nothing of it is deployed anywhere, and no live room was joined.
+  page's birds, `site/switch.php`; nothing of that touches `windows-rust/`), as commits on the session's branch
+  `sygnif-agent/loving-cannon-jp5qxu`, pushed on the owner's word (2026-11-23) with a draft pull request against
+  `native-rust`. Nothing of it is deployed anywhere, and no live room was joined.
 - **What the owner has:** still 0.4.0: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
   `cf2e4e7ebce3e34393ad3d71b0bdb0a0931ccc67c798cdca7e5e68b194c7a22d`, EXE inside
   `0fcf75cc93fd85867eade6abc4ad2be194f2102592c06072661ba370ccab9084`). He unzips inside his Nextcloud folder, so
@@ -62,8 +63,8 @@ without a microphone. All in `PARITY.md`.
 
 ## What e14 has to do for the 0.5.0 package
 
-The cloud session could not build the Windows EXE (that needs Microsoft's SDK, i.e. the owner's word, and it
-has no Wine). On e14, from a worktree of this branch:
+The cloud session did not build the Windows EXE (that needs Microsoft's SDK and Wine for the checks). The
+owner's choice (2026-11-23): e14 builds it. On e14, from a worktree of this branch:
 
 1. `source ~/rust-toolchain/env.sh && ./build.sh` (Linux and Windows release builds; `Cargo.lock` now has
    `vendor/epaint` beside `vendor/webrtc-sys`).
@@ -151,7 +152,9 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
    Google, then test). Windows: the updater goes into the Rust app, with a signed version file. From 2027
    Google wants the developer of an app from outside the store registered, or updates fail on certified
    phones: only the owner can register. And: «also make sure the updates will be synced automatically» (read
-   as: the apps look by themselves, the publish scripts write the version files).
+   as: the apps look by themselves, the publish scripts write the version files). His decisions (2026-11-23):
+   Android stays with the browser's install; one tap is a task of its own («create task for one tap»), an
+   unpublished test after the registration with Google.
 2. **Android app, after that:** «it zoomes out when i open options. that shouldnt be. keep original view».
    Found once `main` had the code (2.16, `android/.../FitLayout.kt`): the page is drawn smaller whenever its
    column is taller than the screen, and open Options make it taller. The fix (the page's size is chosen as if
@@ -159,6 +162,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
    cloud session's local branch `android-options-keep-view`, with a unit test for the size rule. Not built:
    the Android SDK cannot be fetched there. Checked there: the rule's six tests run, and `FitLayout.kt`
    compiles against stand-ins for Android's classes. Building, the emulator and the phone are e14's and his.
+   On his word (2026-11-23) the branch is pushed to GitHub under that name for e14 to take.
 3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
    draws itself.
 4. Whether to commit the live `site/switch.php` on `main`.
