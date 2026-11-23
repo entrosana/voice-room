@@ -155,8 +155,10 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 2. **Android app, after that:** «it zoomes out when i open options. that shouldnt be. keep original view».
    Found once `main` had the code (2.16, `android/.../FitLayout.kt`): the page is drawn smaller whenever its
    column is taller than the screen, and open Options make it taller. The fix (the page's size is chosen as if
-   Options were folded; open, the page scrolls) is written against `main` on a branch of its own, not built:
-   building and the emulator are e14's.
+   Options were folded; open, the page scrolls) is one commit on top of GitHub's `main` (f842140), on the
+   cloud session's local branch `android-options-keep-view`, with a unit test for the size rule. Not built:
+   the Android SDK cannot be fetched there. Checked there: the rule's six tests run, and `FitLayout.kt`
+   compiles against stand-ins for Android's classes. Building, the emulator and the phone are e14's and his.
 3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
    draws itself.
 4. Whether to commit the live `site/switch.php` on `main`.
