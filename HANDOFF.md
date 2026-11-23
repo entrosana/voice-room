@@ -1,4 +1,4 @@
-# Voice Room: handoff for a cloud session (2026-11-23, 13:00 CET)
+# Voice Room: handoff for a cloud session (2026-11-23, 13:15 CET)
 
 Written by the e14 session "Voice Room Rust" on the owner's request («make handoff for cloud session»).
 You read this from GitHub; you cannot reach the live server, the owner's devices, his Nextcloud or the vault.
@@ -30,20 +30,36 @@ The owner's words: «you messed up version 2.16 owner room is missing», «the o
   Protect blocked 2.15, the app also lost its owner login: then the menu entry is gone until he logs in again.)
 - Server side nothing is broken (checked read-only: no PHP errors since 11:28, `/owner` served, owner rooms intact).
 
-**Wanted: the dashboard inside the Android app.** Two ways; ask the owner which:
-- **(a) Native screens, as the Rust client does** (recommended: the same approach, no browser engine). The site
-  hands the dashboard out as data since 2026-11-23 11:28: `GET /owner` with the header `X-Voice-Room-App: 1` and the
-  owner cookie gives everything the page shows, in the page's own words; a `POST` of one of the page's forms, field
-  for field (`action`, `id`, `room`, `identity`, `name`, `password`, ...), gives `{msg, err, link, name, relinked,
-  out}`; 401 when the cookie no longer counts. Details: `site/switch.php` (`$app`) and
-  `windows-rust/server/README.md`. The app already holds the owner cookie (`Cookies`, used for `owner.php`). For an
-  end-to-end encrypted room the password is turned into salt + iter + auth on the device, as `site/owner.js` does
-  (`Rooms.kt` has the same PBKDF2 for private rooms); the password itself is never sent.
-- **(b) A WebView screen** that loads `/owner` with the app's owner cookie put into the WebView's cookie store:
-  quicker, but a browser engine inside the app.
+**Decided by the owner (13:10): «for now web view».** Build the dashboard into the Android app as a WebView screen
+that shows the real page, signed in with the app's own owner login. (Native screens on the site's JSON mode, as the
+Rust client has them, stay possible later.)
 
-Cards and texts to match: the web page (`site/switch.php`) and `windows-rust/src/app/ui/dash.rs`. Building and
-publishing the APK needs e14 (the signing key is not in git) and the owner's OK; give him a test build first.
+How (suggested; adjust where the code says otherwise):
+- A new activity (not exported), e.g. `OwnerActivity`, with one WebView, background `#1b1e24` so nothing flashes
+  white. `MainActivity.onAccount`: `owner -> startActivity(Intent(this, OwnerActivity::class.java))` instead of
+  `open(Site.BASE + "/owner")`.
+- Before loading: the app's owner cookie `vr_owner` lives in `Cookies` (`Voice.kt`, an OkHttp `CookieJar`; add a
+  small getter). Put it into `android.webkit.CookieManager` for `Site.BASE`
+  (`"vr_owner=<value>; Path=/; Secure; HttpOnly"`, then `flush()`), then load `Site.BASE + "/owner"`. Use
+  `Site.BASE`, not the live address: debug builds point it at the bench.
+- Settings: JavaScript on (the page's `owner.js` makes end-to-end encrypted room passwords with WebCrypto and signs in
+  owner links), no `addJavascriptInterface`, no file or content access, no extra windows.
+- Navigation: stay inside for `Site.BASE + "/owner"` (its forms post there and redirect back); "Back to the room"
+  and the redirects after "Sign out" (`/`, `/?out=all`) close the screen instead of loading the room page; any other
+  address (e.g. the LiveKit dashboard link) opens in the phone's browser. The back key goes back in the WebView,
+  then closes it.
+- On close: read `vr_owner` back from `CookieManager`. A new value (a new owner password renews it) goes into
+  `Cookies`. If it is gone (Sign out, Sign out on all devices), the app's owner login ends too, the same way
+  `MainActivity.loggedOut()` does.
+- No new permission is needed (INTERNET is there). Nothing that Play Protect reacts to (2.16's lesson): no
+  JavaScript bridge, no downloads, no installs.
+- `main` already holds 2.17-test (the Xperia test, not published, waiting for his result): build on top of it and
+  agree the version name with him (e.g. 2.18-test).
+- Cards and texts need no work: the screen shows the web dashboard (`site/switch.php`) as it is.
+
+Building, signing and testing on the emulator happen on e14 (the signing key is not in git): push your work on a
+branch of its own (e.g. `android-owner-webview`) when the owner agrees; an e14 session then builds a test APK for
+him. Publishing only on his word.
 
 ### 2. Native Rust client: two fixes found, not written
 
