@@ -260,6 +260,68 @@ On Nextcloud since 2026-11-23: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.z
 the same day, after the site change went live, with corrected notes in `README.txt` and the same EXE); the EXE
 inside: `0fcf75cc93fd85867eade6abc4ad2be194f2102592c06072661ba370ccab9084`.
 
+## 0.5.0 (2026-11-23): as the web app, measured
+
+After the owner's test of 0.4.0 on his Windows laptop («its not reactive enough. compare with web app … also
+the birds dont work») and then, with the first fixes in front of him: «i see from here that the ring still isnt
+1:1 like the web app». Written and tested in a cloud session (Linux, the bench, no Windows): what "the same
+as the web app" means is now a checklist with a measurement behind every line, `PARITY.md`. In short:
+
+**Sound**
+- The microphone on Windows: WebRTC took the sound device's own echo canceller, which on Windows records at
+  16 kHz mono. The app's hook got no 48 kHz sound: no ring from your own voice, no birds for your own whistle,
+  Strong not applied, and the others heard 8 kHz of bandwidth. The device's own effects are no longer offered to
+  WebRTC (`VENDOR.md`); it keeps its software canceller, as a browser does.
+- A microphone that does run at 8, 16 or 32 kHz (a headset in hands-free mode) is taken as it is: a rate
+  changer around RNNoise and into the ring.
+- Mic quality counts at once and steps down while the media server rates the connection weak (24 / 48 / 96 to
+  16 / 24 / 48 kbit/s, back 15 s after it is good again), as the page's `adapt()`.
+
+**Rings and birds**
+- The rings run on a clock of their own, 60 looks a second (the owner's choice; the page has 30), no longer
+  whenever a frame happened to be drawn (9 to 20 a second on the bench). The sound is read at the moment it is
+  played, to the sample, as a browser's analyser does.
+- With the same speech in the same room: each bar's average within 0.014 of the page's (a bar is 0 to 1),
+  movement per second 1.03 against 1.02, the two in step (0.90).
+- The ring's picture against the page's canvas with the same bars: 0.7 to 2.9 of 255 apart (0.4.0: 2.7 to 5.8).
+- The whistle rule and the flock with the numbers the page and the Android app got (3 looks, 92 %, -62 dB;
+  3 birds at once, 150 ms apart, 22 at most).
+
+**Look**
+- Every part within 1 px of the page's, dark and light, in eight states (0.4.0: 43 parts off, up to 13 px);
+  tops and heights now within 0.1 px.
+- Painted as the page: the ground with the page's own grain (0.7 of 255 from a browser's), CSS shadows as a
+  browser paints them, letters at the size asked for, set to the quarter pixel, with as much ink as Chromium's,
+  each line on the browser's baseline. The page's picture and the window's laid on each other: 2 to 4.5 of 255
+  apart (0.4.0: 6 to 9).
+- Windows' Calibri gets the heights a browser reads from it. Checked with a font that has Calibri's numbers in
+  Calibri's place: not one pixel differs from the app's own font.
+
+**What the page does and the app did not**
+- No microphone, or no sound device at all, no longer stops the join: you are in the room and hear the others,
+  they see you as muted, and "Enable microphone" (or Unmute) looks for one again without rejoining.
+- The microphone list follows a headset plugged in or out. A microphone that does not open: the one before is
+  opened again, and the page's two sentences say which you are left with.
+- "Link to <room> copied." in the card's message line; someone without a microphone shown as muted; the line
+  between the open Options' head and body.
+
+**Tested** (bench, Linux build; never the live rooms): 23 unit tests (the sound ones run through WebRTC's own
+processing); `test/rusttest.js` 28 of 28; `test/layout.sh` and `test/paintcmp.py`, dark and light;
+`test/ground.sh`; `test/calibri.sh`; the ring comparison and the ring drawing; `test/micrun.sh`: the real
+microphone path on a sound server of the test's own (no hardware): joined without any sound device, enabled after
+one appeared, the list following, a switch, an unplugged microphone picked, with a web visitor as witness for
+what the others see.
+
+**Not tested:** anything on Windows. The EXE of 0.5.0 is not built (the cloud session may not fetch Microsoft's
+SDK without the owner's word; e14 builds it): so no Wine checks, no package. On a real PC: the microphone at its
+own rate (the log must say "echo cancellation Software" and "at 48 kHz"), the ring and the birds from a real
+voice, the look beside the page in his browser (Windows draws letters its own way there), a microphone that is
+there but will not open, the plops and notifications again.
+
+**Not in 0.5.0:** updates from inside the app (next, the owner's plan of 2026-11-23). And one thing a browser
+does by itself: when the sound device in use is unplugged in the middle of a call, the app does not move to
+another one; pick one in Options (the list is current) or rejoin.
+
 ## How it is built
 
 `./build.sh` (both), `./build.sh linux`, `./build.sh windows` (writes `dist/VoiceRoomNative.exe` and `dist/voiceroom-cli.exe`). All tools sit in `~/rust-toolchain`
@@ -450,6 +512,9 @@ The plop itself can be played with Windows' `PlaySound` (`winmm` is linked alrea
 - Microsoft's C runtime, linked in statically, under the Build Tools licence named above.
 - Since 0.4.0: RNNoise in Rust (`nnnoiseless` 0.5.2 with its network, BSD-3-Clause) and its Fourier transform
   packages (MIT or Apache-2.0). `vendor/webrtc-sys` stays under LiveKit's Apache-2.0; the changed files say so.
+- Since 0.5.0: `vendor/epaint` (egui's painter, MIT or Apache-2.0, changed as `VENDOR.md` lists). The ground's
+  grain (`assets/grain-1x.png`, `-2x.png`) is the page's own noise rule as a browser paints it, no third
+  party's picture.
 
 ## Files
 
@@ -465,6 +530,12 @@ The plop itself can be played with Windows' `PlaySound` (`winmm` is linked alrea
   `server/` (the site's side of the dashboard: `owner-app-data.py`, `README.md`; not applied to `site/`)
 - `test/calib.html`, `test/calib.js`, `test/nativecal.sh`, `test/calcmp.py`, `test/measure.py`,
   `test/pagering.js` (the ring, web app against native)
+- Since 0.5.0: `PARITY.md` (what "as the web app" means, line by line), `src/app/levels.rs` (the rings' clock),
+  `src/app/ground.rs`, `src/app/shadow.rs`, `vendor/epaint`, `tools/setup-toolchain.sh`, `test/bench/` (the
+  bench's own scripts, with or without docker), and the checks: `test/reactrun.sh` + `test/ringcmp.py` (ring
+  movement), `test/layout.sh` + `layout.js` + `layoutcmp.py` (where the parts are), `test/paintcmp.py` (how they
+  are painted), `test/ground.sh` + `ground.js` + `groundcmp.py`, `test/calibri.sh`, `test/micrun.sh` +
+  `sound.sh` + `peer.js` (the real microphone path)
 - `src/main.rs` (commands, join, encryption, microphone), `src/api.rs` (`join.php`), `src/keys.rs` (key
   derivation, with the server's vectors as tests), `src/meter.rs` (loudness and test tones)
 - `test/rusttest.js`, `test/leakscan.js`, `test/sinescan.py`, `test/coarse.py`, `test/prep.sh`,
@@ -480,10 +551,10 @@ Nothing is committed. Test aids in the program: `--test-wrong-key`, `--test-no-e
 
 ## Suggested next steps
 
-1. The owner tests 0.4.0 on his Windows PC: the ring against the web app's, Strong and the volume, the echo
-   test, the icon with its notifications, the plops, the birds.
-2. His first look at the dashboard in the app against the live site (the signed-in answer was only checked on
-   the bench and in a dry run on the server). `site/switch.php` waits for a commit, and the security page
-   (the other session's) may want a line about this data interface.
-3. His answer on the window's frame (the title bar in the app's dark, or a frame drawn by the app).
-4. Updates from inside the app, then replace the WebView2 app.
+1. e14 builds the Windows EXE of 0.5.0, runs the unit tests' Windows build and the checks under Wine, packages
+   it and puts it on Nextcloud (`HANDOFF.md`).
+2. The owner tests 0.5.0 on his Windows PC, the page beside it: the rings, his own ring and the birds from his
+   voice, Strong, the look. His log answers the open "PC" points of `PARITY.md`.
+3. Updates from inside the app (his plan of 2026-11-23), then replace the WebView2 app.
+4. Still open from before: his answer on the window's frame; `site/switch.php` waits for a commit; the page's
+   rings at 60 looks a second too, if he wants the two at the same pace again.

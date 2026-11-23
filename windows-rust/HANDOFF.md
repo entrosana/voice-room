@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-23
+# Voice Room native (Rust): handoff, 2026-11-23 (0.5.0)
 
 A Voice Room client without any browser engine: LiveKit's Rust SDK with WebRTC compiled in, a window drawn
 with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.entrosana.com) and is meant
@@ -15,19 +15,20 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
 - Set up the tools with `tools/setup-toolchain.sh` (Linux build and tests) or `tools/setup-toolchain.sh windows`
   (Windows cross build: its first run downloads Microsoft's C runtime and SDK, i.e. accepts Microsoft's licence:
   ask the owner first). The first build also downloads LiveKit's prebuilt WebRTC from GitHub.
-- You can: write both fixes below, build for Linux, run `cargo test --bin voiceroom` (the sound tests run through
-  WebRTC's own processing without any sound device), and commit to `native-rust`. Push when the owner says so.
-- You cannot from here, and must not try: deploy or touch the live site, or join a live room. The bench needs
-  docker and Chrome (Playwright); if the container has neither, leave the bench runs, the Wine checks, the
-  Windows package and its upload to a session on e14, and say so in your report.
+- You can: change the code, build for Linux, run `cargo test --bin voiceroom` (the sound tests run through
+  WebRTC's own processing without any sound device), run the bench (below; without docker it takes a
+  `livekit-server` binary in `LK_BIN`), and commit. Push when the owner says so.
+- You cannot from here, and must not try: deploy or touch the live site, or join a live room. The Windows EXE,
+  the Wine checks, the package and its upload stay with a session on e14 unless the owner allows the Windows
+  build here; say so in your report.
 - The window can be tested without a screen: `xvfb-run` (installed by the setup script) and `test/drive.sh`.
 
 ## Where things stand
 
-- **Code:** this folder, on branch `native-rust` of github.com/entrosana/voice-room (pushed 2026-11-23, based
-  on `origin/main` 2881b95). Version 0.4.0, plus two test aids added after the 0.4.0 package
-  (`VOICEROOM_LEVELS_LOG`, `VOICEROOM_FRAME_LOG`, see below).
-- **What the owner has:** `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
+- **Code:** version 0.5.0, in this folder. Written in a cloud session on 2026-11-23 on top of `native-rust`
+  (b40cd80), as commits on the session's branch `sygnif-agent/loving-cannon-jp5qxu`; they reach GitHub when the
+  owner says push. Nothing of it is deployed anywhere, and no live room was joined.
+- **What the owner has:** still 0.4.0: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
   `cf2e4e7ebce3e34393ad3d71b0bdb0a0931ccc67c798cdca7e5e68b194c7a22d`, EXE inside
   `0fcf75cc93fd85867eade6abc4ad2be194f2102592c06072661ba370ccab9084`). He unzips inside his Nextcloud folder, so
   the app's log syncs back: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64/voiceroom-native-log.txt`.
@@ -37,90 +38,70 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
   `server/owner-app-data.py` reproduces the change.
 - **His verdict on 0.4.0** (his Windows laptop, Intel Smart Sound microphone array), verbatim: «its not reactive
   enough. compare with web app. its more reactive than the rust version. also the birds dont work. only on
-  xiamoi phone they happen». Before that: «the voice pattern should render equally to web app».
+  xiamoi phone they happen». Before that: «the voice pattern should render equally to web app». During the work
+  on 0.5.0: «i see from here that the ring still isnt 1:1 like the web app», and on the rings' pace
+  «60 looks a second». On the version: «the endproduct of the tested rust app will be 0.5».
 
-Two problems are open. Both causes are found; neither fix is written yet.
+## What 0.5.0 is
 
-## 1. Birds and your own ring on Windows: the microphone runs at 16 kHz
+The definition of done is `PARITY.md`: eleven lines, each with how it is checked and where it stands. What was
+changed and measured: `RESULT.md`, section 0.5.0. The two problems of 0.4.0 and what became of them:
 
-**Evidence, his log** (0.4.0, three joins, the same each time):
+1. **Birds and your own ring on Windows.** His log said "echo cancellation Hardware": WebRTC took Windows' own
+   echo canceller, which records at 16 kHz mono, so the app's hook got no 48 kHz sound. Fixed in
+   `vendor/webrtc-sys/src/adm_proxy.cpp` (the device's own effects are never offered to WebRTC) and
+   `src/app/audio.rs` (8, 16 and 32 kHz microphones are taken as they are). Proven on the bench with a real
+   recording path on Linux, **not on Windows**.
+2. **The rings moved less than the web app's.** They were updated only when a frame was drawn. Now a clock of
+   their own (`src/app/levels.rs`), 60 looks a second, the sound read at the moment it is played. Measured
+   against the page with the same speech: `PARITY.md`, line 1.
 
-    sound processing: echo cancellation Hardware, gain control Software, noise suppression Software
-    (audio_device_core_win.cc:2350): Playout must be started before recording when using the built-in AEC
-    (audio_device_core_win.cc:3358): Attempt to set Windows AEC with recording already initialized
+Beyond those two: the look to the pixel (layout, ground, shadows, letters), mic quality during a call, the room
+without a microphone. All in `PARITY.md`.
 
-**Cause.** WebRTC's voice engine switches to the device's built-in echo canceller whenever
-`BuiltInAECIsAvailable()` is true and echo cancellation is asked for, and turns its own software canceller off.
-On Windows that is the Voice Capture DMO, which records 16 kHz mono (WebRTC's `audio_device_core_win`). LiveKit's
-`configure_audio_processing` (with `prefer_hardware_processing` false) switches it off before the join, but the
-voice engine switches it on again when the track is published; the "already initialized" lines are the later
-attempts. (`active_aec_type()` only reports that a hardware canceller is *available*, not that it is used.)
+## What e14 has to do for the 0.5.0 package
 
-**Consequences.**
-- WebRTC's audio processing, and with it the app's capture hook (`src/app/audio.rs`), runs at 16 kHz. The hook
-  only takes 48 kHz pieces, so no samples of your own microphone reach the app: your own ring falls back to
-  loudness only (`Meter::own` in `ui.rs`), your own whistles never reach the bird test, and Strong noise
-  suppression is not applied (with Strong on it would log "needs 48 kHz from the sound engine").
-- The others hear the app at 16 kHz (8 kHz of audio bandwidth). Chrome never uses that DMO: the web app sends 48 kHz.
-- Not known: whether birds for *other* people work on his PC (on the bench they do, Linux and the EXE under Wine).
+The cloud session could not build the Windows EXE (that needs Microsoft's SDK, i.e. the owner's word, and it
+has no Wine). On e14, from a worktree of this branch:
 
-**Fix (planned).**
-1. `vendor/webrtc-sys/src/adm_proxy.cpp`: `BuiltInAECIsAvailable`, `BuiltInAGCIsAvailable`,
-   `BuiltInNSIsAvailable` return false and `EnableBuiltIn*(true)` returns -1, so WebRTC keeps its software AEC3,
-   as Chrome does, and records at the device's own rate. Add the change to `VENDOR.md`. His next log should
-   then say "echo cancellation Software" and have no "built-in AEC" lines.
-2. `src/app/audio.rs`: accept 8, 16 and 32 kHz pieces too (Bluetooth headsets in hands-free mode record at
-   16 kHz): a small polyphase resampler to 48 kHz for the own-sound tail and around RNNoise (up, denoise, down);
-   log the rate once. Unit test like `the_hook_runs_inside_webrtc`, with the stand-alone APM at 16000 Hz.
+1. `source ~/rust-toolchain/env.sh && ./build.sh` (Linux and Windows release builds; `Cargo.lock` now has
+   `vendor/epaint` beside `vendor/webrtc-sys`).
+2. `cargo test --bin voiceroom` (23), then the Windows build of the tests under Wine (the commands under "Build").
+3. The bench checks with the Linux build: `test/rusttest.js`, `test/layout.sh dark` and `light` with
+   `test/paintcmp.py`, `test/ground.sh`, `test/calibri.sh`, `test/reactrun.sh`. **Not `test/micrun.sh` on e14**:
+   it starts a sound server; it refuses where a real one runs, and e14's carries call audio.
+4. The EXE under Wine, as for 0.4.0: the window is drawn, a join in the bench room with the test tone, Strong,
+   the dashboard, quit from the icon's menu. New to look at: the window beside the page's picture
+   (`VOICEROOM_SHOT`), and a join with `VOICEROOM_TEST_NO_MIC=1` (the red line and "Enable microphone").
+5. Package as 0.4.0 was (`voiceroom-0.5.0-windows-x64.zip` with `README.txt`), Nextcloud, checksum compared
+   after the upload. Ask the owner before anything goes to the live site; nothing in 0.5.0 needs it.
 
-## 2. The rings move less than the web app's: they update only when a frame is drawn
+## What to read in his next log (0.5.0 on his PC)
 
-**Measurement** (`test/reactivity.js` and `test/compare.py`, bench, Linux release build under Xvfb): a browser
-"talker" plays recorded speech as its microphone; the web app (browser) and the native app listen in the same
-room and log every update of the talker's ring.
-
-| | updates in the window | interval median / p90 | level mean / sd | change per second |
-|---|---|---|---|---|
-| web app | 574 | 34.0 / 53.0 ms | 0.524 / 0.141 | 0.836 |
-| native 0.4.0 | 189 | 110.0 / 152.0 ms | 0.598 / 0.112 | 0.317 |
-
-Same movement otherwise: correlation 0.782 (best with the native series 90 ms earlier). `VOICEROOM_FRAME_LOG=1`
-in the same run: 8 to 10 frames a second, 34 to 50 ms of work per frame on average, up to 89 ms.
-
-**Cause.** `levels()` in `ui.rs` runs inside drawing, and a frame is only asked for 33 ms after the previous one
-(`request_repaint_after(33 ms)`), so the update rate is 33 ms plus the frame's own time (plus, on Windows, the
-wait for the screen's refresh). On the bench a frame costs 35 to 50 ms in Mesa's software OpenGL, hence ~9 updates
-a second. On his GPU a frame is surely cheaper, so the gap is smaller there, but the cadence stays tied to
-drawing and uneven. Not measured on Windows.
-
-**Fix (planned).**
-1. Compute the meters (and the whistle test) on their own 30 Hz clock, independent of drawing: e.g. a
-   `tokio::time::interval` of 33.3 ms in the room thread, results in shared state the window only draws.
-2. While in a room, ask for frames continuously (`ctx.request_repaint()`; vsync paces it, as rAF does for the page).
-3. Find what makes a frame cost 35 to 50 ms on the bench: switch parts off one by one (the full-window grain
-   texture, the three background glows, the row shadows, the ring glow: 4 capsules per bar, 40 bars per ring).
-4. Rerun `test/reactivity.js`: the target is an interval median near 34 ms and a change per second near the
-   web's.
-
-Then version 0.4.1: build, unit tests (also the Windows test EXE under Wine), `test/rusttest.js`, the Wine checks,
-package, Nextcloud, and ask him for the new log.
+- `sound processing: echo cancellation Software, …` and no "built-in AEC" lines: Windows' 16 kHz canceller is out.
+- `the microphone's sound comes from the sound engine at 48 kHz` (or "at 16 kHz" with a hands-free headset: fine
+  too now), then `the microphone delivers sound`.
+- At leaving: `rings: … looks a second, …`: near 60 looks, and how many of them a frame showed.
+- If Calibri differs from its twin: `the system's font: heights [...] read as a browser reads them, [...]`.
+- Then his eye: his own ring and the birds from his voice, the rings beside the page's, the look beside the page.
 
 ## Build
 
     tools/setup-toolchain.sh windows      # once, on a machine that is not e14
     source ~/rust-toolchain/env.sh        # Rust 1.100 + windows-msvc target, LLVM 21, cargo-xwin
     ./build.sh                            # Linux and Windows release builds into dist/ (+ SHA256SUMS.txt)
-    cargo test --bin voiceroom            # unit tests (10)
+    cargo test --bin voiceroom            # unit tests (23)
     cargo xwin test --release --target x86_64-pc-windows-msvc --bin voiceroom --no-run
     ~/rust-toolchain/bin/wine-vr target/x86_64-pc-windows-msvc/release/build/voiceroom/*/out/voiceroom-*.exe   # e14's Wine
 
-The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is compiled from here
-(`[patch.crates-io]` in `Cargo.toml`).
+The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` and `vendor/epaint` are compiled from
+here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`).
 
 ## Test (the bench only, never the live rooms)
 
-- `test/bench/`: the bench's scripts (a throwaway LiveKit dev server in docker `vr-rooms` plus the site's real PHP
-  under `php -S` on :8790; needs docker, PHP 8 and Chrome via Playwright). `test/bench/setup.sh` (once),
+- `test/bench/`: the bench's scripts (a throwaway LiveKit dev server, in docker `vr-rooms` or, with `LK_BIN`
+  set to a `livekit-server` binary, without docker; plus the site's real PHP under `php -S` on :8790; needs PHP 8
+  and Chrome via Playwright). `test/bench/setup.sh` (once),
   `python3 test/bench/make-tones.py`, then before each test run `test/prep.sh` (resets the fixture: main password `mainpass`, owner Boss / `ownerpass`,
   logins Anna / `annapw` and Ben / `benpw`, rooms Games `gamespw` and Lounge). `sync.sh` copies the site from
   this repository and the LiveKit browser SDK 2.22.2 (e14's copy, else fetched once from jsdelivr).
@@ -130,15 +111,22 @@ The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is comp
   `node_modules` with Playwright.
 - Scripts: `rusttest.js` (console tool, 28 checks, incl. encryption both ways), `leakscan.js` + `sinescan.py`
   (no clean audio without the key), `drive.sh` (clicks and types in the real window on a virtual display, also the
-  EXE under Wine), `reactivity.js` + `compare.py` (ring movement against the web app), `calib.html`,
-  `nativecal.sh`, `calcmp.py` (ring drawing against the web's canvas), `pagering.js`, `pagecmp.js`, `sse.py`.
+  EXE under Wine), `reactrun.sh` (one run of `reactivity.js` + `compare.py`; `ringcmp.py` bar by bar: ring
+  movement against the web app; `RATE=48000` puts the page's sound engine at the app's rate), `calib.html`,
+  `nativecal.sh`, `calcmp.py` (ring drawing against the web's canvas), `layout.sh` (where the parts are, eight
+  states, `layoutcmp.py`), `paintcmp.py` (how they are painted), `ground.sh` (the bare ground against a
+  browser's), `calibri.sh` (Windows' font numbers), `micrun.sh` with `sound.sh` and `peer.js` (the real
+  microphone path, containers only), `pagering.js`, `pagecmp.js`, `sse.py`.
 - Test aids in the app (environment): `VOICEROOM_SITE`, `VOICEROOM_DATA`, `VOICEROOM_TEST_TONE=1` (no sound
   device at all), `VOICEROOM_AUTOJOIN`, `VOICEROOM_LOGIN`, `VOICEROOM_OPEN`, `VOICEROOM_SHOT` / `_SHOT_AT`,
   `VOICEROOM_SCALE`, `VOICEROOM_HEIGHT`, `VOICEROOM_RING_TEST`, `VOICEROOM_PLAYOUT_LOG`,
-  `VOICEROOM_LEVELS_LOG=file`, `VOICEROOM_FRAME_LOG`, `VOICEROOM_EVENTS`, `VOICEROOM_NO_TRAY`, `VOICEROOM_MULTI`
-  (`src/app/main.rs` lists them).
-- With `VOICEROOM_TEST_TONE=1` your own ring is fed by the tone, not by the capture hook: the bench never ran
-  the hook in a real call. That is how problem 1 stayed hidden.
+  `VOICEROOM_LEVELS_LOG=file`, `VOICEROOM_FRAME_LOG`, `VOICEROOM_EVENTS`, `VOICEROOM_NO_TRAY`, `VOICEROOM_MULTI`,
+  `VOICEROOM_BOXES=file`, `VOICEROOM_GROUND_TEST`, `VOICEROOM_SENT_LOG`, `VOICEROOM_TEST_LINK`,
+  `VOICEROOM_TEST_NO_MIC` (`src/app/main.rs` lists them).
+- With `VOICEROOM_TEST_TONE=1` your own ring is fed by the tone, not by the capture hook. That is how problem 1
+  stayed hidden in 0.4.0. `test/micrun.sh` runs the hook in a real call (a microphone fed from a file).
+- `WINDIR=folder` with `Fonts/calibri.ttf` in it makes the Linux build take that file as the system's Calibri
+  (`test/calibri.sh` does it with Calibri's numbers).
 
 ## Rules the owner set (still in force)
 
@@ -153,10 +141,23 @@ The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is comp
 - Secrets only in `pass`. Single-file deploys: rsync to a temporary name, compare md5, `php -l`, then `mv`;
   never pipe a file through `ssh -n`.
 
-## Also open
+## Also open, and what the owner queued (2026-11-23)
 
-- His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
-  draws itself.
-- Whether to commit the live `site/switch.php` on `main`.
-- The security page (the other session's) may want a line about the dashboard's data mode.
-- Updates from inside the app.
+1. **Updates from inside the apps** (next, his raw plan to be refined; nothing of it is in 0.5.0): the app only
+   says that an update exists, download and install start with a tap or click. Android: a version file on the
+   site, the one-time permission asked for at that moment with a button to the right settings page, the request
+   remembered across a restart, progress, checksum, Android's same-key rule; Windows: download on the click, the
+   new EXE's signature checked against a public key built into the app, swap and restart, not during a call. And:
+   «also make sure the updates will be synced automatically». Found so far: `android/.../Updater.kt` already has
+   the version file (`download/version.json`), the download with progress, the SHA-256 check, PackageInstaller
+   and the permission page. The version file and anything else on the site is a deploy: his word first.
+2. **Android app, after that:** «it zoomes out when i open options. that shouldnt be. keep original view».
+3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
+   draws itself.
+4. Whether to commit the live `site/switch.php` on `main`.
+5. The security page (the other session's) may want a line about the dashboard's data mode.
+6. The page's rings at 60 looks a second too, if the two are to have the same pace again (`PARITY.md`, last
+   paragraph); the page's quicker whistle rule is not live yet.
+7. A sound device unplugged in the middle of a call: the app does not move to another by itself as a browser
+   does (the microphone list in Options is current; LiveKit's Rust layer offers no way to pick "the system's
+   default" again, so this needs one more hook in `vendor/webrtc-sys`).
