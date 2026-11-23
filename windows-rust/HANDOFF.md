@@ -1,4 +1,21 @@
-# Voice Room native (Rust): handoff, 2026-11-23 (0.5.1)
+# Voice Room native (Rust): handoff, 2026-11-23 (0.5.1, then 0.5.4 from e14)
+
+> **Newer than the sections below (e14, 2026-11-23 evening).** The app is on the room page: "Get the app:
+> Android · Windows · Windows native", live since 18:10 (0.5.0) and now **0.5.4** (20:36), each on the owner's
+> word. 0.5.1 is this branch's 886ee58, built on e14. Then, on e14:
+> - **0.5.2: the microphone raw, as Chrome records it.** His 0.5.1 on his laptop still had no birds, while the
+>   web app in Chrome had them. Cause, confirmed: with Windows' "audio enhancements" off for his Intel Smart
+>   Sound microphone array, 0.5.1 had birds. That is the driver's own noise filter taking the whistle out.
+>   Chrome asks for the raw stream (`AudioCategory_Communications` + `AUDCLNT_STREAMOPTIONS_RAW`); WebRTC's
+>   Windows module never does. `vendor/webrtc-sys/src/voiceroom_raw_mic.cpp` + `adm_proxy.cpp` now record
+>   raw whenever the device offers it, else the old way (`VENDOR.md`). His log says which, after joining and
+>   at leaving. Not yet confirmed on his laptop.
+> - **The logo's broken outer ring in rust** (`widgets::RUST`, #C26A48, from his swatch): the window's mark.
+> - **0.5.3: the owner dashboard with titles only**, the general login list folded (`dash.rs`), as the page
+>   (`site/switch.php` on main, live 20:22).
+> - **0.5.4: the icon is the web app's**, unchanged (`assets/icon.py`): he had the amber dot taken away.
+> Checks for each: unit tests on Linux and under Wine, `rusttest.js` 28/28 and `leakscan.js` with the EXE
+> under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word.
 
 A Voice Room client without any browser engine: LiveKit's Rust SDK with WebRTC compiled in, a window drawn
 with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.entrosana.com) and is meant

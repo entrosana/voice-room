@@ -61,21 +61,8 @@ for name in ('Carlito-Regular.ttf', 'Carlito-Bold.ttf'):
     cand = os.path.expanduser(os.path.join('~/.local/share/fonts', name))
     shutil.copyfile(cand if os.path.exists(cand) else found, os.path.join(HERE, 'fonts', name))
 
-# the app icon: the current one plus an amber dot at the lower right (dark rim around it)
-sizes = (16, 20, 24, 32, 40, 48, 64, 128, 256)
-pngs = []
-for s in sizes:
-    im = Image.open(os.path.join(REPO, 'assets', f'voice-room-round-{s}.png')).convert('RGBA')
-    big = im.resize((s * 8, s * 8), Image.LANCZOS)
-    d = ImageDraw.Draw(big)
-    r = (0.19 if s <= 48 else 0.15) * s * 8   # radius of the dot: bolder on the small sizes, where it must still read
-    cx = cy = s * 8 - r - 0.02 * s * 8
-    rim = 0.055 * s * 8
-    d.ellipse((cx - r - rim, cy - r - rim, cx + r + rim, cy + r + rim), fill=(27, 30, 36, 255))
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=(217, 164, 65, 255))
-    out = big.resize((s, s), Image.LANCZOS)
-    p = os.path.join(HERE, 'icons', f'app-{s}.png'); out.save(p); pngs.append(p)
-subprocess.run(['convert', *pngs, os.path.join(HERE, '..', 'res', 'voiceroom-native.ico')], check=True)
+# the app icon: the same as the current Windows app's (icon.py)
+subprocess.run([sys.executable, '-I', os.path.join(HERE, 'icon.py')], check=True)
 # the room's two sounds, the owner's own files: a plop when someone joins, the same backwards when someone leaves
 for name in ('plopp-join.wav', 'plopp-leave.wav'):
     shutil.copyfile(os.path.join(REPO, 'site', name), os.path.join(HERE, name))
