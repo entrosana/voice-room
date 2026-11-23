@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.media.SoundPool
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -397,6 +398,18 @@ class VoiceService : LifecycleService() {
                     javaAudioDeviceModuleCustomizer = { b ->
                         b.setUseHardwareAcousticEchoCanceler(false)
                         b.setUseHardwareNoiseSuppressor(false)
+                        // 2.17 test (owner 2026-11-23, a Sony Xperia: no whistle birds on the loudspeaker, birds with
+                        // the earpiece, noise suppression Off). LiveKit records with the call source
+                        // (VOICE_COMMUNICATION); on the loudspeaker some phones process that themselves, beyond what
+                        // the app can switch off, and take a whistle out like feedback. With noise suppression Off the
+                        // microphone is recorded with the speech-recognition source instead, which Android's
+                        // compatibility rules keep without noise reduction and without gain control. WebRTC's own echo
+                        // canceller stays on; the phone's own echo handling on the loudspeaker is then gone. Chosen
+                        // when the room is joined: switching to Off counts from the next join.
+                        if (ns == NoiseMode.OFF) {
+                            b.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                            Log.i(TAG, "microphone: speech-recognition source (noise suppression Off)")
+                        }
                         // runs after the SDK's own setup, so the seal is the one callback on the microphone
                         if (s != null) b.setAudioBufferCallback(s)
                     },

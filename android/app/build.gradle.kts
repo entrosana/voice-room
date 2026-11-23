@@ -17,8 +17,8 @@ android {
         applicationId = "com.entrosana.voiceroom"
         minSdk = 26
         targetSdk = 34
-        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 18         // 1 browser wrapper, 2+ native; same key, so each installs over the last
-        versionName = "2.16"
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 19         // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        versionName = "2.17-test"
         // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
         // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
         buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")
