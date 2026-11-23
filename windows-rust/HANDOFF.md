@@ -68,7 +68,7 @@ has no Wine). On e14, from a worktree of this branch:
    `vendor/epaint` beside `vendor/webrtc-sys`).
 2. `cargo test --bin voiceroom` (23), then the Windows build of the tests under Wine (the commands under "Build").
 3. The bench checks with the Linux build: `test/rusttest.js`, `test/layout.sh dark` and `light` with
-   `test/paintcmp.py`, `test/ground.sh`, `test/calibri.sh`, `test/reactrun.sh`. **Not `test/micrun.sh` on e14**:
+   `test/paintcmp.py`, `test/ground.sh`, `test/calibri.sh`, `test/speakrow.sh`, `test/reactrun.sh`. **Not `test/micrun.sh` on e14**:
    it starts a sound server; it refuses where a real one runs, and e14's carries call audio.
 4. The EXE under Wine, as for 0.4.0: the window is drawn, a join in the bench room with the test tone, Strong,
    the dashboard, quit from the icon's menu. New to look at: the window beside the page's picture
@@ -115,7 +115,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
   movement against the web app; `RATE=48000` puts the page's sound engine at the app's rate), `calib.html`,
   `nativecal.sh`, `calcmp.py` (ring drawing against the web's canvas), `layout.sh` (where the parts are, eight
   states, `layoutcmp.py`), `paintcmp.py` (how they are painted), `ground.sh` (the bare ground against a
-  browser's), `calibri.sh` (Windows' font numbers), `micrun.sh` with `sound.sh` and `peer.js` (the real
+  browser's), `speakrow.sh` (the lit row of a speaker), `calibri.sh` (Windows' font numbers), `micrun.sh` with `sound.sh` and `peer.js` (the real
   microphone path, containers only), `pagering.js`, `pagecmp.js`, `sse.py`.
 - Test aids in the app (environment): `VOICEROOM_SITE`, `VOICEROOM_DATA`, `VOICEROOM_TEST_TONE=1` (no sound
   device at all), `VOICEROOM_AUTOJOIN`, `VOICEROOM_LOGIN`, `VOICEROOM_OPEN`, `VOICEROOM_SHOT` / `_SHOT_AT`,
@@ -143,15 +143,18 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 
 ## Also open, and what the owner queued (2026-11-23)
 
-1. **Updates from inside the apps** (next, his raw plan to be refined; nothing of it is in 0.5.0): the app only
-   says that an update exists, download and install start with a tap or click. Android: a version file on the
-   site, the one-time permission asked for at that moment with a button to the right settings page, the request
-   remembered across a restart, progress, checksum, Android's same-key rule; Windows: download on the click, the
-   new EXE's signature checked against a public key built into the app, swap and restart, not during a call. And:
-   «also make sure the updates will be synced automatically». Found so far: `android/.../Updater.kt` already has
-   the version file (`download/version.json`), the download with progress, the SHA-256 check, PackageInstaller
-   and the permission page. The version file and anything else on the site is a deploy: his word first.
+1. **Updates from inside the apps** (next; nothing of it is in 0.5.0): his raw plan, refined, is `UPDATES.md`
+   at the repository's top. In short: Android has most of it already (`android/.../Updater.kt`); what changes
+   there is the permission step going on by itself, one tap on Android 12 and later, clearer failures. Windows:
+   the updater goes into the Rust app, with a signed version file. No new file on the site. Found on the way:
+   from 2027 Google wants the developer of an app from outside the store registered, or updates fail on
+   certified phones: only the owner can register. And: «also make sure the updates will be synced
+   automatically» (read as: the apps look by themselves, the publish scripts write the version files).
 2. **Android app, after that:** «it zoomes out when i open options. that shouldnt be. keep original view».
+   Not found from here: the Android app on GitHub (2.13) has no code that scales the screen, and it is not the
+   build on his phone (that one has birds; it is e14's uncommitted work). The web page does not overflow
+   sideways at phone widths with Options open (360, 393 and 320 px, also with long microphone names), which
+   would make a browser zoom out. To be looked at on e14, with his word on what exactly he sees.
 3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
    draws itself.
 4. Whether to commit the live `site/switch.php` on `main`.

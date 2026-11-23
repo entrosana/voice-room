@@ -307,7 +307,8 @@ as the web app" means is now a checklist with a measurement behind every line, `
 
 **Tested** (bench, Linux build; never the live rooms): 23 unit tests (the sound ones run through WebRTC's own
 processing); `test/rusttest.js` 28 of 28; `test/layout.sh` and `test/paintcmp.py`, dark and light;
-`test/ground.sh`; `test/calibri.sh`; the ring comparison and the ring drawing; `test/micrun.sh`: the real
+`test/ground.sh`; `test/calibri.sh`; `test/speakrow.sh` (the lit row of someone speaking, within 2 of 255 of
+the page's); the ring comparison and the ring drawing; `test/micrun.sh`: the real
 microphone path on a sound server of the test's own (no hardware): joined without any sound device, enabled after
 one appeared, the list following, a switch, an unplugged microphone picked, with a web visitor as witness for
 what the others see.
@@ -534,7 +535,8 @@ The plop itself can be played with Windows' `PlaySound` (`winmm` is linked alrea
   `src/app/ground.rs`, `src/app/shadow.rs`, `vendor/epaint`, `tools/setup-toolchain.sh`, `test/bench/` (the
   bench's own scripts, with or without docker), and the checks: `test/reactrun.sh` + `test/ringcmp.py` (ring
   movement), `test/layout.sh` + `layout.js` + `layoutcmp.py` (where the parts are), `test/paintcmp.py` (how they
-  are painted), `test/ground.sh` + `ground.js` + `groundcmp.py`, `test/calibri.sh`, `test/micrun.sh` +
+  are painted), `test/ground.sh` + `ground.js` + `groundcmp.py`, `test/speakrow.sh` + `speakrow.js` + `speakcmp.py`,
+  `test/calibri.sh`, `test/micrun.sh` +
   `sound.sh` + `peer.js` (the real microphone path)
 - `src/main.rs` (commands, join, encryption, microphone), `src/api.rs` (`join.php`), `src/keys.rs` (key
   derivation, with the server's vectors as tests), `src/meter.rs` (loudness and test tones)
@@ -555,6 +557,7 @@ Nothing is committed. Test aids in the program: `--test-wrong-key`, `--test-no-e
    it and puts it on Nextcloud (`HANDOFF.md`).
 2. The owner tests 0.5.0 on his Windows PC, the page beside it: the rings, his own ring and the birds from his
    voice, Strong, the look. His log answers the open "PC" points of `PARITY.md`.
-3. Updates from inside the app (his plan of 2026-11-23), then replace the WebView2 app.
+3. Updates from inside the app (his plan of 2026-11-23, refined in `UPDATES.md` at the repository's top), then
+   replace the WebView2 app.
 4. Still open from before: his answer on the window's frame; `site/switch.php` waits for a commit; the page's
    rings at 60 looks a second too, if he wants the two at the same pace again.
