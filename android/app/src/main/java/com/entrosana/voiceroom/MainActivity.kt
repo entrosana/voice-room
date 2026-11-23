@@ -270,6 +270,7 @@ class MainActivity : AppCompatActivity() {
         // foldable, split screen) and, since 2.16, draws the page a little smaller when it is slightly taller
         // than the screen, so it scrolls only when it must.
         fit = findViewById(R.id.fit)
+        fit.folding = findViewById(R.id.optsBody) // open Options do not make the page smaller: it scrolls
         ViewCompat.setOnApplyWindowInsetsListener(page) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())

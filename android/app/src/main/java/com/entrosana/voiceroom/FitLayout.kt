@@ -23,6 +23,12 @@ import kotlin.math.roundToInt
  * The keyboard does not count as missing room: the page keeps its size while you type and scrolls
  * under the keyboard, it does not shrink each time the keyboard comes up ([keyboard], MainActivity).
  *
+ * Nor does a part that folds open on the page ([folding]: Options) count for the size: the page is as
+ * large with Options open as with them folded, and scrolls for what they add (owner 2026-11-23: «it
+ * zoomes out when i open options. that shouldnt be. keep original view»). Until 2.17 opening Options
+ * made the page taller than the screen, so the whole page was drawn smaller at that moment, and larger
+ * again when they were folded.
+ *
  * Measured on e14's emulator (2026-11-23), the join page before logging in, the tallest the app shows
  * on its own: drawn at 0.90 on a 392 x 850 dp phone (it scrolled 80 dp until 2.15), 0.85 on 360 x 800 dp,
  * 0.96 on 411 x 891 dp, 0.77 on a 16:9 phone of 411 x 731 dp; nothing scrolls on any of them. Logged in,
@@ -43,6 +49,25 @@ class FitLayout @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
      *  on the screen than its own width and height say (RoomPicker, BirdsView). */
     var scale = 1f
         private set
+
+    /** A part of the page that folds open and shut (Options' body). Its height is left out when the page's
+     *  size is chosen: opening it never makes the page smaller. */
+    var folding: View? = null
+        set(v) {
+            if (field !== v) {
+                field = v
+                requestLayout()
+            }
+        }
+
+    /** How much of the column's height the folding part takes as it was just measured: its own height and
+     *  its margins (Options' body sits 12dp up into its head and keeps 18dp under it). 0 while it is folded. */
+    private fun unfolded(): Int {
+        val v = folding ?: return 0
+        if (v.visibility == View.GONE) return 0
+        val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+        return (v.measuredHeight + (lp?.topMargin ?: 0) + (lp?.bottomMargin ?: 0)).coerceAtLeast(0)
+    }
 
     /** How far the keyboard reaches above the navigation bar, px. */
     var keyboard = 0
@@ -80,24 +105,10 @@ class FitLayout @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         }
         // the scroll view asks how tall the page wants to be; the size it passes along is the room it has
         val room = MeasureSpec.getSize(heightMeasureSpec) + keyboard
-        var s = 1f
-        var h = natural(col, w, 1f)
-        if (room > 0 && h > room) {
-            // at this size it fits for certain: drawn smaller the column is wider, so never taller
-            s = (room.toFloat() / h).coerceAtLeast(FLOOR)
-            h = natural(col, w, s)
-            // the wider column may be shorter: then a little less shrinking does it. Taken only if it still fits.
-            val s2 = (room.toFloat() / h).coerceIn(s, 1f)
-            if (s2 > s + 0.004f) {
-                val h2 = natural(col, w, s2)
-                if (h2 * s2 <= room) {
-                    s = s2
-                    h = h2
-                } else {
-                    h = natural(col, w, s) // back to the size that fits
-                }
-            }
-        }
+        // the size is chosen for the page with its folding part shut; with it open the page keeps that
+        // size and is as tall as it then is: the scroll view scrolls for the rest
+        val s = fitScale(room, FLOOR) { at -> natural(col, w, at) - unfolded() }
+        val h = natural(col, w, s)
         scale = s
         setMeasuredDimension(w, ceil(h * s).toInt())
     }
@@ -111,4 +122,20 @@ class FitLayout @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
         col.scaleX = scale
         col.scaleY = scale
     }
+}
+
+
+/**
+ * How much smaller a page is drawn so that it fits: 1 when it fits as it is, else down to [floor].
+ * [room]: how tall the screen's room for the page is (0: not known, no shrinking). [tall]: how tall the
+ * page is at a size; drawn smaller it is laid out wider, so it is never taller at a smaller size.
+ */
+internal fun fitScale(room: Int, floor: Float, tall: (Float) -> Int): Float {
+    val h = tall(1f)
+    if (room <= 0 || h <= room) return 1f
+    // at this size it fits for certain (or the floor is reached)
+    val s = (room.toFloat() / h).coerceAtLeast(floor)
+    // the wider column may be shorter: then a little less shrinking does it. Taken only if it still fits.
+    val s2 = (room.toFloat() / tall(s)).coerceIn(s, 1f)
+    return if (s2 > s + 0.004f && tall(s2) * s2 <= room) s2 else s
 }
