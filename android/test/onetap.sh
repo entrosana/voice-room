@@ -58,9 +58,13 @@ printf '{"versionCode": %s, "versionName": "%s", "apk": "VoiceRoom.apk", "sha256
 # ---- eyes and a finger
 dsh() { adb -s "$dev" shell "$@" | tr -d '\r'; } # a command on the emulator
 dump() {
-  dsh uiautomator dump /sdcard/vr-ui.xml >/dev/null 2>&1 || true; adb -s "$dev" exec-out cat /sdcard/vr-ui.xml > "$out/ui.xml" 2>/dev/null || true
-  # a slow emulator's "... isn't responding" in front of everything: Wait (not one of the test's taps)
-  if grep -q 'resource-id="android:id/aerr_wait"' "$out/ui.xml" 2>/dev/null; then dsh input tap $(at aerr_wait); sleep 2; dump; fi
+  local n
+  for n in 1 2 3 4; do
+    dsh uiautomator dump /sdcard/vr-ui.xml >/dev/null 2>&1 || true; adb -s "$dev" exec-out cat /sdcard/vr-ui.xml > "$out/ui.xml" 2>/dev/null || true
+    # a slow emulator's "... isn't responding" in front of everything: Wait (not one of the test's taps)
+    grep -q 'resource-id="android:id/aerr_wait"' "$out/ui.xml" 2>/dev/null || return 0
+    dsh input tap $(at aerr_wait); sleep 2
+  done
 }
 at() { python3 - "$out/ui.xml" "$1" <<'PY'
 import html, re, sys
