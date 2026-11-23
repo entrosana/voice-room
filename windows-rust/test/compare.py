@@ -7,7 +7,8 @@ for line in open(D + '/web.tsv'):
     t, i, a = line.split('\t'); web.setdefault(i, []).append((int(t), float(a)))
 wid = max(web, key=lambda i: sum(a for _, a in web[i]) / len(web[i]))
 W = web[wid]
-N = [(int(t), float(a)) for t, n, a in (l.rstrip('\n').split('\t') for l in open(D + '/native.tsv')) if n == 'Web Talk']
+# native.tsv: unix ms, name, average level, and since 0.4.1 the number of the look (not used here)
+N = [(int(f[0]), float(f[2])) for f in (l.rstrip('\n').split('\t') for l in open(D + '/native.tsv')) if f[1] == 'Web Talk']
 t0 = max(W[0][0], N[0][0]) + 2000; t1 = min(W[-1][0], N[-1][0])
 W = [x for x in W if t0 <= x[0] <= t1]; N = [x for x in N if t0 <= x[0] <= t1]
 def stats(name, S):

@@ -1,13 +1,28 @@
 #!/bin/bash
-# Bench for the rooms work: throwaway LiveKit dev server (docker, keys devkey/secret) + the real
+# Bench for the rooms work: throwaway LiveKit dev server (keys devkey/secret) + the real
 # PHP code under php -S on localhost:8790 with its own voice-data. Never the live room.
+# The media server runs in docker where docker runs. Without docker (a cloud session), or with LK_BIN set,
+# it is the livekit-server program itself (LK_BIN=/path/to/livekit-server, from LiveKit's GitHub releases:
+# livekit_<version>_linux_amd64.tar.gz), on this machine's own address 127.0.0.1.
 set -euo pipefail
 B=$(cd "$(dirname "$0")" && pwd)
 PORT=${PORT:-8790}; CT=${CT:-vr-rooms}   # a second bench: PORT=8791 CT=vr-rooms-android ./setup.sh (in its own copy of this folder)
-docker rm -f "$CT" >/dev/null 2>&1 || true
-docker run -d --rm --name "$CT" livekit/livekit-server:latest --dev --bind 0.0.0.0 >/dev/null
-sleep 2
-ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CT")
+[ -f "$B/livekit.pid" ] && kill "$(cat "$B/livekit.pid")" 2>/dev/null || true
+rm -f "$B/livekit.pid"
+if [ -z "${LK_BIN:-}" ] && docker info >/dev/null 2>&1; then
+  docker rm -f "$CT" >/dev/null 2>&1 || true
+  docker run -d --rm --name "$CT" livekit/livekit-server:latest --dev --bind 0.0.0.0 >/dev/null
+  sleep 2
+  ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CT")
+else
+  LK=${LK_BIN:-$(command -v livekit-server || true)}
+  [ -x "$LK" ] || { echo "no docker here and no livekit-server program: set LK_BIN=/path/to/livekit-server"; exit 1; }
+  (exec setsid "$LK" --dev --bind 127.0.0.1 --node-ip 127.0.0.1 > "$B/livekit.log" 2>&1 < /dev/null) &
+  echo $! > "$B/livekit.pid"
+  sleep 2
+  ip=127.0.0.1
+fi
+echo "$ip" > "$B/livekit.ip"   # prep.sh reads it
 rm -rf "$B/voice-data" "$B/www"; mkdir -p "$B/voice-data/state" "$B/www"
 "$B/sync.sh" >/dev/null
 cat > "$B/voice-data/config.php" <<PHP

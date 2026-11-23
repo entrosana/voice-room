@@ -7,3 +7,6 @@
 /fixture.err
 *.wav
 /livekit-client.umd.js
+/livekit.ip
+/livekit.pid
+/livekit.log

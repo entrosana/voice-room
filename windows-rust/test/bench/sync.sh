@@ -14,5 +14,5 @@ cp "$SDK" "$B/www/"
 cp "$V/site/livekit-client.e2ee.worker.js" "$V"/site/*.wasm "$B/www/"
 cp "$V"/data/lib.php "$V"/data/admin.php "$V"/data/fcm.php "$B/voice-data/"
 cp "$B/router.php" "$B/www/router.php"
-cp "$B/rogue.html" "$B/www/rogue.html"
+[ -f "$B/rogue.html" ] && cp "$B/rogue.html" "$B/www/rogue.html"   # a foreign page for the rooms tests (not in git)
 echo synced
