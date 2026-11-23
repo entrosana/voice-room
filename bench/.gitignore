@@ -1,0 +1,19 @@
+# what the bench writes while it runs (setup.sh, sync.sh, fixture.py and the tests)
+/www/
+/voice-data/
+/proto/
+/shots/
+/optsshots/
+/dd/
+/dd-before/
+/dd-after/
+/livekit.ip
+/php.pid
+/php.log
+/fixture.json
+/fixture.err
+/livekit-client.umd.js
+*.out
+*.log
+*.png
+*.wav

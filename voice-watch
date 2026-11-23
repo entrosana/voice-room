@@ -1,0 +1,110 @@
+#!/bin/bash
+# voice-watch: what nobody watched on Metanet (gap analysis 2026-11-23: OPS-1, AV-5, AV-2). Every 10 minutes from
+# the e14 user timer voice-watch.timer (e14/), one read-only ssh call, and a Telegram message (notify-gi) only when
+# something changes. The site and the :50443 front themselves are watched by sygnif-web-watch (every 5 minutes).
+#   - The minute job (admin.php sample, Metanet's crontab): its usage file must be younger than 15 minutes.
+#     It stops silently otherwise (the crontab sends its output to /dev/null).
+#   - The daily IP removal from the join log: ip-scrub.stamp younger than 26 hours.
+#   - The reserve media server: voice-ctl's minute job restarts it when the host kills it (13 times since 8 Nov).
+#     Reported only while the reserve carries the calls (voice-data/backend = metanet): then calls drop.
+#   - The LiveKit Cloud free plan (data/lib.php FREE_PLAN): minutes and data at 80 % and 95 %, once a month each.
+#   voice-watch            check now (what the timer runs)
+#   voice-watch --status   the same, and print every value
+set -uo pipefail
+
+STATE="$HOME/.sygnif/voice-watch"
+mkdir -p "$STATE"
+REPO="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+VERBOSE=0; [ "${1:-}" = --status ] && VERBOSE=1
+
+say() { notify-gi "$1" >/dev/null 2>&1 || true; echo "voice-watch: sent: $1"; }
+get() { printf '%s\n' "$raw" | awk -v k="$1" '$1 == k { print $2; exit }'; }
+# a state that only reports its changes: flip NAME VALUE MESSAGE-WHEN-BAD MESSAGE-WHEN-GOOD
+flip() {
+  local f="$STATE/$1" now="$2" before
+  before="$(cat "$f" 2>/dev/null || echo ok)"
+  if [ "$now" != "$before" ]; then
+    if [ "$now" = bad ]; then say "$3"; else say "$4"; fi
+    echo "$now" > "$f"
+  fi
+}
+
+raw="$(ssh -o BatchMode=yes -o ConnectTimeout=20 metanet 'bash -s' <<'REMOTE' 2>/dev/null
+cd ~ || exit 1
+m=$(date +%Y-%m); p=$(date -d "$(date +%Y-%m-01) -1 day" +%Y-%m)
+u1=$(stat -c %Y "voice-data/state/usage-$m.json" 2>/dev/null || echo 0)
+u2=$(stat -c %Y "voice-data/state/usage-$p.json" 2>/dev/null || echo 0)
+echo "ok 1"
+echo "now $(date +%s)"
+echo "usage_mtime $(( u1 > u2 ? u1 : u2 ))"
+echo "scrub_mtime $(stat -c %Y voice-data/state/ip-scrub.stamp 2>/dev/null || echo 0)"
+echo "backend $(cat voice-data/backend 2>/dev/null || echo unknown)"
+echo "sfu_restarts $(grep -c ' sfu down, restarting' .sygnif/logs/livekit-voice-watch.log 2>/dev/null || echo 0)"
+python3 - "voice-data/state/usage-$m.json" <<'PY' 2>/dev/null || { echo "cloud_minutes 0"; echo "cloud_bytes 0"; }
+import json, sys
+c = json.load(open(sys.argv[1])).get('cloud', {})
+print('cloud_minutes', int(c.get('minutes', 0)))
+print('cloud_bytes', int(c.get('data_bytes', 0)))
+PY
+REMOTE
+)"
+
+# Metanet itself out of reach: say so after three checks in a row (30 minutes), then judge nothing else
+fails="$(cat "$STATE/ssh-fails" 2>/dev/null || echo 0)"
+if [ "$(get ok)" != 1 ]; then
+  fails=$((fails + 1)); echo "$fails" > "$STATE/ssh-fails"
+  [ "$fails" -ge 3 ] && flip ssh bad "✗ Voice Room: e14 erreicht Metanet seit 30 Minuten nicht (ssh metanet). Ob der Raum selbst läuft, meldet web-watch." ""
+  echo "voice-watch: Metanet not reachable ($fails)" >&2
+  exit 0
+fi
+echo 0 > "$STATE/ssh-fails"
+flip ssh ok "" "✓ Voice Room: e14 erreicht Metanet wieder."
+
+now="$(get now)"; usage="$(get usage_mtime)"; scrub="$(get scrub_mtime)"; backend="$(get backend)"
+restarts="$(get sfu_restarts)"; minutes="$(get cloud_minutes)"; bytes="$(get cloud_bytes)"
+hm() { date -d "@$1" +'%d.%m. %H:%M'; }
+
+# the minute job
+if [ $((now - usage)) -gt 900 ]; then
+  flip cron bad "✗ Voice Room: der Minutenjob auf Metanet läuft nicht mehr (Nutzung zuletzt $(hm "$usage") geschrieben). Prüfen: ssh metanet 'crontab -l', php ~/voice-data/admin.php sample" ""
+else
+  flip cron ok "" "✓ Voice Room: der Minutenjob auf Metanet läuft wieder."
+fi
+# the daily IP removal
+if [ $((now - scrub)) -gt $((26 * 3600)) ]; then
+  flip scrub bad "✗ Voice Room: die tägliche Löschung der IP-Adressen im Join-Log lief seit $(hm "$scrub") nicht mehr." ""
+else
+  flip scrub ok "" "✓ Voice Room: die tägliche Löschung der IP-Adressen läuft wieder."
+fi
+# the reserve media server, restarted while it carries the calls
+before="$(cat "$STATE/sfu-restarts" 2>/dev/null || echo "$restarts")"
+[ "$restarts" -lt "$before" ] && before=0   # the log was started anew
+if [ "$restarts" -gt "$before" ] && [ "$backend" = metanet ]; then
+  say "⚠ Voice Room: der Reserve-Medienserver bei Metanet wurde neu gestartet ($((restarts - before))×), während er die Gespräche trug: wer im Raum war, wurde kurz getrennt."
+fi
+echo "$restarts" > "$STATE/sfu-restarts"
+
+# the free plan, once per month and level
+read -r plan_min plan_gb < <(sed -n "s/.*FREE_PLAN = \['minutes' => \([0-9]*\), 'data_gb' => \([0-9]*\).*/\1 \2/p" "$REPO/data/lib.php" | head -1)
+plan_min="${plan_min:-5000}"; plan_gb="${plan_gb:-50}"
+pct_min=$((minutes * 100 / plan_min))
+pct_data=$((bytes / 10000000 / plan_gb))   # bytes / (plan_gb * 1e9) * 100
+month="$(date +%Y-%m)"
+for what in min data; do
+  if [ "$what" = min ]; then pct=$pct_min; text="$minutes von $plan_min Teilnehmer-Minuten"; else pct=$pct_data; text="$(awk -v b="$bytes" 'BEGIN { printf "%.1f", b / 1e9 }') von $plan_gb GB Daten"; fi
+  f="$STATE/plan-$what-$month"; done_level="$(cat "$f" 2>/dev/null || echo 0)"
+  for level in 80 95; do
+    if [ "$pct" -ge "$level" ] && [ "$done_level" -lt "$level" ]; then
+      say "⚠ Voice Room: LiveKit Cloud Gratisplan zu $pct % verbraucht ($text in $(date +%B)). Bei 100 % sperrt LiveKit; Ausweg: voice-room switch metanet (der Reserve-Server)."
+      echo "$level" > "$f"; done_level=$level
+    fi
+  done
+done
+
+if [ "$VERBOSE" = 1 ]; then
+  echo "minute job: last $(hm "$usage") ($(( (now - usage) / 60 )) min ago)"
+  echo "IP removal: last $(hm "$scrub")"
+  echo "media server in use: $backend; reserve restarts logged: $restarts"
+  echo "free plan: $minutes of $plan_min minutes ($pct_min %), $(awk -v b="$bytes" 'BEGIN { printf "%.2f", b / 1e9 }') of $plan_gb GB ($pct_data %)"
+fi
+exit 0

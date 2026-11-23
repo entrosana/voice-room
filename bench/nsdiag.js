@@ -1,0 +1,20 @@
+const { chromium } = require('playwright');
+(async () => {
+  const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+  const ctx = await b.newContext({ permissions: ['microphone'] });
+  const p = await ctx.newPage();
+  const log = [];
+  p.on('pageerror', (e) => log.push('pageerror ' + e.message));
+  p.on('console', (m) => log.push(`console.${m.type()} ${m.text()}`.slice(0, 300)));
+  p.on('requestfailed', (r) => log.push(`reqfail ${r.url()} ${r.failure() && r.failure().errorText}`));
+  await p.goto('http://localhost:8790/');
+  await p.waitForTimeout(2500);
+  const v = await p.$$eval('#roomList .roomopt', (bs) => bs.find((b) => b.querySelector('.rname').textContent.startsWith('Lounge')).dataset.id);
+  await p.click('#roomBtn'); await p.click(`#roomList .roomopt[data-id="${v}"]`);
+  await p.fill('#name', 'Lis'); await p.click('#joinBtn');
+  await p.waitForTimeout(9000);
+  const st = await p.evaluate(() => ({ roomRow: !document.getElementById('roomRow').hidden, opts: [...document.querySelectorAll('#roomList .rname')].map((n) => n.textContent), joinMsg: document.getElementById('joinMsg').textContent, status: (document.getElementById('status')||{}).textContent, roomHidden: document.getElementById('room').hidden, roomMsg: document.getElementById('roomMsg').textContent }));
+  console.log(JSON.stringify(st));
+  console.log(log.join('\n'));
+  await b.close();
+})();
