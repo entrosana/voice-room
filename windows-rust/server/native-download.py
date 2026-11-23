@@ -4,6 +4,9 @@
     python3 -I native-download.py path/to/site        (changes index.php, .htaccess and style.css there
                                                         in place; a second run changes nothing)
 
+Run it on the site's files that are live (on e14: ~/voice-metanet/site), not on the site/ of the branch this
+script is on: that copy is older than what is live, and deploying it would take the page back.
+
 The owner's choice (2026-11-23), asked how the page should offer the native app: «as a second windows link
 beside it». What this puts into a copy of the site:
 

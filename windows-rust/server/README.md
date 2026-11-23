@@ -76,7 +76,9 @@ are not `Cargo.toml`'s version. `./publish.sh --dry` only prints what it would p
 Tested, in the cloud session, against copies of `main`'s files (f842140):
 
 - The script: only the lines above change (diff read), `php -l` is clean, a second and a third run change no
-  byte, a file that is not there is reported and the script ends with 1.
+  byte, a file that is not there is reported and the script ends with 1. It changes a file only if each line
+  it looks for is there exactly once; otherwise it stops and names the line. **Not tested against e14's
+  `main` (fb68291, not on GitHub) or the live files themselves.**
 - The page as PHP renders it: without the version file two links, as today; with it the third,
   `download/VoiceRoomNative.exe?v=0.5.0`; a cut-off file, an empty one, one whose version is not a version:
   two links; file removed: two links again. No warning from PHP in any of them.
@@ -97,10 +99,13 @@ Tested, in the cloud session, against copies of `main`'s files (f842140):
 2. **The security page** (`site/security.php`, the other session's file): it lists each app with version,
    file, size, SHA-256 and what the app does and keeps. The native app needs its section there before the link
    is shown. A proposal is below.
-3. **The page:** first check that the three live files are the repository's (md5, as it was done for
-   `switch.php`). Then
+3. **The page:** in the tree whose files are the live ones (`~/voice-metanet`), **never in a worktree of this
+   branch**: this branch's own `site/` is `native-rust`'s, older than what is live, and the script changes
+   those old files just as readily. Deploying them would take the live page back. First check that the three
+   live files are that tree's (md5, as it was done for `switch.php`). Then, there, with the script from the
+   worktree:
 
-       python3 -I windows-rust/server/native-download.py site && php -l site/index.php
+       python3 -I ../<worktree>/windows-rust/server/native-download.py site && php -l site/index.php
 
    and the single-file deploy for each of the three (rsync to a temporary name, compare md5, `mv`; for
    `index.php` with `php -l` on the server before the `mv`): `.htaccess` and `style.css` first, `index.php`
