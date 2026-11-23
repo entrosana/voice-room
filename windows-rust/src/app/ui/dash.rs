@@ -7,10 +7,8 @@ use serde_json::Value;
 
 use super::*;
 
-const ROOMS_ABOUT: &str = "Everyone picks a room before joining. A room with a password needs it, from individual logins too; you never need one. A room without a password is open: anyone who opens the page can join it, under any name. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link with its name that opens the page with that room chosen; after a rename the old link still works. A room with a password can also be end-to-end encrypted: then its password never reaches this server and nobody can listen without it, you included, though you can still mute and remove people there.";
-const PRIVATE_ABOUT: &str = "Every individual login can have one private room. With a password it is end-to-end encrypted: the password never reaches this server, so nobody can listen in without it, not you, not Metanet, not LiveKit. Without a password it is open: anyone with its link can join, and it is not encrypted. You see whose room it is and how many are in it, not who. You can delete one (everyone in it is disconnected; its owner can make a new one), but not enter a locked one without its password.";
-const PEOPLE_ABOUT: &str = "An individual login starts with a personal link, an invitation for one person. With it they choose their own password, once. After that they log in with their name and that password on any device, with no time limit, until you revoke them. They can change their name and password themselves. Revoking one person changes nothing for the others.";
-const ACCOUNT_ABOUT: &str = "Once a username is set, signing in with the password asks for it too (empty: the password alone). Username and password also work under Individual login on the room page: one login for both. A new password signs you out on your other devices; your owner link keeps working.";
+// The page's explanations under its titles are gone (owner, 2026-11-23: «the text in the owner space is not
+// necesry just leave the titles»), on the page (site/switch.php) and here alike.
 const E2EE_NEW: &str = "End-to-end encrypted: the password stays on this device, the server keeps only a proof of it, and you need it too to join (it can't be recovered, only replaced)";
 const E2EE_ROOM: &str = "End-to-end encrypted (the password stays on this device; you need it too)";
 
@@ -44,6 +42,7 @@ pub struct Form {
     nr_e2ee: bool,
     nr_listed: bool,
     mp_open: bool,
+    guests_open: bool,
     mp_pw: String,
     mp_pw2: String,
     sw_to: Option<String>,
@@ -65,6 +64,7 @@ impl Default for Form {
             nr_e2ee: false,
             nr_listed: true,
             mp_open: false,
+            guests_open: false,
             mp_pw: String::new(),
             mp_pw2: String::new(),
             sw_to: None,
@@ -340,7 +340,6 @@ impl App {
         ui.add_space(16.0);
         widgets::card(ui, p, sz, |ui| {
             h2(ui, p, "Rooms");
-            occ(ui, p, sz, ROOMS_ABOUT);
             let main = d.get("main").cloned().unwrap_or(Value::Null);
             row_frame(ui, p, |ui| row_head(ui, p, sz, s(&main, "name"), s(&main, "small"), false, &[], None));
             for room in list(&d, "rooms") {
@@ -430,7 +429,6 @@ impl App {
                 ui.add_space(10.0);
                 let a = widgets::field(ui, p, sz, "New main room password", &mut self.dash.mp_pw, true, 4096);
                 let c = widgets::field(ui, p, sz, "The same again", &mut self.dash.mp_pw2, true, 4096);
-                occ(ui, p, sz, "The general login uses it. Whoever is in a room stays. Afterwards the vault copy (voice-room password) is out of date.");
                 if widgets::small_ctl(ui, p, sz, "Set main room password", false).clicked() || enter(&a, ui) || enter(&c, ui) {
                     post = Some(form("mainpw", &[("password", &self.dash.mp_pw), ("password2", &self.dash.mp_pw2)]));
                     self.dash.mp_pw.clear();
@@ -443,7 +441,6 @@ impl App {
         ui.add_space(16.0);
         widgets::card(ui, p, sz, |ui| {
             h2(ui, p, "Private rooms");
-            occ(ui, p, sz, PRIVATE_ABOUT);
             let rooms = list(&d, "private");
             if rooms.is_empty() {
                 occ(ui, p, sz, "None yet.");
@@ -550,7 +547,6 @@ impl App {
         ui.add_space(16.0);
         widgets::card(ui, p, sz, |ui| {
             h2(ui, p, "Individual logins");
-            occ(ui, p, sz, PEOPLE_ABOUT);
             if !st.dash.link.is_empty() {
                 // a personal link is shown exactly once
                 let f = theme::sans(sz.small);
@@ -585,18 +581,27 @@ impl App {
             if at_form("addperson") {
                 msg(ui, p, sz, &st.dash.msg, true);
             }
-            h3(ui, p, "General login (room password), last 30 days");
+            // a fold, closed at first, as on the page (owner, 2026-11-23: «make the general login fold»)
             let guests = list(&d, "guests");
-            if guests.is_empty() {
-                occ(ui, p, sz, "Nobody.");
+            ui.add_space(16.0);
+            let title = if guests.is_empty() {
+                "General login (room password), last 30 days".to_string()
             } else {
-                for (i, g) in guests.iter().enumerate() {
-                    if i > 0 {
-                        ui.add_space(8.0);
+                format!("General login (room password), last 30 days · {}", guests.len())
+            };
+            summary(ui, p, sz, &title, &mut self.dash.guests_open);
+            if self.dash.guests_open {
+                ui.add_space(10.0);
+                if guests.is_empty() {
+                    occ(ui, p, sz, "Nobody.");
+                } else {
+                    for (i, g) in guests.iter().enumerate() {
+                        if i > 0 {
+                            ui.add_space(8.0);
+                        }
+                        row_frame(ui, p, |ui| row_head(ui, p, sz, s(g, "name"), s(g, "small"), false, &[], Some((s(g, "spent"), b(g, "measured")))));
                     }
-                    row_frame(ui, p, |ui| row_head(ui, p, sz, s(g, "name"), s(g, "small"), false, &[], Some((s(g, "spent"), b(g, "measured")))));
                 }
-                unote(ui, p, sz, &format!("{} To shut out everyone on the general login: change the room password (voice-room passwd).", s(&d, "guests_note")));
             }
         });
 
@@ -619,7 +624,6 @@ impl App {
             let c = widgets::field(ui, p, sz, "Current password", &mut self.dash.oa_cur, true, 4096);
             let e = widgets::field(ui, p, sz, "New password (leave empty to keep it; any length)", &mut self.dash.oa_new, true, 4096);
             let f = widgets::field(ui, p, sz, "The same new password again", &mut self.dash.oa_new2, true, 4096);
-            occ(ui, p, sz, ACCOUNT_ABOUT);
             let go = widgets::primary(ui, p, None, "Save", !st.dash.busy).clicked() || [&a, &c, &e, &f].iter().any(|r| enter(r, ui));
             if go && !self.dash.oa_cur.is_empty() {
                 let user = self.dash.oa_user.clone().unwrap_or_default();
