@@ -1,0 +1,1457 @@
+//! The room and the account, on a thread of their own. The window sends commands and reads the state;
+//! nothing here draws. The join, the key and the encryption settings come from `engine`, shared with
+//! the console tool.
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
+
+use eframe::egui;
+use futures_util::StreamExt;
+use livekit::{
+    prelude::*,
+    webrtc::{
+        audio_frame::AudioFrame,
+        audio_source::{native::NativeAudioSource, AudioSourceOptions},
+        audio_stream::native::NativeAudioStream,
+        native::frame_cryptor::EncryptionState,
+        stats::RtcStats,
+    },
+};
+use serde_json::{json, Value};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+
+use crate::{api, audio, engine, keys, sound, tray::Tray, watch};
+
+// the page's own texts (site/app.js, object T)
+const CHECKING: &str = "Checking…";
+const WRONG_PW: &str = "Wrong password.";
+const LIMITED: &str = "Too many wrong attempts. Try again in 15 minutes.";
+const SERVER: &str = "Something went wrong on the server. Please try again.";
+const NETWORK: &str = "No connection to the server.";
+const CONNECT_FAIL: &str = "Couldn't connect to the room. Some work or school Wi-Fi blocks the ports it needs; mobile data usually works.";
+const NAME_TAKEN: &str = "That name is taken. Choose another one.";
+const NAME_LOGIN: &str = "That name belongs to an individual login. Log in with it, or choose another name.";
+const NAME_USED: &str = "Someone already uses that name right now. Choose another one.";
+const NAME_ROOM: &str = "That name belongs to a room. Choose another one.";
+const ROOM_GONE: &str = "That room is closed or no longer exists.";
+const MIC_NOT_FOUND: &str = "No microphone found. Plug one in (or switch it on in your system settings), then join again.";
+const MIC_FAILED: &str = "The microphone could not start.";
+const MIC_BACK: &str = "That microphone didn't work, so you're still on the one before.";
+const LEFT: &str = "You left the room.";
+const REMOVED: &str = "You were removed from the room.";
+const LOST: &str = "Connection lost.";
+const LOGGED_OUT: &str = "Your individual login no longer works, so you were logged out. Log in again, or use the general login with the room password.";
+const BAD_LOGIN: &str = "Wrong name or password.";
+const OWNER_PAUSED: &str = "Signing in as owner with the password is paused after too many wrong tries. Use your owner link: it opens it again.";
+const WRONG_CURRENT: &str = "Wrong current password.";
+const SAVED: &str = "Saved.";
+const SAVED_PW: &str = "Saved. On your other devices, log in again with the new password.";
+const PRIV_MADE: &str = "Your private room is ready. Send its link and password to whoever you want in it.";
+const PRIV_MADE_OPEN: &str = "Your open room is ready. Anyone with its link can join.";
+const PRIV_NOW_OPEN: &str = "Your room is open now. Everyone who was in it was disconnected.";
+const PRIV_LOCKED: &str = "Your room has a password now and is end-to-end encrypted. Everyone who was in it was disconnected.";
+const PRIV_CHANGED: &str = "New password set. Everyone who was in your room was disconnected.";
+const PRIV_GONE: &str = "Your private room is deleted.";
+const PRIV_LISTED: &str = "Your room is in the room list now: everyone sees it.";
+const PRIV_UNLISTED: &str = "Your room is hidden from the room list now: only people with its link find it.";
+const BAD_NAME: &str = "Please enter a name (32 characters max).";
+const PW_SHORT: &str = "Please enter a password.";
+const DID_NOT_WORK: &str = "That didn't work.";
+const BAD_LINK: &str = "That personal link doesn't work. Ask the owner for a new one.";
+const LINK_USED: &str = "This link was already used to choose a password. Log in with your name and that password.";
+const PW_SAVED: &str = "Password saved. You are logged in.";
+
+/// Samples the ring's spectrum is made of (the page's analyser: fftSize 256).
+pub const FFT: usize = 256;
+
+/// "Noise suppression" in Options: nothing, WebRTC's own filter, or RNNoise.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ns {
+    Off,
+    Standard,
+    Strong,
+}
+
+impl Ns {
+    pub fn from_index(i: usize) -> Ns {
+        [Ns::Off, Ns::Standard, Ns::Strong][i.min(2)]
+    }
+
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Phase {
+    #[default]
+    Idle,
+    Joining,
+    Connected,
+    Reconnecting,
+}
+
+#[derive(Clone, Debug)]
+pub struct Person {
+    pub identity: String,
+    pub name: String,
+    pub me: bool,
+    pub speaking: bool,
+    pub muted: bool,
+    /// The owner account: never muted or removed.
+    pub protected: bool,
+}
+
+/// An individual login (or the owner, whose token is the word "owner" and whose proof is a cookie).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Login {
+    pub token: String,
+    pub name: String,
+    pub owner: bool,
+}
+
+/// An individual login's own private room.
+#[derive(Clone, Debug, Default)]
+pub struct MyRoom {
+    pub link: String,
+    pub name: String,
+    /// The name its owner gave it ("" = "<name>'s room").
+    pub label: String,
+    pub open: bool,
+    pub listed: bool,
+}
+
+/// What the window shows. The session thread writes it, the window reads a copy each frame.
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    pub rooms: Vec<api::RoomInfo>,
+    pub rooms_loaded: bool,
+    pub phase: Phase,
+    /// Under the Join button: why a join failed, or how the last room ended.
+    pub join_msg: String,
+    pub join_err: bool,
+    pub room_name: String,
+    pub room_link: String,
+    pub e2ee: bool,
+    pub people: Vec<Person>,
+    pub muted: bool,
+    /// Microphones as (id, name), and the chosen one's id (None = the system's default).
+    pub mics: Vec<(String, String)>,
+    pub mic: Option<String>,
+    /// The red line in the room: whose audio can't be decrypted, microphone trouble.
+    pub room_msg: String,
+    /// The same line in its quiet colour: what the site answered to a mute or a removal.
+    pub room_info: String,
+    /// The bitrate this room was joined with (a change of quality counts from the next join).
+    pub joined_bitrate: u64,
+    pub login: Option<Login>,
+    /// Keep the login on this device ("Remember me").
+    pub remember: bool,
+    /// "Tell me when someone joins" is on, and whether this computer has joined a room yet
+    /// (the proof of that join is what the notifications run on).
+    pub notify: bool,
+    pub joined_once: bool,
+    /// The message of the card that is open (login, account, private room).
+    pub card_msg: String,
+    pub card_err: bool,
+    pub busy: bool,
+    pub my_room: Option<MyRoom>,
+    /// Counts up whenever the private room was (re)loaded, so the window can refill its fields.
+    pub my_room_rev: u32,
+    /// May mute and remove here: the owner in any room, an individual login in their own private room.
+    pub moderator: bool,
+    /// Whom this moderator muted: the only ones they may unmute.
+    pub unmutable: Vec<String>,
+    /// The window should show another card now (after a login, a logout, a personal link that was checked).
+    pub nav: Option<Nav>,
+    /// The owner dashboard.
+    pub dash: Dash,
+}
+
+/// The owner dashboard, as the site hands it to the app (api.rs `dashboard`).
+#[derive(Clone, Debug, Default)]
+pub struct Dash {
+    /// Everything the dashboard shows, in the site's own words. None until it was read.
+    pub data: Option<Value>,
+    /// Counts up with each reading.
+    pub rev: u32,
+    /// The site does not hand its dashboard to the app (it has not been taught to yet).
+    pub off: bool,
+    pub busy: bool,
+    /// What the last form answered, and which form it was (its "action").
+    pub msg: String,
+    pub err: bool,
+    pub action: String,
+    /// A personal link, shown this once: the link, whose it is, whether it replaces an older one.
+    pub link: String,
+    pub link_name: String,
+    pub relinked: bool,
+}
+
+/// Which card the window should turn to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Nav {
+    Join,
+    /// The individual login, with this name filled in and this note under it.
+    Login { name: String, note: String },
+    /// "Choose your password", for the personal link with this key.
+    Setup { key: String, name: String },
+}
+
+pub enum Cmd {
+    /// Ask the site for the room list now (it is asked every 10 s anyway).
+    #[allow(dead_code)]
+    Refresh,
+    Join { room: api::RoomInfo, name: String, password: String },
+    Leave,
+    Mute(bool),
+    Mic(Option<String>),
+    NoiseSuppression(Ns),
+    /// The volume slider, 0 to 100 (50: the others as they arrive).
+    Volume(u32),
+    Bitrate(u64),
+    Login { user: String, password: String, remember: bool },
+    Logout,
+    Account { current: String, name: String, new_password: String },
+    PrivLoad,
+    PrivPassword { password: String, listed: bool },
+    PrivOpen { listed: bool },
+    PrivName(String),
+    PrivListed(bool),
+    PrivDelete,
+    /// "mute", "unmute" or "kick" on someone in the room.
+    Moderate { action: &'static str, identity: String },
+    ClearCardMsg,
+    /// Another room was picked: what stood under the Join button is old.
+    ClearJoinMsg,
+    /// "Tell me when someone joins", from the window's switch or the icon's menu.
+    Notify(bool),
+    /// The owner dashboard: read it.
+    DashLoad,
+    /// One of the dashboard's forms, field for field. With `secret`, the room is to be end-to-end
+    /// encrypted with that password: it is turned into its proof here and never sent.
+    DashPost { fields: Vec<(String, String)>, secret: Option<String> },
+    /// A personal link (its key): unused, it asks for a password; used, it points to the login.
+    OpenLink(String),
+    /// The password chosen with a personal link.
+    Setup { key: String, name: String, password: String, remember: bool },
+}
+
+pub struct Config {
+    pub site: String,
+    pub device: String,
+    /// Bench tests and screenshots: a test tone instead of a microphone, no sound device touched.
+    pub test_tone: bool,
+    /// Pictures of the microphone list on a machine without microphones: made-up names (with the test tone only).
+    pub fake_mics: Vec<String>,
+    pub mic: Option<String>,
+    pub noise_suppression: Ns,
+    pub volume: u32,
+    pub bitrate: u64,
+    /// Where the login, the proof of the last join and the notification switch are kept (account.json).
+    pub data_dir: Option<PathBuf>,
+    pub tray: Tray,
+    /// The site's join stream (None: only the join list is looked at).
+    pub events_url: Option<String>,
+}
+
+/// What outlasts the app besides the window's own settings: the login (when "Remember me" is ticked)
+/// with the owner's cookie, the proof of the last join, the notification switch. Never a password.
+struct Kept {
+    login: Option<Login>,
+    owner_cookie: Option<String>,
+    grant: String,
+    notify: bool,
+}
+
+fn kept(dir: &Option<PathBuf>) -> Kept {
+    let v: Value = dir.as_ref().and_then(|d| std::fs::read_to_string(d.join("account.json")).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let text = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let login = v.get("login").filter(|l| l.is_object()).map(|l| Login { token: text(l, "token"), name: text(l, "name"), owner: text(l, "token") == "owner" }).filter(|l| !l.token.is_empty());
+    Kept {
+        owner_cookie: v.get("owner_cookie").and_then(Value::as_str).map(str::to_string).filter(|c| !c.is_empty()),
+        grant: text(&v, "grant"),
+        notify: v.get("notify").and_then(Value::as_bool).unwrap_or(true), // on from the start, as the current app
+        login,
+    }
+}
+
+/// Writes account.json when something in it changed. From the room's thread only.
+fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
+    let Some(dir) = &cfg.data_dir else { return };
+    let (login, remember) = st.lock().map(|s| (s.login.clone(), s.remember)).unwrap_or_default();
+    let (notify, grant) = watch.lock().map(|w| (w.notify, w.grant.clone())).unwrap_or((true, String::new()));
+    let login = login.filter(|_| remember);
+    let cookie = login.as_ref().filter(|l| l.owner).and_then(|_| site.owner_cookie());
+    let v = json!({
+        "login": login.as_ref().map(|l| json!({ "token": l.token, "name": l.name })),
+        "owner_cookie": cookie,
+        "grant": grant,
+        "notify": notify,
+    });
+    let text = serde_json::to_string_pretty(&v).unwrap_or_default();
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let Ok(mut last) = LAST.lock() else { return };
+    if *last == text {
+        return;
+    }
+    let _ = std::fs::create_dir_all(dir);
+    match std::fs::write(dir.join("account.json"), &text) {
+        Ok(()) => *last = text,
+        Err(e) => log::warn!("account not saved: {e}"),
+    }
+}
+
+/// The last sound of each person, for the rings: the window turns it into a spectrum each frame.
+/// (Your own microphone's sound is in `audio`, where the sound engine hands it over.)
+#[derive(Default)]
+pub struct Sound {
+    /// identity -> the newest samples of what arrives from them (after decryption and decoding)
+    pub heard: Mutex<HashMap<String, audio::Tail>>,
+    /// The own microphone's level as WebRTC measures it (0..1): what the own ring falls back on
+    /// when no samples of it arrive.
+    pub own_level: Mutex<f32>,
+}
+
+pub type Shared = Arc<Mutex<State>>;
+
+pub struct Handle {
+    pub tx: UnboundedSender<Cmd>,
+    pub state: Shared,
+    pub sound: Arc<Sound>,
+    pub watch: watch::Shared,
+}
+
+fn set(st: &Shared, f: impl FnOnce(&mut State)) {
+    if let Ok(mut s) = st.lock() {
+        f(&mut s);
+    }
+}
+
+fn card(st: &Shared, msg: &str, err: bool) {
+    set(st, |s| {
+        s.card_msg = msg.to_string();
+        s.card_err = err;
+        s.busy = false;
+    });
+}
+
+pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
+    let (tx, rx) = unbounded_channel();
+    let kept = kept(&cfg.data_dir);
+    let state: Shared = Arc::new(Mutex::new(State {
+        mic: cfg.mic.clone(),
+        remember: kept.login.is_some(),
+        login: kept.login,
+        notify: kept.notify,
+        joined_once: !kept.grant.is_empty(),
+        ..Default::default()
+    }));
+    let watch = watch::new(kept.notify, kept.grant);
+    let sound = Arc::new(Sound::default());
+    let (st, so, wa, cookie) = (state.clone(), sound.clone(), watch.clone(), kept.owner_cookie);
+    let _ = std::thread::Builder::new().name("room".into()).spawn(move || {
+        match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+            Ok(rt) => rt.block_on(run(cfg, cookie, rx, st, so, wa, ctx)),
+            Err(e) => log::error!("no runtime: {e}"),
+        }
+    });
+    Handle { tx, state, sound, watch }
+}
+
+struct Prefs {
+    noise_suppression: Ns,
+    volume: u32,
+    bitrate: u64,
+}
+
+/// The room's plops follow the volume slider as in the page: 0.6 of their level at 50 % and above,
+/// quieter below, silent at 0.
+fn plop_gain(volume: u32) -> f32 {
+    0.6 * (volume as f32 / 50.0).min(1.0)
+}
+
+fn who(st: &Shared, guest: &str) -> api::Who {
+    match st.lock().ok().and_then(|s| s.login.clone()) {
+        Some(l) if l.owner => api::Who::Owner,
+        Some(l) => api::Who::Login(l.token),
+        None => api::Who::Guest(guest.to_string()),
+    }
+}
+
+/// The login stopped working (removed, or its password changed elsewhere): back to the general login.
+fn logged_out(site: &api::Site, st: &Shared) {
+    site.set_owner_cookie(None);
+    set(st, |s| {
+        s.login = None;
+        s.my_room = None;
+        s.busy = false;
+        s.card_msg.clear();
+        s.join_msg = LOGGED_OUT.to_string();
+        s.join_err = true;
+        s.nav = Some(Nav::Join);
+    });
+}
+
+/// The switch "Tell me when someone joins".
+fn set_notify(st: &Shared, watch: &watch::Shared, on: bool) {
+    if let Ok(mut w) = watch.lock() {
+        w.notify = on;
+    }
+    set(st, |s| s.notify = on);
+    log::info!("tell me when someone joins: {}", if on { "on" } else { "off" });
+}
+
+async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceiver<Cmd>, st: Shared, sound: Arc<Sound>, watch: watch::Shared, ctx: egui::Context) {
+    let site = match api::Site::new(&cfg.site) {
+        Ok(s) => Arc::new(s),
+        Err(e) => {
+            set(&st, |s| {
+                s.join_msg = format!("{e:#}");
+                s.join_err = true;
+            });
+            ctx.request_repaint();
+            return;
+        }
+    };
+    site.set_owner_cookie(owner_cookie);
+    watch::start(site.clone(), cfg.events_url.clone(), watch.clone(), cfg.tray.clone());
+    let mut prefs = Prefs { noise_suppression: cfg.noise_suppression, volume: cfg.volume, bitrate: cfg.bitrate };
+    audio::start();
+    audio::set_volume(prefs.volume);
+    if !cfg.test_tone {
+        list_mics(&st);
+    } else if !cfg.fake_mics.is_empty() {
+        let mics = cfg.fake_mics.iter().enumerate().map(|(i, n)| (format!("made-up-{i}"), n.clone())).collect();
+        set(&st, |s| s.mics = mics);
+    }
+    refresh(&site, &st).await;
+    ctx.request_repaint();
+    let mut tick = tokio::time::interval(Duration::from_secs(10));
+    tick.tick().await;
+    loop {
+        tokio::select! {
+            cmd = rx.recv() => match cmd {
+                None => break,
+                Some(Cmd::Refresh) => refresh(&site, &st).await,
+                Some(Cmd::Join { room, name, password }) => {
+                    in_room(&cfg, &site, room, name, password, &mut prefs, &mut rx, &st, &sound, &watch, &ctx).await;
+                    refresh(&site, &st).await;
+                }
+                Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
+                Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
+                Some(Cmd::NoiseSuppression(ns)) => prefs.noise_suppression = ns,
+                Some(Cmd::Volume(v)) => {
+                    prefs.volume = v;
+                    audio::set_volume(v);
+                }
+                Some(Cmd::Bitrate(b)) => prefs.bitrate = b,
+                Some(Cmd::Leave) | Some(Cmd::Mute(_)) | Some(Cmd::Moderate { .. }) => {}
+                Some(Cmd::ClearCardMsg) => card(&st, "", false),
+                Some(Cmd::ClearJoinMsg) => set(&st, |s| s.join_msg.clear()),
+                Some(other) => {
+                    account(&site, &st, other).await;
+                    refresh(&site, &st).await;
+                }
+            },
+            _ = tick.tick() => refresh(&site, &st).await,
+        }
+        keep(&cfg, &site, &st, &watch);
+        ctx.request_repaint();
+    }
+}
+
+async fn refresh(site: &api::Site, st: &Shared) {
+    match site.rooms_as(None, &who(st, "")).await {
+        Ok((list, _)) => set(st, |s| {
+            s.rooms = list;
+            if !s.rooms_loaded && s.join_msg == NETWORK {
+                s.join_msg.clear();
+                s.join_err = false;
+            }
+            s.rooms_loaded = true;
+        }),
+        Err(e) => {
+            log::warn!("room list: {e:#}");
+            set(st, |s| {
+                if !s.rooms_loaded {
+                    s.join_msg = NETWORK.to_string();
+                    s.join_err = true;
+                }
+            });
+        }
+    }
+}
+
+fn my_room(v: &Value) -> Option<MyRoom> {
+    let r = v.get("room")?;
+    if !r.is_object() {
+        return None;
+    }
+    let text = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    let flag = |k: &str| r.get(k).and_then(Value::as_bool).unwrap_or(false);
+    Some(MyRoom { link: text("link"), name: text("name"), label: text("label"), open: flag("open"), listed: flag("listed") })
+}
+
+/// Logging in and out, the account, the own private room: everything that is not the room itself.
+async fn account(site: &api::Site, st: &Shared, cmd: Cmd) {
+    let login = st.lock().ok().and_then(|s| s.login.clone());
+    let token = login.as_ref().map(|l| l.token.clone()).unwrap_or_default();
+    set(st, |s| s.busy = true);
+    // one request; None = the site did not answer
+    let ask = |body: Value| async move { site.post(&body).await.ok() };
+    match cmd {
+        Cmd::Login { user, password, remember } => {
+            card(st, CHECKING, false);
+            set(st, |s| s.busy = true);
+            match ask(json!({ "user": user, "password": password, "remember": remember })).await {
+                None => card(st, NETWORK, true),
+                Some((200, j)) => {
+                    let token = j.get("login").and_then(Value::as_str).unwrap_or("").to_string();
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    if token.is_empty() {
+                        return card(st, SERVER, true);
+                    }
+                    let owner = token == "owner";
+                    log::info!("logged in as {}", if owner { "the owner" } else { "an individual login" });
+                    set(st, |s| {
+                        s.login = Some(Login { token: token.clone(), name, owner });
+                        s.remember = remember;
+                        s.card_msg.clear();
+                        s.busy = false;
+                        s.join_msg.clear();
+                        s.nav = Some(Nav::Join);
+                    });
+                    if !owner {
+                        load_private(site, st, &token).await;
+                    }
+                }
+                Some((429, _)) => card(st, LIMITED, true),
+                Some((423, _)) => card(st, OWNER_PAUSED, true),
+                Some(_) => card(st, BAD_LOGIN, true),
+            }
+        }
+        Cmd::DashLoad => dash_load(site, st).await,
+        Cmd::DashPost { mut fields, secret } => {
+            let action = fields.iter().find(|f| f.0 == "action").map(|f| f.1.clone()).unwrap_or_default();
+            set(st, |s| {
+                s.dash.busy = true;
+                s.dash.action = action.clone();
+                s.dash.msg.clear();
+                s.dash.link.clear();
+            });
+            let fail = |text: &str| {
+                set(st, |s| {
+                    s.dash.msg = text.to_string();
+                    s.dash.err = true;
+                    s.dash.busy = false;
+                    s.busy = false;
+                })
+            };
+            if let Some(password) = secret {
+                // an end-to-end encrypted room: a fresh salt, and only the proof goes to the site
+                let iter = st.lock().ok().and_then(|s| s.dash.data.as_ref().and_then(|d| d.get("iter").and_then(Value::as_u64))).unwrap_or(0) as u32;
+                let Some(salt) = keys::new_salt().filter(|s| keys::acceptable(s, iter)) else { return fail(SERVER) };
+                let (pw, salt2) = (password, salt.clone());
+                let Ok(k) = tokio::task::spawn_blocking(move || keys::derive(&pw, &salt2, iter)).await else { return fail(SERVER) };
+                fields.retain(|f| f.0 != "password");
+                for (k, v) in [("e2ee", "1".to_string()), ("salt", salt), ("iter", iter.to_string()), ("auth", k.auth)] {
+                    fields.push((k.to_string(), v));
+                }
+            }
+            match site.dashboard_post(&fields).await {
+                Err(_) => fail(NETWORK),
+                Ok((401, _)) => logged_out(site, st),
+                Ok((429, _)) => fail(LIMITED),
+                Ok((200, v)) if v.is_object() => {
+                    let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+                    if v.get("out").and_then(Value::as_bool) == Some(true) {
+                        // signed out (on all devices): back to the public front door
+                        site.set_owner_cookie(None);
+                        set(st, |s| {
+                            s.login = None;
+                            s.dash = Dash::default();
+                            s.busy = false;
+                            s.join_msg = text("msg");
+                            s.join_err = false;
+                            s.nav = Some(Nav::Join);
+                        });
+                        return;
+                    }
+                    set(st, |s| {
+                        s.dash.msg = text("msg");
+                        s.dash.err = v.get("err").and_then(Value::as_bool).unwrap_or(false);
+                        s.dash.link = text("link");
+                        s.dash.link_name = text("name");
+                        s.dash.relinked = v.get("relinked").and_then(Value::as_bool).unwrap_or(false);
+                    });
+                    dash_load(site, st).await;
+                }
+                Ok(_) => fail(SERVER),
+            }
+        }
+        Cmd::OpenLink(key) => {
+            card(st, CHECKING, false);
+            set(st, |s| s.busy = true);
+            match ask(json!({ "setup": key, "check": true })).await {
+                None => card(st, NETWORK, true),
+                Some((200, j)) => {
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    card(st, "", false);
+                    set(st, |s| s.nav = Some(Nav::Setup { key, name }));
+                }
+                Some((401, j)) if j.get("error").and_then(Value::as_str) == Some("used") => {
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    card(st, "", false);
+                    let same = login.as_ref().map(|l| l.name == name).unwrap_or(false); // already logged in as them
+                    if !same {
+                        set(st, |s| s.nav = Some(Nav::Login { name, note: LINK_USED.to_string() }));
+                    }
+                }
+                Some((429, _)) => card(st, LIMITED, true),
+                Some(_) => card(st, BAD_LINK, true),
+            }
+        }
+        Cmd::Setup { key, name, password, remember } => {
+            card(st, CHECKING, false);
+            set(st, |s| s.busy = true);
+            match ask(json!({ "setup": key, "newpw": password, "name": name })).await {
+                None => card(st, NETWORK, true),
+                Some((200, j)) => {
+                    let token = j.get("login").and_then(Value::as_str).unwrap_or("").to_string();
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or(&name).to_string();
+                    if token.is_empty() {
+                        return card(st, SERVER, true);
+                    }
+                    set(st, |s| {
+                        s.login = Some(Login { token: token.clone(), name, owner: false });
+                        s.remember = remember;
+                        s.busy = false;
+                        s.card_msg.clear();
+                        s.join_msg = PW_SAVED.to_string();
+                        s.join_err = false;
+                        s.nav = Some(Nav::Join);
+                    });
+                    load_private(site, st, &token).await;
+                }
+                Some((401, j)) if j.get("error").and_then(Value::as_str) == Some("used") => {
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                    card(st, "", false);
+                    set(st, |s| s.nav = Some(Nav::Login { name, note: LINK_USED.to_string() }));
+                }
+                Some((409, _)) => card(st, NAME_TAKEN, true),
+                Some((429, _)) => card(st, LIMITED, true),
+                Some((400, j)) => card(st, if j.get("error").and_then(Value::as_str) == Some("name") { BAD_NAME } else { PW_SHORT }, true),
+                Some((401, _)) => card(st, BAD_LINK, true),
+                Some(_) => card(st, SERVER, true),
+            }
+        }
+        Cmd::Logout => {
+            if !token.is_empty() {
+                let _ = ask(json!({ "logout": token })).await; // the server forgets this device's login
+            }
+            site.set_owner_cookie(None);
+            set(st, |s| {
+                s.login = None;
+                s.my_room = None;
+                s.busy = false;
+                s.card_msg.clear();
+                s.join_msg.clear();
+                s.nav = Some(Nav::Join);
+            });
+        }
+        Cmd::Account { current, name, new_password } => {
+            card(st, CHECKING, false);
+            set(st, |s| s.busy = true);
+            match ask(json!({ "account": token, "password": current, "name": name, "newpw": new_password })).await {
+                None => card(st, NETWORK, true),
+                Some((200, j)) => {
+                    let name = j.get("name").and_then(Value::as_str).unwrap_or(&name).to_string();
+                    let pw_changed = j.get("changed").and_then(Value::as_array).map(|a| a.iter().any(|c| c.as_str() == Some("password"))).unwrap_or(false);
+                    set(st, |s| {
+                        if let Some(l) = s.login.as_mut() {
+                            l.name = name;
+                        }
+                        // as the page: back to the join card, the message there
+                        s.busy = false;
+                        s.card_msg.clear();
+                        s.join_msg = if pw_changed { SAVED_PW } else { SAVED }.to_string();
+                        s.join_err = false;
+                        s.nav = Some(Nav::Join);
+                    });
+                }
+                Some((401, j)) if j.get("error").and_then(Value::as_str) == Some("login") => logged_out(site, st),
+                Some((429, _)) => card(st, LIMITED, true),
+                Some((409, _)) => card(st, NAME_TAKEN, true),
+                Some((401, _)) => card(st, WRONG_CURRENT, true),
+                Some((400, j)) => card(st, if j.get("error").and_then(Value::as_str) == Some("name") { BAD_NAME } else { PW_SHORT }, true),
+                Some(_) => card(st, SERVER, true),
+            }
+        }
+        Cmd::PrivLoad => {
+            card(st, CHECKING, false);
+            match ask(json!({ "private": "get", "login": token })).await {
+                None => card(st, NETWORK, true),
+                Some((401, _)) => logged_out(site, st),
+                Some((200, j)) => {
+                    set(st, |s| {
+                        s.my_room = my_room(&j);
+                        s.my_room_rev += 1;
+                    });
+                    card(st, "", false);
+                }
+                Some(_) => card(st, SERVER, true),
+            }
+        }
+        Cmd::PrivPassword { password, listed } => {
+            let (had, was_open) = st.lock().map(|s| (s.my_room.is_some(), s.my_room.as_ref().map(|r| r.open).unwrap_or(false))).unwrap_or_default();
+            card(st, CHECKING, false);
+            set(st, |s| s.busy = true);
+            // the room's password never leaves this device: a fresh salt, and only the proof goes to the site
+            let iter = match ask(json!({ "private": "get", "login": token })).await {
+                Some((200, j)) => j.get("iter").and_then(Value::as_u64).unwrap_or(0) as u32,
+                Some((401, _)) => return logged_out(site, st),
+                _ => return card(st, NETWORK, true),
+            };
+            let Some(salt) = keys::new_salt() else { return card(st, SERVER, true) };
+            if !keys::acceptable(&salt, iter) {
+                return card(st, SERVER, true);
+            }
+            let (pw, salt2) = (password.clone(), salt.clone());
+            let Ok(k) = tokio::task::spawn_blocking(move || keys::derive(&pw, &salt2, iter)).await else { return card(st, SERVER, true) };
+            match ask(json!({ "private": "set", "login": token, "salt": salt, "iter": iter, "auth": k.auth, "listed": listed })).await {
+                None => card(st, NETWORK, true),
+                Some((401, _)) => logged_out(site, st),
+                Some((200, j)) if my_room(&j).is_some() => {
+                    set(st, |s| {
+                        s.my_room = my_room(&j);
+                        s.my_room_rev += 1;
+                    });
+                    card(st, if !had { PRIV_MADE } else if was_open { PRIV_LOCKED } else { PRIV_CHANGED }, false);
+                }
+                Some((429, _)) => card(st, LIMITED, true),
+                Some(_) => card(st, SERVER, true),
+            }
+        }
+        Cmd::PrivOpen { listed } => {
+            let had = st.lock().map(|s| s.my_room.is_some()).unwrap_or(false);
+            private_change(site, st, json!({ "private": "set", "login": token, "open": true, "listed": listed }), |_| if had { PRIV_NOW_OPEN.to_string() } else { PRIV_MADE_OPEN.to_string() }).await;
+        }
+        Cmd::PrivName(name) => {
+            private_change(site, st, json!({ "private": "name", "login": token, "name": name }), |r| {
+                format!("Saved. Your room is called {} now; its link changed with it, and the old link still works.", r.name)
+            })
+            .await;
+        }
+        Cmd::PrivListed(listed) => {
+            private_change(site, st, json!({ "private": "listed", "login": token, "listed": listed }), |r| if r.listed { PRIV_LISTED.to_string() } else { PRIV_UNLISTED.to_string() }).await;
+        }
+        Cmd::PrivDelete => match ask(json!({ "private": "delete", "login": token })).await {
+            None => card(st, NETWORK, true),
+            Some((s, _)) if (200..300).contains(&s) => {
+                set(st, |s| {
+                    s.my_room = None;
+                    s.my_room_rev += 1;
+                });
+                card(st, PRIV_GONE, false);
+            }
+            Some((401, _)) => logged_out(site, st),
+            Some(_) => card(st, SERVER, true),
+        },
+        _ => set(st, |s| s.busy = false),
+    }
+}
+
+/// Reads the owner dashboard from the site.
+async fn dash_load(site: &api::Site, st: &Shared) {
+    set(st, |s| s.dash.busy = true);
+    match site.dashboard().await {
+        Ok((401, _)) => return logged_out(site, st),
+        Ok((200, v)) if v.is_object() => set(st, |s| {
+            s.dash.data = Some(v);
+            s.dash.rev += 1;
+            s.dash.off = false;
+        }),
+        Ok(_) => set(st, |s| s.dash.off = true), // the site's page, not data: this site does not have the change yet
+        Err(_) => set(st, |s| {
+            if s.dash.data.is_none() {
+                s.dash.msg = NETWORK.to_string();
+                s.dash.err = true;
+            }
+        }),
+    }
+    set(st, |s| {
+        s.dash.busy = false;
+        s.busy = false;
+    });
+}
+
+async fn load_private(site: &api::Site, st: &Shared, token: &str) {
+    if let Ok((200, j)) = site.post(&json!({ "private": "get", "login": token })).await {
+        set(st, |s| {
+            s.my_room = my_room(&j);
+            s.my_room_rev += 1;
+        });
+    }
+}
+
+/// One change to the own private room; `done` words the success from the room as it is afterwards.
+async fn private_change(site: &api::Site, st: &Shared, body: Value, done: impl FnOnce(&MyRoom) -> String) {
+    match site.post(&body).await {
+        Err(_) => card(st, NETWORK, true),
+        Ok((401, _)) => logged_out(site, st),
+        Ok((200, j)) => match my_room(&j) {
+            Some(r) => {
+                let msg = done(&r);
+                set(st, |s| {
+                    s.my_room = Some(r);
+                    s.my_room_rev += 1;
+                });
+                card(st, &msg, false);
+            }
+            None => card(st, SERVER, true),
+        },
+        Ok((429, _)) => card(st, LIMITED, true),
+        Ok((_, j)) => card(st, j.get("message").and_then(Value::as_str).unwrap_or(SERVER), true),
+    }
+}
+
+/// The microphones as WebRTC's device module sees them.
+fn list_mics(st: &Shared) {
+    match PlatformAudio::new() {
+        Ok(audio) => {
+            let mics: Vec<(String, String)> = audio.recording_devices().map(|d| (d.id.as_str().to_string(), d.name)).collect();
+            log::info!("microphones: {}", mics.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join(" | "));
+            set(st, |s| s.mics = mics);
+        }
+        Err(e) => log::warn!("no sound devices: {e:?}"),
+    }
+}
+
+/// The sound devices for a room: the chosen microphone, echo cancellation and gain control on,
+/// noise suppression as chosen. WebRTC then captures and plays by itself.
+fn open_audio(st: &Shared, prefs: &Prefs) -> Result<PlatformAudio, String> {
+    let audio = PlatformAudio::new().map_err(|e| {
+        log::warn!("no sound devices: {e:?}");
+        MIC_NOT_FOUND.to_string()
+    })?;
+    let devices: Vec<_> = audio.recording_devices().collect();
+    if devices.is_empty() {
+        return Err(MIC_NOT_FOUND.to_string());
+    }
+    set(st, |s| s.mics = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect());
+    let chosen = st.lock().ok().and_then(|s| s.mic.clone());
+    if let Some(id) = chosen {
+        match devices.iter().find(|d| d.id.as_str() == id) {
+            Some(d) => {
+                if let Err(e) = audio.set_recording_device(&d.id) {
+                    log::warn!("microphone {}: {e:?}", d.name);
+                }
+            }
+            None => set(st, |s| s.mic = None), // it is gone: the system's default
+        }
+    }
+    let mut ap = AudioProcessingOptions::default();
+    ap.echo_cancellation = true;
+    ap.auto_gain_control = true;
+    // Standard is WebRTC's own filter; with Strong it is off and RNNoise works on the sound instead
+    ap.noise_suppression = prefs.noise_suppression == Ns::Standard;
+    if let Err(e) = audio.configure_audio_processing(ap) {
+        log::warn!("audio processing: {e:?}");
+    }
+    audio::set_strong(prefs.noise_suppression == Ns::Strong);
+    log::info!(
+        "sound processing: echo cancellation {:?}, gain control {:?}, noise suppression {:?}",
+        audio.active_aec_type(),
+        audio.active_agc_type(),
+        audio.active_ns_type()
+    );
+    Ok(audio)
+}
+
+/// What the site or the network said, in the page's words. None: the login no longer works.
+fn in_words(e: &anyhow::Error) -> Option<String> {
+    if let Some(r) = e.downcast_ref::<api::JoinRefused>() {
+        return Some(
+            match (r.status, r.code.as_str()) {
+                (401, "login") => return None,
+                (401, _) => WRONG_PW,
+                (429, _) => LIMITED,
+                (409, "name_login") => NAME_LOGIN,
+                (409, "name_used") => NAME_USED,
+                (409, "name_room") => NAME_ROOM,
+                (409, _) => NAME_TAKEN,
+                (404, _) => ROOM_GONE,
+                _ => SERVER,
+            }
+            .to_string(),
+        );
+    }
+    if e.downcast_ref::<api::NoAnswer>().is_some() {
+        return Some(NETWORK.to_string());
+    }
+    log::warn!("join: {e:#}");
+    Some(SERVER.to_string())
+}
+
+/// A steady test tone in place of a microphone (bench tests and screenshots).
+fn tone(source: NativeAudioSource, stop: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        let mut n: u64 = 0;
+        while !stop.load(Ordering::Relaxed) {
+            let mut frame = AudioFrame::new(48_000, 1, 480);
+            for (i, s) in frame.data.to_mut().iter_mut().enumerate() {
+                let t = (n + i as u64) as f64 / 48_000.0;
+                *s = (0.3 * (2.0 * std::f64::consts::PI * 880.0 * t).sin() * 32767.0) as i16;
+            }
+            n += 480;
+            audio::feed_own(&frame.data); // the tone is this client's own sound: its ring shows it
+            if source.capture_frame(&frame).await.is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Keeps the newest samples of what arrives from one person, for their ring.
+fn hear(track: RemoteAudioTrack, identity: String, sound: Arc<Sound>) {
+    tokio::spawn(async move {
+        let mut stream = NativeAudioStream::new(track.rtc_track(), 48_000, 1);
+        while let Some(frame) = stream.next().await {
+            let Ok(mut heard) = sound.heard.lock() else { break };
+            let tail = heard.entry(identity.clone()).or_insert_with(audio::Tail::new);
+            for s in frame.data.iter() {
+                tail.push(*s as f32 / 32768.0);
+            }
+            tail.last = std::time::Instant::now();
+        }
+        if let Ok(mut heard) = sound.heard.lock() {
+            heard.remove(&identity);
+        }
+    });
+}
+
+/// The own microphone's level, as WebRTC's statistics give it, about twelve times a second.
+fn own_level(track: LocalAudioTrack, sound: Arc<Sound>, stop: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        let (mut energy, mut seconds, mut told) = (0.0f64, 0.0f64, false);
+        let started = std::time::Instant::now();
+        let mut warned = false;
+        while !stop.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            if !told && !warned && !track.is_muted() && started.elapsed() > Duration::from_secs(8) {
+                warned = true;
+                // for whoever reads the log after a test: the ring stays still and nobody hears you
+                log::warn!("no sound from the microphone in the first 8 s (wrong microphone chosen, switched off, or Windows keeps apps from using it)");
+            }
+            let Ok(stats) = track.get_stats().await else { continue };
+            for s in stats {
+                if let RtcStats::MediaSource(m) = s {
+                    // the level over the last stretch, from the running totals; the momentary value as a fallback
+                    let (de, dt) = (m.audio.total_audio_energy - energy, m.audio.total_samples_duration - seconds);
+                    (energy, seconds) = (m.audio.total_audio_energy, m.audio.total_samples_duration);
+                    let level = if dt > 0.0 && de >= 0.0 { (de / dt).sqrt() } else { m.audio.audio_level };
+                    if level > 0.01 && !told {
+                        told = true;
+                        log::info!("the microphone delivers sound");
+                    }
+                    if let Ok(mut l) = sound.own_level.lock() {
+                        *l = level as f32;
+                    }
+                }
+            }
+        }
+        if let Ok(mut l) = sound.own_level.lock() {
+            *l = 0.0;
+        }
+    });
+}
+
+/// The join and leave sounds of the room you are in, by the page's rules (app.js sfx*): a plop when
+/// someone joins, the same backwards when someone leaves. Someone whose connection dies gets the leave
+/// plop at once (their audio stops arriving, or the media server reports them lost), long before the
+/// server drops them, and only once; should they come back after all, the join plop. Only for people
+/// seen alive since this device joined: no plop for a ghost.
+struct Sfx {
+    /// No plop before this moment: the people already in the room fill in, a reconnect settles.
+    quiet_until: tokio::time::Instant,
+    last: Option<tokio::time::Instant>,
+    gone: HashSet<String>,
+    alive: HashSet<String>,
+    /// identity -> packets received, and when that count last grew
+    seen: HashMap<String, (u64, tokio::time::Instant)>,
+    /// A plop was just played: the microphone has to stay silent for it.
+    played: bool,
+    /// The volume slider's value: the plops follow it.
+    volume: u32,
+}
+
+/// Without any audio packet for this long, someone with their microphone on is gone (Opus sends a little
+/// every 400 ms even in silence).
+const DROP_AFTER: Duration = Duration::from_millis(2500);
+
+impl Sfx {
+    fn new(volume: u32) -> Self {
+        Sfx {
+            quiet_until: tokio::time::Instant::now() + Duration::from_millis(1500),
+            last: None,
+            gone: HashSet::new(),
+            alive: HashSet::new(),
+            seen: HashMap::new(),
+            played: false,
+            volume,
+        }
+    }
+
+    fn quiet(&mut self, ms: u64) {
+        self.quiet_until = tokio::time::Instant::now() + Duration::from_millis(ms);
+    }
+
+    fn play(&mut self, which: sound::Plop) {
+        let now = tokio::time::Instant::now();
+        if now < self.quiet_until || self.last.map(|t| now - t < Duration::from_millis(700)).unwrap_or(false) {
+            return;
+        }
+        self.last = Some(now);
+        let gain = plop_gain(self.volume);
+        if gain > 0.0 {
+            self.played = true; // only a plop that sounds needs the microphone kept silent
+        }
+        sound::play(which, gain);
+    }
+
+    fn arrived(&mut self, id: &str) {
+        self.gone.remove(id);
+        self.alive.insert(id.to_string());
+        self.play(sound::Plop::Join);
+    }
+
+    fn left(&mut self, id: &str) {
+        let was_alive = self.alive.remove(id);
+        self.seen.remove(id);
+        if self.gone.remove(id) || !was_alive {
+            return; // played when the connection was lost, or a ghost
+        }
+        self.play(sound::Plop::Leave);
+    }
+
+    fn dropped(&mut self, id: &str) {
+        if self.alive.remove(id) {
+            self.gone.insert(id.to_string());
+            self.play(sound::Plop::Leave);
+        }
+    }
+
+    fn back(&mut self, id: &str) {
+        if self.gone.remove(id) {
+            self.play(sound::Plop::Join); // back after all
+        }
+        self.alive.insert(id.to_string());
+    }
+
+    /// Once a second: whose audio still arrives? When everyone's stops at once it is this device's own
+    /// connection, not them: no plop then.
+    async fn watch(&mut self, room: &Room) {
+        let now = tokio::time::Instant::now();
+        let (mut stalled, mut live) = (Vec::new(), 0);
+        for p in room.remote_participants().values() {
+            let id = p.identity().to_string();
+            let audio = p.track_publications().values().find(|t| t.kind() == TrackKind::Audio && !t.is_muted()).and_then(|t| t.track());
+            let Some(RemoteTrack::Audio(audio)) = audio else {
+                // nothing to check (no microphone yet, or muted): taken as alive
+                self.seen.remove(&id);
+                if !self.gone.contains(&id) {
+                    self.alive.insert(id);
+                }
+                continue;
+            };
+            let Ok(stats) = audio.get_stats().await else { continue };
+            let Some(n) = stats.iter().find_map(|s| match s {
+                RtcStats::InboundRtp(i) => Some(i.received.packets_received),
+                _ => None,
+            }) else {
+                continue;
+            };
+            match self.seen.get(&id).copied() {
+                Some((before, since)) if before == n => {
+                    if now - since > DROP_AFTER {
+                        stalled.push(id);
+                    }
+                }
+                before => {
+                    self.seen.insert(id.clone(), (n, now));
+                    live += 1;
+                    if before.is_some() {
+                        self.back(&id); // audio flowing since we started watching: alive (again)
+                    }
+                }
+            }
+        }
+        if stalled.len() > 1 && live == 0 {
+            return;
+        }
+        for id in stalled {
+            self.dropped(&id);
+        }
+    }
+}
+
+fn mic_muted(p: &RemoteParticipant) -> bool {
+    p.track_publications().values().any(|t| t.kind() == TrackKind::Audio && t.is_muted())
+}
+
+/// Who is in the room, for the window. Who is speaking is each person's own state as the sound engine
+/// keeps it: the "speakers changed" event only carries those whose state just changed, not everyone
+/// who is speaking.
+fn show_people(room: &Room, muted: bool, st: &Shared) {
+    let me = room.local_participant();
+    let owner = |a: HashMap<String, String>| a.get("person").map(String::as_str) == Some("owner");
+    let mut all = vec![Person {
+        identity: me.identity().to_string(),
+        name: me.name(),
+        me: true,
+        speaking: me.is_speaking() && !muted,
+        muted,
+        protected: owner(me.attributes()),
+    }];
+    let mut others: Vec<Person> = room
+        .remote_participants()
+        .values()
+        .map(|p| Person {
+            identity: p.identity().to_string(),
+            name: p.name(),
+            me: false,
+            speaking: p.is_speaking(),
+            muted: mic_muted(p),
+            protected: owner(p.attributes()),
+        })
+        .collect();
+    others.sort_by_key(|p| p.name.to_lowercase());
+    all.extend(others);
+    set(st, |s| s.people = all);
+}
+
+/// Who may mute and remove in this room, and whom they muted (the only ones they may unmute).
+async fn moderation(site: &api::Site, st: &Shared, info: &api::RoomInfo) {
+    let login = st.lock().ok().and_then(|s| s.login.clone());
+    let mine = info.kind == "private" && info.mine && login.as_ref().map(|l| !l.owner).unwrap_or(false);
+    let list = |j: &Value| j.get("muted").and_then(Value::as_array).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+    if mine {
+        let token = login.map(|l| l.token).unwrap_or_default();
+        let muted = match site.post(&json!({ "mutes": info.id, "login": token })).await {
+            Ok((200, j)) => list(&j),
+            _ => Vec::new(),
+        };
+        set(st, |s| {
+            s.moderator = true;
+            s.unmutable = muted;
+        });
+        return;
+    }
+    let (is_owner, muted) = match site.owner_get().await {
+        Ok((200, j)) => (j.get("owner").and_then(Value::as_bool).unwrap_or(false), list(&j)),
+        _ => (false, Vec::new()),
+    };
+    set(st, |s| {
+        s.moderator = is_owner;
+        s.unmutable = muted;
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn in_room(
+    cfg: &Config,
+    site: &Arc<api::Site>,
+    info: api::RoomInfo,
+    name: String,
+    password: String,
+    prefs: &mut Prefs,
+    rx: &mut UnboundedReceiver<Cmd>,
+    st: &Shared,
+    sound: &Arc<Sound>,
+    watch: &watch::Shared,
+    ctx: &egui::Context,
+) {
+    set(st, |s| {
+        s.phase = Phase::Joining;
+        s.join_msg.clear();
+        s.join_err = false;
+        s.room_msg.clear();
+        s.room_info.clear();
+        s.people.clear();
+        s.moderator = false;
+        s.unmutable.clear();
+    });
+    ctx.request_repaint();
+    let fail = |msg: String| {
+        set(st, |s| {
+            s.phase = Phase::Idle;
+            s.join_msg = msg;
+            s.join_err = true;
+        });
+        ctx.request_repaint();
+    };
+
+    // The sound devices come before the join: a missing microphone stops here, before the site has counted a join.
+    let audio = if cfg.test_tone {
+        None
+    } else {
+        match open_audio(st, prefs) {
+            Ok(a) => Some(a),
+            Err(msg) => return fail(msg),
+        }
+    };
+    let asker = who(st, &name);
+    let prep = match engine::prepare(site, &info, &asker, &password, &cfg.device).await {
+        Ok(p) => p,
+        Err(e) => match in_words(&e) {
+            Some(msg) => return fail(msg),
+            None => {
+                set(st, |s| s.phase = Phase::Idle);
+                return logged_out(site, st);
+            }
+        },
+    };
+    let j = prep.join;
+    let mut ro = RoomOptions::default();
+    if j.e2ee {
+        match prep.key {
+            Some(key) => ro.encryption = Some(engine::e2ee(key)),
+            None => return fail(SERVER.to_string()),
+        }
+    }
+    let (room, mut events) = match Room::connect(&j.url, &j.token, ro).await {
+        Ok(x) => x,
+        Err(e) => {
+            log::warn!("connect: {e}");
+            return fail(CONNECT_FAIL.to_string());
+        }
+    };
+    log::info!("joined \"{}\"{}", j.room_name, if j.e2ee { " (end-to-end encrypted)" } else { "" });
+    // "I am in", as the page says it: the site then tells those who asked to be told when someone joins
+    if !j.grant.is_empty() {
+        let (site, grant) = (site.clone(), j.grant.clone());
+        tokio::spawn(async move {
+            match site.announce(&grant).await {
+                Ok(200) => log::info!("the site knows this join is in the room: the others are told"),
+                Ok(status) => log::warn!("the site did not take the news of this join (answer {status})"),
+                Err(e) => log::warn!("could not tell the site about this join: {e:#}"),
+            }
+        });
+    }
+    // the proof of this join: what "Tell me when someone joins" runs on from now
+    if let Ok(mut w) = watch.lock() {
+        if !j.grant.is_empty() {
+            w.grant = j.grant.clone();
+        }
+        w.in_room = true;
+        w.joined_as(&room.local_participant().name());
+    }
+    keep(cfg, site, st, watch);
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let track = match &audio {
+        Some(a) => LocalAudioTrack::create_audio_track("microphone", a.rtc_source()),
+        None => {
+            let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 200);
+            tone(source.clone(), stop.clone());
+            LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source))
+        }
+    };
+    let options = engine::publish_options(j.red, j.e2ee, prefs.bitrate);
+    if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
+        log::warn!("publish: {e}");
+        set(st, |s| s.room_msg = MIC_FAILED.to_string());
+    }
+    own_level(track.clone(), sound.clone(), stop.clone());
+
+    set(st, |s| {
+        s.phase = Phase::Connected;
+        s.room_name = j.room_name.clone();
+        s.room_link = info.link.clone();
+        s.e2ee = j.e2ee;
+        s.muted = false;
+        s.joined_bitrate = prefs.bitrate;
+        s.joined_once |= !j.grant.is_empty();
+        if let Some(l) = s.login.as_mut() {
+            if !j.name.is_empty() {
+                l.name = j.name.clone();
+            }
+        }
+    });
+    let mut muted = false;
+    // the join and leave sounds; while one plays, the microphone sends silence (not a mute: nobody sees
+    // one), so that the plop never reaches the others through this microphone
+    let mut sfx = Sfx::new(prefs.volume);
+    let mut sfx_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut gate_until: Option<tokio::time::Instant> = None;
+    let mut gated = false;
+    // the decryption message clears 6 s after the last report (LiveKit repeats it while frames fail)
+    let mut notice_until: Option<tokio::time::Instant> = None;
+    show_people(&room, muted, st);
+    moderation(site, st, &info).await;
+    ctx.request_repaint();
+
+    let how = loop {
+        tokio::select! {
+            ev = events.recv() => {
+                let Some(ev) = ev else { break LOST };
+                match ev {
+                    RoomEvent::ActiveSpeakersChanged { .. } => {} // each person's own state is read below
+                    RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(a), participant, .. } => {
+                        hear(a, participant.identity().to_string(), sound.clone());
+                    }
+                    RoomEvent::TrackMuted { .. } | RoomEvent::TrackUnmuted { .. } => {
+                        let on = st.lock().map(|s| s.moderator).unwrap_or(false);
+                        if on {
+                            moderation(site, st, &info).await; // who may be unmuted now
+                        }
+                    }
+                    RoomEvent::E2eeStateChanged { participant, state } => {
+                        let theirs = participant.identity() != room.local_participant().identity();
+                        if theirs && matches!(state, EncryptionState::DecryptionFailed | EncryptionState::MissingKey) {
+                            let who = participant.name();
+                            set(st, |s| s.room_msg = format!("{who}'s audio can't be decrypted. They may be using an old password of this room."));
+                            notice_until = Some(tokio::time::Instant::now() + Duration::from_secs(6));
+                        }
+                    }
+                    RoomEvent::Reconnecting => set(st, |s| s.phase = Phase::Reconnecting),
+                    RoomEvent::Reconnected => {
+                        sfx.quiet(2000);
+                        set(st, |s| s.phase = Phase::Connected);
+                    }
+                    RoomEvent::ParticipantConnected(p) => sfx.arrived(p.identity().as_str()),
+                    RoomEvent::ParticipantDisconnected(p) => sfx.left(p.identity().as_str()),
+                    RoomEvent::ConnectionQualityChanged { quality, participant: Participant::Remote(p) } => {
+                        let id = p.identity().to_string();
+                        if quality == ConnectionQuality::Lost {
+                            sfx.dropped(&id);
+                        } else if sfx.gone.contains(&id) {
+                            sfx.back(&id);
+                        }
+                    }
+                    RoomEvent::Disconnected { reason } => {
+                        log::info!("disconnected: {reason:?}");
+                        break if matches!(reason, livekit::DisconnectReason::ParticipantRemoved | livekit::DisconnectReason::RoomDeleted) { REMOVED } else { LOST };
+                    }
+                    _ => {}
+                }
+                // the server may mute this microphone (the owner, or a private room's owner)
+                let server_muted = track.is_muted();
+                if server_muted != muted {
+                    muted = server_muted;
+                    set(st, |s| s.muted = muted);
+                }
+                show_people(&room, muted, st);
+            }
+            cmd = rx.recv() => match cmd {
+                None | Some(Cmd::Leave) => break LEFT,
+                Some(Cmd::Mute(m)) => {
+                    muted = m;
+                    if m { track.mute() } else { track.unmute() }
+                    set(st, |s| s.muted = m);
+                    show_people(&room, muted, st);
+                }
+                Some(Cmd::NoiseSuppression(ns)) => {
+                    prefs.noise_suppression = ns;
+                    if let Some(a) = &audio {
+                        if let Err(e) = a.set_noise_suppression(ns == Ns::Standard, false) {
+                            log::warn!("noise suppression: {e:?}");
+                        }
+                    }
+                    audio::set_strong(ns == Ns::Strong);
+                }
+                Some(Cmd::Volume(v)) => {
+                    prefs.volume = v;
+                    sfx.volume = v;
+                    audio::set_volume(v);
+                }
+                Some(Cmd::Mic(id)) => {
+                    if let Some(a) = &audio {
+                        let found = a.recording_devices().find(|d| Some(d.id.as_str()) == id.as_deref() || (id.is_none() && d.index == 0));
+                        match found.map(|d| a.switch_recording_device(&d.id)) {
+                            Some(Ok(())) => set(st, |s| { s.mic = id; s.room_msg.clear(); }),
+                            other => {
+                                log::warn!("microphone switch: {other:?}");
+                                set(st, |s| s.room_msg = MIC_BACK.to_string());
+                            }
+                        }
+                    } else {
+                        set(st, |s| s.mic = id);
+                    }
+                }
+                Some(Cmd::Bitrate(b)) => prefs.bitrate = b, // from the next join on
+                Some(Cmd::Notify(on)) => {
+                    set_notify(st, watch, on);
+                    keep(cfg, site, st, watch);
+                }
+                Some(Cmd::Moderate { action, identity }) => {
+                    let login = st.lock().ok().and_then(|s| s.login.clone());
+                    let mine = info.kind == "private" && info.mine && login.as_ref().map(|l| !l.owner).unwrap_or(false);
+                    let answer = if mine {
+                        site.post(&json!({ "moderate": action, "login": login.map(|l| l.token).unwrap_or_default(), "room": info.id, "identity": identity })).await
+                    } else {
+                        site.owner_post(&json!({ "action": action, "identity": identity, "room": info.id })).await
+                    };
+                    let said = |j: &Value| j.get("message").and_then(Value::as_str).map(str::to_string);
+                    match answer {
+                        Ok((200, j)) => set(st, |s| {
+                            s.room_msg.clear();
+                            s.room_info = said(&j).unwrap_or_default();
+                        }),
+                        Ok((_, j)) => set(st, |s| s.room_msg = said(&j).unwrap_or_else(|| DID_NOT_WORK.to_string())),
+                        Err(_) => set(st, |s| s.room_msg = NETWORK.to_string()),
+                    }
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    moderation(site, st, &info).await;
+                }
+                Some(_) => {}
+            },
+            _ = async { tokio::time::sleep_until(notice_until.unwrap()).await }, if notice_until.is_some() => {
+                notice_until = None;
+                set(st, |s| s.room_msg.clear());
+            }
+            _ = sfx_tick.tick() => sfx.watch(&room).await,
+            _ = async { tokio::time::sleep_until(gate_until.unwrap()).await }, if gate_until.is_some() => {
+                gate_until = None;
+                // a mute pressed in between stays a mute
+                if std::mem::take(&mut gated) && !track.is_muted() {
+                    track.enable();
+                }
+            }
+        }
+        if std::mem::take(&mut sfx.played) {
+            // for the plop, the time it takes to come out and 0.3 s of room echo
+            if !gated && !track.is_muted() {
+                track.disable();
+                gated = true;
+            }
+            gate_until = Some(tokio::time::Instant::now() + sound::LENGTH + Duration::from_millis(100 + 300));
+        }
+        ctx.request_repaint();
+    };
+
+    stop.store(true, Ordering::Relaxed);
+    if let Ok(mut w) = watch.lock() {
+        w.in_room = false;
+    }
+    let _ = room.close().await;
+    drop(audio);
+    if let Ok(mut heard) = sound.heard.lock() {
+        heard.clear();
+    }
+    log::info!("left the room: {how}");
+    set(st, |s| {
+        s.phase = Phase::Idle;
+        s.people.clear();
+        s.room_msg.clear();
+        s.room_info.clear();
+        s.moderator = false;
+        s.join_msg = how.to_string();
+        s.join_err = how != LEFT;
+    });
+    ctx.request_repaint();
+}

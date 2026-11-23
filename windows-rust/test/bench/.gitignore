@@ -1,0 +1,8 @@
+# made by setup.sh, fixture.py and make-tones.py: local only
+/voice-data/
+/www/
+/php.log
+/php.pid
+/fixture.json
+/fixture.err
+*.wav

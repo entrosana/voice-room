@@ -1,0 +1,34 @@
+<!doctype html><meta charset="utf-8"><title>ring calibration</title>
+<style>html,body{margin:0;background:#1F232B} canvas{position:absolute;width:64px;height:64px}</style>
+<body><script>
+// The web app's own ring drawing (site/app.js draw()), fed with fixed bar levels instead of a microphone.
+const BARS = 40, HALF = BARS / 2, R_RING = 23.5, BAR_MAX = 7;
+const C_SEAL = '#2bd4e8', C_LINE = '#525C70', C_WARN = '#D2685C';
+function draw(cv, lvl) {
+  const size = cv.clientWidth, dpr = Math.min(window.devicePixelRatio || 1, 2), px = Math.round(size * dpr);
+  cv.width = px; cv.height = px;
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, size, size);
+  const c = size / 2; let avg = 0; for (let k = 0; k < HALF; k++) avg += lvl[k]; avg /= HALF;
+  g.beginPath(); g.arc(c, c, R_RING, 0, Math.PI * 2); g.lineWidth = 1;
+  g.strokeStyle = avg > 0.02 ? C_SEAL : C_LINE; g.globalAlpha = Math.min(1, 0.45 + avg * 2); g.stroke();
+  g.beginPath();
+  for (let k = 0; k < HALF; k++) {
+    const len = 0.6 + lvl[k] * BAR_MAX, a = -Math.PI / 2 + ((k + 0.5) / HALF) * Math.PI;
+    for (const ang of [a, Math.PI - a]) {
+      const cos = Math.cos(ang), sin = Math.sin(ang);
+      g.moveTo(c + cos * (R_RING + 2), c + sin * (R_RING + 2)); g.lineTo(c + cos * (R_RING + 2 + len), c + sin * (R_RING + 2 + len));
+    }
+  }
+  g.lineCap = 'round'; g.lineWidth = 1.7; g.strokeStyle = C_SEAL; g.globalAlpha = Math.min(1, 0.35 + avg * 2.2);
+  g.shadowColor = C_SEAL; g.shadowBlur = 2 + avg * 10; g.stroke(); g.shadowBlur = 0; g.globalAlpha = 1;
+}
+// the same fixed patterns the native test mode draws: a voice's slope, all half, nearly silent, all full, one peak
+const PATTERNS = [
+  Array.from({ length: HALF }, (_, k) => Math.max(0, 1 - k / 14)),
+  Array.from({ length: HALF }, () => 0.5),
+  Array.from({ length: HALF }, () => 0.04),
+  Array.from({ length: HALF }, () => 1),
+  Array.from({ length: HALF }, (_, k) => Math.max(0, 1 - Math.abs(k - 5) / 3)),
+];
+PATTERNS.forEach((lvl, i) => { const cv = document.createElement('canvas'); cv.style.left = (8 + i * 80) + 'px'; cv.style.top = '8px'; document.body.appendChild(cv); draw(cv, lvl); });
+</script>
