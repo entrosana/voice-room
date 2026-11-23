@@ -66,6 +66,11 @@ $lazyFcm = $apkName !== '' && version_compare($apkName, '2.7', '>=');
 // day is in e2ee-seal-20261118/web: live code 2881b95, LiveKit JS 2.22.2, Chromium 149 and Firefox 151, 25 joins,
 // 33,982 frames in the page's own record (a tap in front of its E2EE worker, on the bench only), none unencrypted.
 $sealed = $apkName !== '' && version_compare($apkName, '2.14', '>=');
+// Android 2.16+ (2026-11-23, after Google Play Protect blocked 2.15 as harmful on the owner's phone): the app no
+// longer has the permission to install apps (an update downloads in the browser), no longer lists the phone makers'
+// security apps to open their Autostart pages (it opens its own settings page), and LiveKit's screen-sharing service
+// is left out of it too.
+$lean = $apkName !== '' && version_compare($apkName, '2.16', '>=');
 // apksigner verify --print-certs on the published 2.7 (2026-11-12): CN=Voice Room, O=entrosana, C=CH, RSA 3072
 const APK_CERT_SHA256 = 'df7f15e8b5bdcdec6f4295dfd88b755f4c8eeef5db65e031e4e5367d7113bfc7';
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
@@ -420,14 +425,21 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
             <tr><td>Microphone</td><td data-label="What for">To talk. It is used only while you are in a room.</td></tr>
             <tr><td>Notifications</td><td data-label="What for">Join notes, and the notification with Mute and Leave while you are in a room.</td></tr>
             <tr><td>Nearby devices (Bluetooth)</td><td data-label="What for">Bluetooth headsets. On Android 11 and older it is called Bluetooth.</td></tr>
+<?php if ($lean): ?>
+            <tr><td>Run in the background</td><td data-label="What for">Asked once when you switch notifications on (battery optimisation off), so a join note can reach the app and a call goes on with the screen off. On some brands the app also points you to the Autostart switch in its app settings.</td></tr>
+<?php else: ?>
             <tr><td>Run in the background</td><td data-label="What for">Asked once when you switch notifications on (battery optimisation off), so a join note can reach the app and a call goes on with the screen off. On some brands the app also offers to open their Autostart setting.</td></tr>
             <tr><td>Install unknown apps</td><td data-label="What for">To install its own updates. Android asks you each time.</td></tr>
+<?php endif; ?>
             <tr><td>Foreground service, keep awake</td><td data-label="What for">While you are in a room, so the call goes on with the screen off.</td></tr>
             <tr><td>Internet, network state, audio settings</td><td data-label="What for">To connect, and to send the sound to a headset or the loudspeaker.</td></tr>
             <tr><td>Firebase messages</td><td data-label="What for">To receive join notes through Google Firebase Cloud Messaging.</td></tr>
           </tbody>
         </table>
-        <p>The camera and screen-capture permissions that the LiveKit library would bring along are removed from the app. It contains no analytics or advertising libraries, and Firebase's own analytics collection is switched off. From 2.9 it also contains RNNoise (BSD licence) for the Strong noise suppression, run on the phone; its licence notice is in the app.</p>
+<?php if ($lean): ?>
+        <p>Since 2.16 the app can't install apps: an update downloads in your browser (<a href="<?= $to('android-updates') ?>">Updates</a>). It also no longer looks for the phone makers' security apps on your phone, which up to 2.15 it did on a few brands only to open their Autostart page.</p>
+<?php endif; ?>
+        <p>The camera and screen-capture permissions that the LiveKit library would bring along are removed from the app<?= $lean ? ', and from 2.16 its screen-sharing service too' : '' ?>. It contains no analytics or advertising libraries, and Firebase's own analytics collection is switched off. From 2.9 it also contains RNNoise (BSD licence) for the Strong noise suppression, run on the phone; its licence notice is in the app.</p>
 
         <h3 id="android-google">Google and notifications <a class="anchor" href="<?= $to('android-google') ?>" aria-label="Link to this section">#</a></h3>
 <?php if ($lazyFcm): ?>
@@ -440,7 +452,11 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <p>In the app's own storage: a random device ID, your name, the room you chose last, the sound quality, noise suppression and volume, your login (with “Remember me”), the proof of your last join, your notification setting and, if you sign in as owner in the app, the owner's sign-in cookie. A private room's password is not stored. Android's backup is switched off for the app, so none of this goes into a cloud backup or onto a new phone.</p>
 
         <h3 id="android-updates">Updates <a class="anchor" href="<?= $to('android-updates') ?>" aria-label="Link to this section">#</a></h3>
+<?php if ($lean): ?>
+        <p>The app reads <code>download/version.json</code> on this server. When it lists a newer version, the app offers it; Update opens the download in your browser, and opening the downloaded file installs it, as on the first install. Android accepts it only when it carries the same signing key. Up to 2.15 the app downloaded the update itself, checked it against the SHA-256 listed there, and handed it to Android's installer.</p>
+<?php else: ?>
         <p>The app reads <code>download/version.json</code> on this server. When it lists a newer version, the app downloads it, checks it against the SHA-256 listed there, and hands it to Android's installer, which asks you to confirm. Android accepts it only when it carries the same signing key.</p>
+<?php endif; ?>
 
         <h3 id="android-verify">Check it yourself <a class="anchor" href="<?= $to('android-verify') ?>" aria-label="Link to this section">#</a></h3>
         <p>The file's SHA-256, to compare with the one under <a href="<?= $to('android-download') ?>">Download</a>:</p>
@@ -503,6 +519,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <section id="history" aria-labelledby="history-h">
         <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+<?php if ($lean): ?>
+          <dt>23 Nov 2026</dt><dd>Android app 2.16: it no longer installs its own updates (they download in your browser), no longer looks for the phone makers' security apps, and leaves out the screen-sharing service of the LiveKit library (Android app).</dd>
+<?php endif; ?>
           <dt>18 Nov 2026</dt><dd>Android app 2.14: the owner can mute and remove people from the app (Android app). It also closes a gap in end-to-end encrypted rooms: up to version 2.13 the app could send a moment of the microphone unencrypted when it started or restarted sending (Private rooms, Overview). The web page was tested the same way, in Chromium and Firefox, and sent nothing unencrypted (Private rooms).</dd>
           <dt>17 Nov 2026</dt><dd>Join notifications also reach the people already in that room (Join notifications). Noise suppression and volume, on the web and in the Android app 2.9 (Your voice, What is stored, Android app). Android app 2.10 and Windows app 2.5: join notes in your own room without a sound (Join notifications, Windows app). Later that day: the owner can also mute and remove people in a private room while the owner's account is in it (Private rooms, What the owner can do); the join and leave plop never goes out through your microphone (Join notifications); audio that can't be decrypted names the person (Private rooms).</dd>
           <dt>12 Nov 2026</dt><dd>Split into six pages: Overview, Protection, Access, Data, Apps and Operations. Same content.</dd>

@@ -139,8 +139,11 @@ class RoomPicker(
         }
         list = content
         scroller = sv
-        // as wide as the field itself: the view is 3dp wider on each side for its glow ring (rsel_field.xml)
-        val pw = PopupWindow(sv, field.width - dp(6), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
+        // as wide as the field itself: the view is 3dp wider on each side for its glow ring (rsel_field.xml).
+        // 2.16: the page may be drawn smaller (FitLayout): then the field is that much smaller on the screen
+        // than its own width and height say.
+        val k = pageScale()
+        val pw = PopupWindow(sv, ((field.width - dp(6)) * k).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT, true).apply {
             setBackgroundDrawable(act.getDrawable(R.drawable.rsel_panel))
             elevation = dp(12).toFloat() // a real shadow
             isOutsideTouchable = true
@@ -158,7 +161,7 @@ class RoomPicker(
         field.isActivated = true // cyan border and glow
         chev.rotation = 180f
         ViewCompat.setStateDescription(field, "expanded")
-        pw.showAsDropDown(field, dp(3), dp(3)) // 6dp under the field (its glow ring takes 3dp)
+        pw.showAsDropDown(field, (dp(3) * k).toInt(), (dp(3) * k - field.height * (1 - k)).toInt()) // 6dp under the field (its glow ring takes 3dp)
         onOpen()
     }
 
@@ -232,8 +235,11 @@ class RoomPicker(
         field.getWindowVisibleDisplayFrame(frame)
         val loc = IntArray(2)
         field.getLocationOnScreen(loc)
-        return frame.bottom - (loc[1] + field.height) - dp(3) - dp(8)
+        return frame.bottom - (loc[1] + (field.height * pageScale()).toInt()) - dp(3) - dp(8)
     }
+
+    /** How much smaller the page is drawn now (FitLayout, 2.16); 1 = full size. */
+    private fun pageScale(): Float = (page?.getChildAt(0) as? FitLayout)?.scale ?: 1f
 
     private fun fitBelow(want: Int): Int {
         var room = spaceBelow()

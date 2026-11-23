@@ -13,21 +13,14 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 2.6: ask to run in the background, so a closed app is woken for "<name> Joined" -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
-    <!-- the brands' own Autostart pages (Notify.openAutostart) must be visible to open them -->
-    <queries>
-        <package android:name="com.miui.securitycenter" />
-        <package android:name="com.huawei.systemmanager" />
-        <package android:name="com.hihonor.systemmanager" />
-        <package android:name="com.coloros.safecenter" />
-        <package android:name="com.oppo.safe" />
-        <package android:name="com.oneplus.security" />
-        <package android:name="com.vivo.permissionmanager" />
-        <package android:name="com.iqoo.secure" />
-        <package android:name="com.asus.mobilemanager" />
-        <package android:name="com.letv.android.letvsafe" />
-    </queries>
-    <!-- in-app update: the app hands its own new APK to PackageInstaller -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 2.16: no <queries> for the phone makers' security apps any more (Huawei's, Xiaomi's, Oppo's ... system
+         managers, listed in 2.6 to open their Autostart pages). An app that looks for security apps is a classic
+         sign of malware to Play Protect, which blocked 2.15 as harmful (2026-11-23); the app's own settings
+         page, where those brands put their Autostart switch, needs none (Notify.openAutostart). -->
+    <!-- 2.16: no REQUEST_INSTALL_PACKAGES any more. Until 2.15 the app downloaded its own update and handed it to
+         PackageInstaller; an app that can install apps it fetched from the internet is what Play Protect looks for in
+         droppers, and it blocked 2.15 as harmful (2026-11-23). An update now opens in the browser (Updater.kt). -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
 
     <!-- The LiveKit SDK also does video; this app is audio only. -->
@@ -42,6 +35,12 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.VoiceRoom">
+
+        <!-- 2.16: LiveKit's screen sharing service leaves the app altogether: this app shares no screen, and
+             its permission was already taken out above. Nothing an app scanner reads should say otherwise. -->
+        <service
+            android:name="io.livekit.android.room.track.screencapture.ScreenCaptureService"
+            tools:node="remove" />
 
         <activity
             android:name=".MainActivity"

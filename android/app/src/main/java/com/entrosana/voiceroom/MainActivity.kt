@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -74,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var acctBtn: TextView
     private lateinit var logo: LogoView
     private lateinit var birds: BirdsView
+    private lateinit var fit: FitLayout // 2.16: draws the page smaller when it is slightly too tall
     private lateinit var joinCard: View
     private lateinit var asLine: TextView
     private lateinit var nameRow: View
@@ -204,8 +204,7 @@ class MainActivity : AppCompatActivity() {
 
     // in-app update
     private var offer: Updater.Remote? = null
-    private var updating = false
-    private val installStatus = Updater.StatusReceiver { text, err -> showUpdate(text, err) }
+    private var updating = false // never true since 2.16: the browser downloads the update (Updater.open)
 
     // "Tell me when someone joins": Android 13+ asks for the notification permission first
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -266,18 +265,11 @@ class MainActivity : AppCompatActivity() {
         val page = findViewById<View>(R.id.scroll)
         page.background = null   // the window draws the ground now, edge to edge
         // The page adapts to the screen (owner 2026-11-17: «Make it automatically adapt to the size of the
-        // screen»): on a phone it fills the width as before; wider (a tablet, a phone on its side, a
-        // foldable, split screen) the column stays at a readable 560dp, centred on the ground.
-        val column = (page as ViewGroup).getChildAt(0)
-        val baseStart = column.paddingStart
-        val baseEnd = column.paddingEnd
-        val maxWidth = (560 * resources.displayMetrics.density).toInt()
-        page.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-            val extra = ((v.width - baseStart - baseEnd - maxWidth) / 2).coerceAtLeast(0)
-            if (column.paddingStart != baseStart + extra) {
-                column.setPaddingRelative(baseStart + extra, column.paddingTop, baseEnd + extra, column.paddingBottom)
-            }
-        }
+        // screen»; 2026-11-23: «cant you make it so it automatically adapts to the phones screeen size»):
+        // FitLayout keeps the column at a readable 560dp on a wide screen (a tablet, a phone on its side, a
+        // foldable, split screen) and, since 2.16, draws the page a little smaller when it is slightly taller
+        // than the screen, so it scrolls only when it must.
+        fit = findViewById(R.id.fit)
         ViewCompat.setOnApplyWindowInsetsListener(page) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -287,6 +279,7 @@ class MainActivity : AppCompatActivity() {
                 rightMargin = bars.right
                 bottomMargin = maxOf(bars.bottom, ime.bottom)
             }
+            fit.keyboard = (ime.bottom - bars.bottom).coerceAtLeast(0) // the keyboard takes room, it does not shrink the page
             WindowInsetsCompat.CONSUMED
         }
     }
@@ -307,7 +300,6 @@ class MainActivity : AppCompatActivity() {
         renderVolume()
         renderRoomHead()
         if (savedInstanceState == null) takeLink(intent)
-        ContextCompat.registerReceiver(this, installStatus, IntentFilter(Updater.ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -368,7 +360,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        runCatching { unregisterReceiver(installStatus) }
         super.onDestroy()
     }
 
@@ -1262,7 +1253,7 @@ class MainActivity : AppCompatActivity() {
                         else -> T.PRIV_CHANGED
                     },
                 )
-                scroll.post { scroll.smoothScrollTo(0, privateCard.top) } // the link and what happened, at large text too
+                scroll.post { scroll.smoothScrollTo(0, (privateCard.top * fit.scale).toInt()) } // the link and what happened, at large text too
                 loadRooms()
             } catch (e: CancellationException) {
                 throw e
@@ -1388,30 +1379,15 @@ class MainActivity : AppCompatActivity() {
         updBtn.visibility = if (updating) View.GONE else View.VISIBLE
     }
 
+    /** 2.16: the browser downloads the new version, as on the first install; opening the download installs
+     *  it (Updater.kt says why the app no longer installs it itself). */
     private fun runUpdate() {
         val rem = offer ?: return
-        if (updating || Voice.phase.value != Voice.Phase.IDLE) return
-        if (!Updater.canInstall(this)) {
-            showUpdate("Allow Voice Room to install its updates (next screen), then tap Update again.", false)
-            Updater.openInstallPermission(this)
-            return
-        }
-        updating = true
-        showUpdate("Downloading Voice Room ${rem.name}…", false)
-        lifecycleScope.launch {
-            try {
-                val apk = Updater.download(this@MainActivity, rem) { p ->
-                    runOnUiThread { updText.text = "Downloading Voice Room ${rem.name}… $p %" }
-                }
-                showUpdate("Installing…", false)
-                Updater.install(this@MainActivity, apk)
-            } catch (e: Exception) {
-                updating = false
-                showUpdate("The update didn't download: ${e.message ?: "no connection"}. Tap Update to try again.", true)
-                return@launch
-            }
-            updating = false
-            updBtn.visibility = View.VISIBLE
+        if (Voice.phase.value != Voice.Phase.IDLE) return
+        if (Updater.open(this, rem)) {
+            showUpdate("Voice Room ${rem.name} is downloading in your browser. Open the download to install it.", false)
+        } else {
+            showUpdate("No browser to download it with. The new version is at ${Updater.BASE}${rem.apk}", true)
         }
     }
 
@@ -1433,7 +1409,7 @@ class MainActivity : AppCompatActivity() {
                 when {
                     !on -> "Off for this phone."
                     !bg -> "On, but Android may hold them back while the app is closed."
-                    auto -> "On for this phone. On this brand, also switch on Autostart for Voice Room, or they only arrive while the app is open."
+                    auto -> "On for this phone. On this brand, also switch on Autostart for Voice Room in its app settings, or they only arrive while the app is open."
                     else -> "On for this phone, even when the app is closed."
                 },
                 on && !bg,

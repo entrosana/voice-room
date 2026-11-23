@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
@@ -208,46 +207,16 @@ object Notify {
         }
     }
 
-    /** Brands with their own switch for starting closed apps, and where it lives
-     *  (it can't be read, only opened). Packages are listed in the manifest's <queries>. */
-    private val AUTOSTART = listOf(
-        "xiaomi|redmi|poco" to listOf(
-            "com.miui.securitycenter/com.miui.permcenter.autostart.AutoStartManagementActivity",
-        ),
-        "huawei|honor" to listOf(
-            "com.huawei.systemmanager/.startupmgr.ui.StartupNormalAppListActivity",
-            "com.hihonor.systemmanager/.startupmgr.ui.StartupNormalAppListActivity",
-            "com.huawei.systemmanager/.optimize.process.ProtectActivity",
-            "com.huawei.systemmanager/.appcontrol.activity.StartupAppControlActivity",
-        ),
-        "oppo|realme|oneplus" to listOf(
-            "com.coloros.safecenter/.permission.startup.StartupAppListActivity",
-            "com.coloros.safecenter/.startupapp.StartupAppListActivity",
-            "com.oppo.safe/.permission.startup.StartupAppListActivity",
-            "com.oneplus.security/.chainlaunch.view.ChainLaunchAppListActivity",
-        ),
-        "vivo|iqoo" to listOf(
-            "com.vivo.permissionmanager/.activity.BgStartUpManagerActivity",
-            "com.iqoo.secure/.ui.phoneoptimize.BgStartUpManager",
-            "com.iqoo.secure/.ui.phoneoptimize.AddWhiteListActivity",
-        ),
-        "asus" to listOf("com.asus.mobilemanager/.autostart.AutoStartActivity", "com.asus.mobilemanager/.entry.FunctionActivity"),
-        "letv|leeco" to listOf("com.letv.android.letvsafe/.AutobootManageActivity"),
-    )
+    /** Brands with their own switch for starting closed apps (Xiaomi, Huawei, Honor, Oppo, Realme, OnePlus,
+     *  Vivo, iQOO, Asus, LeEco). It can't be read. Until 2.15 the app opened each brand's own Autostart page
+     *  directly, which needed those security apps listed in the manifest; since 2.16 it opens its own settings
+     *  page, where these brands show the Autostart switch (or the way to it), and lists no security app. */
+    private val AUTOSTART = Regex("xiaomi|redmi|poco|huawei|honor|oppo|realme|oneplus|vivo|iqoo|asus|letv|leeco")
 
-    private fun autostartScreens(): List<String>? {
-        val b = (Build.MANUFACTURER + " " + Build.BRAND).lowercase()
-        return AUTOSTART.firstOrNull { (brands, _) -> Regex(brands).containsMatchIn(b) }?.second
-    }
+    fun hasAutostart() = AUTOSTART.containsMatchIn((Build.MANUFACTURER + " " + Build.BRAND).lowercase())
 
-    fun hasAutostart() = autostartScreens() != null
-
-    /** The brand's Autostart page; the app's settings page when this phone has none of them. */
+    /** The app's own settings page (2.16): the brands above put their Autostart switch there. */
     fun openAutostart(act: Activity) {
-        for (c in autostartScreens().orEmpty()) {
-            val cn = ComponentName.unflattenFromString(c) ?: continue
-            if (runCatching { act.startActivity(Intent().setComponent(cn)) }.isSuccess) return
-        }
         runCatching {
             act.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + act.packageName)))
         }

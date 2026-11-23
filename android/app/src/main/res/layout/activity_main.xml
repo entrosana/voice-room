@@ -7,6 +7,12 @@
     android:background="@drawable/bg_ground"
     android:fillViewport="true">
 
+    <!-- 2.16: draws the page a little smaller when it is slightly taller than the screen, so it scrolls
+         only when it must, and keeps the column at 560dp on wide screens (FitLayout.kt) -->
+    <com.entrosana.voiceroom.FitLayout
+        android:id="@+id/fit"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content">
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -1002,7 +1008,7 @@
                 style="@style/Pill.Ghost"
                 android:layout_width="match_parent"
                 android:layout_marginTop="8dp"
-                android:text="Open Autostart settings"
+                android:text="Open app settings"
                 android:visibility="gone" />
         </LinearLayout>
 
@@ -1059,4 +1065,5 @@
             android:textColor="@color/ink2"
             android:textSize="12sp" />
     </LinearLayout>
+    </com.entrosana.voiceroom.FitLayout>
 </ScrollView>

@@ -36,7 +36,7 @@ class BirdsView(ctx: Context) : View(ctx) {
 
     private class Bird(
         val who: String, val t0: Long, val dur: Float,
-        val cx: Float, val cy: Float, val ux: Float, val uy: Float, val dir: Float, val far: Float,
+        val cx: Float, val cy: Float, val r0: Float, val ux: Float, val uy: Float, val dir: Float, val far: Float,
         val apart: Float, val sway: Float, val turns: Float, val lift: Float, val size: Float, val tilt: Float,
         val flap: Float, val lag: Float, val pale: Boolean,
     )
@@ -58,11 +58,22 @@ class BirdsView(ctx: Context) : View(ctx) {
         isFocusable = false
     }
 
+    /** How much smaller [v] is on the screen than its own size says: the page may be drawn smaller (FitLayout, 2.16). */
+    private fun shrunk(v: View): Float {
+        var s = 1f
+        var p: Any? = v
+        while (p is View) {
+            s *= p.scaleX
+            p = p.parent
+        }
+        return s
+    }
+
     /** Which way a flock out of [ring] flies: 1 to the right, -1 to the left, towards the side with more room. */
     fun side(ring: View): Float {
         ring.getLocationInWindow(from)
         getLocationInWindow(here)
-        return if (from[0] - here[0] + ring.width / 2f < width * 0.6f) 1f else -1f
+        return if (from[0] - here[0] + ring.width * shrunk(ring) / 2f < width * 0.6f) 1f else -1f
     }
 
     /** A bird out of [ring], the avatar of [who], for a whistle at [hz]: flying to [dir] (see [side]) in
@@ -73,15 +84,16 @@ class BirdsView(ctx: Context) : View(ctx) {
         if (width == 0 || !ring.isShown || birds.count { it.who == who } >= MAX) return
         ring.getLocationInWindow(from)
         getLocationInWindow(here)
-        val cx = from[0] - here[0] + ring.width / 2f
-        val cy = from[1] - here[1] + ring.height / 2f
+        val k = shrunk(ring)
+        val cx = from[0] - here[0] + ring.width * k / 2f
+        val cy = from[1] - here[1] + ring.height * k / 2f
         if (cy < 0f || cy > height) return // their row is out of sight
         val high = (ln(hz / Whistle.F_LO) / ln(Whistle.F_HI / Whistle.F_LO)).coerceIn(0f, 1f) // 0 a low whistle .. 1 a high one
         val a = 0.45f + 0.5f * high + lane * 0.11f + (rnd() - 0.5f) * 0.1f // rad above level: 26 to 54 degrees, the lines 12 apart
         val room = (if (dir > 0f) width - cx else cx) / cos(a) - 30 * dp // as far as the screen's edge
         birds += Bird(
             who, SystemClock.uptimeMillis() + delay, 2600f + 800f * rnd(),
-            cx, cy, dir * cos(a), -sin(a), dir, room.coerceIn(200 * dp, 460 * dp) * (0.8f + 0.3f * rnd()),
+            cx, cy, 24f * dp * k, dir * cos(a), -sin(a), dir, room.coerceIn(200 * dp, 460 * dp) * (0.8f + 0.3f * rnd()),
             lane * (5f + 9f * rnd()) * dp, (1.5f + 2f * rnd()) * dp * (if (rnd() < 0.5f) -1f else 1f), 1f + rnd(),
             (10f + 22f * rnd()) * dp, 0.75f + 0.45f * rnd(), -dir * a * 0.6f * 180f / PI.toFloat(), // nose up, a little less than its path
             0.11f + 0.06f * rnd(), 0.3f * rnd(), rnd() < 0.3f,
@@ -102,7 +114,6 @@ class BirdsView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         if (birds.isEmpty()) return
         val now = SystemClock.uptimeMillis()
-        val r0 = 24f * dp // it starts on the ring (RingView: the avatar is 21dp, the ring 23.5dp)
         val it = birds.iterator()
         while (it.hasNext()) {
             val b = it.next()
@@ -113,7 +124,7 @@ class BirdsView(ctx: Context) : View(ctx) {
             }
             if (u < 0f) continue // the second of a whistle's first two leaves a moment later
             val t = 0.75f * u + 0.25f * (1f - (1f - u) * (1f - u)) // out of the ring briskly, then steady
-            val d = r0 + b.far * t
+            val d = b.r0 + b.far * t // it starts on the ring (RingView: the avatar is 21dp, the ring 23.5dp)
             val s = (b.apart + sin(t * b.turns * 2f * PI.toFloat()) * b.sway) * t // its line drifts off the other
             val x = b.cx + b.ux * d - b.uy * s * b.dir
             val y = b.cy + b.uy * d + b.ux * s * b.dir - b.lift * t * t // it keeps climbing: the path bends upward
