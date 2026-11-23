@@ -24,6 +24,7 @@
 #include "api/scoped_refptr.h"
 #include "api/sequence_checker.h"
 #include "livekit/synthetic_audio_device.h"
+#include "livekit/voiceroom_raw_mic.h"
 #include "modules/audio_device/include/audio_device.h"
 #include "modules/audio_device/include/audio_device_defines.h"
 #include "rtc_base/thread.h"
@@ -278,6 +279,13 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   // checker there. Returns true if the ADM is available after the call.
   bool EnsurePlatformAdmCreated() RTC_RUN_ON(worker_thread_);
 
+  // Voice Room (VENDOR.md, voiceroom_raw_mic.h): the microphone raw on Windows, as Chrome records it.
+  // OpenRawMic() is true when the raw recorder took the recording; false leaves it to the platform ADM,
+  // as before. ReopenRawMic() follows a new device choice while the raw recorder has the microphone.
+  bool OpenRawMic() RTC_RUN_ON(worker_thread_);
+  void CloseRawMic() RTC_RUN_ON(worker_thread_);
+  void ReopenRawMic() RTC_RUN_ON(worker_thread_);
+
   const webrtc::Environment env_;
   webrtc::Thread* const worker_thread_;
 
@@ -330,6 +338,10 @@ class AdmProxy : public webrtc::AudioDeviceModule {
   std::optional<bool> selected_stereo_playout_ RTC_GUARDED_BY(worker_thread_);
   std::optional<bool> selected_stereo_recording_
       RTC_GUARDED_BY(worker_thread_);
+
+  // Voice Room: the raw recorder, and whether it has the recording now (instead of the platform ADM).
+  std::unique_ptr<voiceroom::RawMic> raw_mic_ RTC_GUARDED_BY(worker_thread_);
+  bool raw_active_ RTC_GUARDED_BY(worker_thread_) = false;
 };
 
 }  // namespace livekit_ffi

@@ -96,6 +96,7 @@ fn main() {
         "src/prohibit_libsrtp_initialization.cpp",
         "src/apm.cpp",
         "src/voiceroom_hooks.cpp", // Voice Room: capture and render hooks, playout volume (VENDOR.md)
+        "src/voiceroom_raw_mic.cpp", // Voice Room: the microphone raw on Windows, as Chrome records it (VENDOR.md)
         "src/audio_mixer.cpp",
         "src/av1_bitstream.cpp",
         "src/packet_trailer.cpp",

@@ -36,6 +36,25 @@ extern "C" {
     fn voiceroom_set_noise_suppression(on: i32) -> i32;
     fn voiceroom_keep_capture_config() -> i32;
     fn voiceroom_capture_config() -> i32;
+    fn voiceroom_raw_mic_state() -> i32;
+    fn voiceroom_raw_mic_detail(buf: *mut u8, len: usize) -> usize;
+}
+
+/// How the microphone is recorded (Windows: `vendor/webrtc-sys/src/voiceroom_raw_mic.cpp`): raw, as a
+/// browser records it, or the normal way with the device's own effects on it. None before the first
+/// recording, and on other systems.
+pub fn raw_mic_line() -> Option<String> {
+    let state = unsafe { voiceroom_raw_mic_state() };
+    let mut buf = [0u8; 160];
+    let n = unsafe { voiceroom_raw_mic_detail(buf.as_mut_ptr(), buf.len()) }.min(buf.len() - 1);
+    let detail = String::from_utf8_lossy(&buf[..n]).into_owned();
+    match state {
+        1 => Some("the microphone is recorded raw, as a browser records it: the device's own effects (Windows' audio enhancements, a laptop microphone's noise filter) are skipped".to_string()),
+        2 => Some("the microphone is recorded the normal way: it offers no raw mode, so Windows' audio enhancements stay on it (a device's own noise filter can take a whistle out)".to_string()),
+        3 => Some(format!("raw recording was refused ({detail}): the microphone is recorded the normal way, with Windows' audio enhancements on it")),
+        4 => Some(format!("raw recording stopped with an error ({detail})")),
+        _ => None,
+    }
 }
 
 /// How many of the newest samples are kept for the rings and the whistle look (about 170 ms: the
@@ -343,6 +362,9 @@ impl Capture {
             self.rate = rate;
             self.bridge = Bridge::new(rate);
             self.warm = false;
+            if let Some(line) = raw_mic_line() {
+                log::info!("{line}");
+            }
             if rate == RATE {
                 log::info!("the microphone's sound comes from the sound engine at 48 kHz");
             } else if self.bridge.is_some() {

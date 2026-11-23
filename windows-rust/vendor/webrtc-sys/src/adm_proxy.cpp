@@ -46,6 +46,9 @@ AdmProxy::AdmProxy(const webrtc::Environment& env, webrtc::Thread* worker_thread
     RTC_LOG(LS_ERROR) << "AdmProxy: Failed to initialize synthetic ADM";
   }
 
+  // Voice Room: the raw recorder (opens nothing until a recording starts; never on other systems)
+  raw_mic_ = std::make_unique<voiceroom::RawMic>();
+
   // The Platform ADM is created lazily in EnsurePlatformAdmCreated() on the
   // first AcquirePlatformAdm() call. Applications that never use PlatformAudio
   // never construct the platform ADM at all, so factory creation has no audio
@@ -64,6 +67,8 @@ AdmProxy::~AdmProxy() {
   // so the sub ADMs are terminated and destroyed on their owning thread.
   RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    CloseRawMic();
+    raw_mic_.reset();
     if (synthetic_adm_) {
       synthetic_adm_->Terminate();
       synthetic_adm_ = nullptr;
@@ -307,15 +312,59 @@ void AdmProxy::SwitchRecordingAdm() {
   if (!recording_) return;
 
   // Stop platform ADM recording (only one that supports recording)
+  CloseRawMic();
   if (platform_adm_) platform_adm_->StopRecording();
 
   // Start if new ADM supports recording
   auto* adm = RecordingAdm();
   if (adm) {
+    if (OpenRawMic() && raw_mic_->Start()) {
+      return;
+    }
+    CloseRawMic();
     adm->InitRecording();
     adm->StartRecording();
   } else {
     recording_ = false;
+  }
+}
+
+// =============================================================================
+// Voice Room: the microphone raw on Windows (VENDOR.md, voiceroom_raw_mic.h)
+// =============================================================================
+
+bool AdmProxy::OpenRawMic() {
+  CloseRawMic();
+  if (!raw_mic_ || !platform_adm_) {
+    return false;
+  }
+  uint16_t delay_ms = 0;
+  platform_adm_->PlayoutDelay(&delay_ms);
+  raw_active_ = raw_mic_->Open(selected_recording_device_, audio_transport_, delay_ms);
+  return raw_active_;
+}
+
+void AdmProxy::CloseRawMic() {
+  if (raw_active_ && raw_mic_) {
+    raw_mic_->Stop();
+  }
+  raw_active_ = false;
+}
+
+void AdmProxy::ReopenRawMic() {
+  const bool was_recording = raw_mic_ && raw_mic_->is_recording();
+  if (OpenRawMic()) {
+    if (!was_recording || raw_mic_->Start()) {
+      return;
+    }
+    CloseRawMic();
+  }
+  // The new device the old way.
+  if (auto* adm = RecordingAdm()) {
+    adm->InitRecording();
+    if (was_recording) {
+      adm->StartRecording();
+    }
   }
 }
 
@@ -338,6 +387,9 @@ int32_t AdmProxy::RegisterAudioCallback(webrtc::AudioTransport* transport) {
   return RunOnWorker([this, transport] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     audio_transport_ = transport;
+    if (raw_mic_) {
+      raw_mic_->set_transport(transport);
+    }
 
     // Register with both ADMs so they're ready when we switch modes
     if (synthetic_adm_) {
@@ -358,6 +410,7 @@ int32_t AdmProxy::Init() {
 int32_t AdmProxy::Terminate() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    CloseRawMic();
     int32_t result = 0;
     if (synthetic_adm_) {
       result = synthetic_adm_->Terminate();
@@ -436,10 +489,14 @@ int32_t AdmProxy::SetRecordingDevice(uint16_t index) {
   return RunOnWorker([this, index] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_recording_device_ = DeviceSelection(index);
+    int32_t result = 0;
     if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(index);
+      result = platform_adm_->SetRecordingDevice(index);
     }
-    return 0;
+    if (raw_active_) {
+      ReopenRawMic();  // Voice Room: the raw recorder follows the new choice
+    }
+    return result;
   });
 }
 
@@ -447,10 +504,14 @@ int32_t AdmProxy::SetRecordingDevice(WindowsDeviceType device) {
   return RunOnWorker([this, device] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     selected_recording_device_ = DeviceSelection(device);
+    int32_t result = 0;
     if (platform_adm_) {
-      return platform_adm_->SetRecordingDevice(device);
+      result = platform_adm_->SetRecordingDevice(device);
     }
-    return 0;
+    if (raw_active_) {
+      ReopenRawMic();  // Voice Room: the raw recorder follows the new choice
+    }
+    return result;
   });
 }
 
@@ -510,6 +571,13 @@ int32_t AdmProxy::InitRecording() {
       // Return success to avoid breaking WebRTC's initialization flow
       return 0;
     }
+    // Voice Room: raw when the microphone offers it, else the platform ADM as before
+    if (raw_active_ && raw_mic_->is_open()) {
+      return 0;
+    }
+    if (OpenRawMic()) {
+      return 0;
+    }
     return adm->InitRecording();
   });
 }
@@ -517,6 +585,9 @@ int32_t AdmProxy::InitRecording() {
 bool AdmProxy::RecordingIsInitialized() const {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    if (raw_active_) {
+      return raw_mic_->is_open();
+    }
     auto* adm = RecordingAdm();
     if (adm) {
       return adm->RecordingIsInitialized();
@@ -576,6 +647,16 @@ int32_t AdmProxy::StartRecording() {
       return 0;
     }
     recording_ = true;
+    if (raw_active_) {
+      if (raw_mic_->Start()) {
+        return 0;
+      }
+      // Voice Room: the raw recorder could not start; the platform ADM records as before
+      CloseRawMic();
+      if (!adm->RecordingIsInitialized()) {
+        adm->InitRecording();
+      }
+    }
     return adm->StartRecording();
   });
 }
@@ -584,6 +665,10 @@ int32_t AdmProxy::StopRecording() {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     recording_ = false;
+    if (raw_active_) {
+      CloseRawMic();
+      return 0;
+    }
 
     auto* adm = RecordingAdm();
     if (adm) {
@@ -596,6 +681,9 @@ int32_t AdmProxy::StopRecording() {
 bool AdmProxy::Recording() const {
   return RunOnWorker([this] {
     RTC_DCHECK_RUN_ON(worker_thread_);
+    if (raw_active_) {
+      return raw_mic_->is_recording();
+    }
     auto* adm = RecordingAdm();
     if (adm) {
       return adm->Recording();
@@ -820,7 +908,11 @@ int32_t AdmProxy::PlayoutDelay(uint16_t* delayMS) const {
   return RunOnWorker([this, delayMS] {
     RTC_DCHECK_RUN_ON(worker_thread_);
     if (IsPlatformPlayoutActive()) {
-      return platform_adm_->PlayoutDelay(delayMS);
+      const int32_t result = platform_adm_->PlayoutDelay(delayMS);
+      if (raw_active_ && result == 0) {
+        raw_mic_->set_playout_delay(*delayMS);  // Voice Room: for the raw recorder's echo canceller
+      }
+      return result;
     }
     if (synthetic_adm_) {
       return synthetic_adm_->PlayoutDelay(delayMS);

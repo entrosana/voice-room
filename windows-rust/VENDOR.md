@@ -62,7 +62,27 @@ What was added (search for "Voice Room" in the files):
   page and of the app, as recorded, 15 dB and 30 dB quieter. The page's own ring stood at 0.39, 0.39, 0.39;
   the app's at 0.48, 0.31, 0.13 before and at 0.40, 0.40, 0.39 after.
 
-To move to a newer `webrtc-sys`: copy the new crate here and make the same eight changes
+- The microphone raw on Windows, as Chrome records it (since 0.5.2): `include/livekit/voiceroom_raw_mic.h`,
+  `src/voiceroom_raw_mic.cpp` (new), `include/livekit/adm_proxy.h`, `src/adm_proxy.cpp`, `build.rs`.
+  WebRTC's Windows audio module (`audio_device_core_win.cc`) opens the microphone without client properties,
+  so Windows puts the device's own effects on the sound first ("audio enhancements"; on the owner's laptop,
+  an Intel Smart Sound microphone array, a noise filter that took every whistle out: no birds in 0.5.0 and
+  0.5.1, while the web app in Chrome had them). Chrome opens it with `IAudioClient2::SetClientProperties`
+  (`AudioCategory_Communications`, `AUDCLNT_STREAMOPTIONS_RAW`) whenever the device reports
+  `System.Devices.AudioDevice.RawProcessingSupported` (`media/audio/win/audio_low_latency_input_win.cc`);
+  WebRTC's newer Windows module sets the category but has the raw option commented out. Confirmed on his
+  laptop 2026-11-23: with Windows' "audio enhancements" switched off for the microphone, 0.5.1 had birds.
+  `RawMic` does what Chrome does, on a thread of its own: the device the audio module would open (the same
+  index over the active capture devices, or Windows' default), raw processing checked, the client
+  properties set, 48 kHz mono 16 bit converted by Windows (`AUTOCONVERTPCM`), and every 10 ms
+  `AudioTransport::RecordedDataIsAvailable` with the piece's waiting time plus the loudspeaker's delay, the
+  call WebRTC's own module makes. So WebRTC's echo canceller, gain control and noise filter, and the capture
+  hook, work on it unchanged. The proxy's InitRecording/StartRecording/StopRecording/Recording use it when
+  it opens and the platform ADM otherwise; playout stays with the platform ADM. No raw mode, or any step
+  failing, means the old way (state for the app's log: `voiceroom_raw_mic_state`/`_detail`). On other
+  systems it never opens.
+
+To move to a newer `webrtc-sys`: copy the new crate here and make the same nine changes
 (`diff -ru <registry copy> vendor/webrtc-sys` shows them).
 
 ## vendor/epaint: egui's painter, with how it sets letters changed (since 0.5.0)

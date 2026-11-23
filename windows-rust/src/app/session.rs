@@ -1707,6 +1707,9 @@ async fn in_room(
     for line in levels::pace_lines() {
         log::info!("{line}");
     }
+    if let Some(line) = audio::raw_mic_line() {
+        log::info!("{line}");
+    }
     set(st, |s| {
         s.phase = Phase::Idle;
         s.people.clear();
