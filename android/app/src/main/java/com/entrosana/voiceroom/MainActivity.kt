@@ -592,7 +592,7 @@ class MainActivity : AppCompatActivity() {
         }
         val owner = Login.token == OWNER
         PopupMenu(this, acctBtn).apply {
-            // the owner changes name and password on the dashboard, which opens in the browser
+            // the owner changes name and password on the dashboard, which opens in the app since 2.17.1
             menu.add(0, 1, 0, if (owner) "Owner dashboard" else "Name and password")
             if (!owner) menu.add(0, 3, 1, "Your private room") // 2.7: one per individual login, not the owner's
             menu.add(0, 2, 2, "Log out")
@@ -600,13 +600,19 @@ class MainActivity : AppCompatActivity() {
                 when {
                     item.itemId == 2 -> logout()
                     item.itemId == 3 -> showPrivate()
-                    owner -> open(Site.BASE + "/owner")
+                    owner -> dashboard.launch(Intent(this@MainActivity, OwnerDashboardActivity::class.java))
                     else -> showAccount()
                 }
                 true
             }
             show()
         }
+    }
+
+    /** 2.17.1: the owner dashboard in the app. Signed out there ("Sign out"): signed out as owner here too. */
+    private val dashboard = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        if (r.resultCode == OwnerDashboardActivity.RESULT_SIGNED_OUT && Login.token == OWNER) logout()
+        else if (Voice.phase.value == Voice.Phase.IDLE) loadRooms() // rooms opened, closed or renamed there
     }
 
     private fun logout() {
@@ -1612,7 +1618,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 2.15, an Easter egg (the web page's birds.js): whoever whistles has little birds fly out of their
-     *  ring, two when the whistle starts, then one about every fifth of a second, as a flock in two lines.
+     *  ring, three when the whistle starts, then one about every seventh of a second, as a flock in two lines.
      *  Whistle.kt hears it, BirdsView.kt draws them; nothing in the app mentions it. */
     private fun flock(r: Row, m: Meter?) {
         val w = m?.whistle
@@ -1625,9 +1631,10 @@ class MainActivity : AppCompatActivity() {
         if (r.nextBird == 0L) {
             DebugHooks.whistle(r.display, w.hz, true)
             r.birdDir = birds.side(r.ring)
-            birds.fly(r.ring, r.identity, w.hz, r.birdDir, -1, 0)
-            birds.fly(r.ring, r.identity, w.hz, r.birdDir, 1, 90)
-            r.birdLane = 1
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, -1, 0) // the first three leave together
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, 1, 60)
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, -1, 120)
+            r.birdLane = -1
             r.nextBird = now + BirdsView.GAP
         } else if (now >= r.nextBird) {
             r.birdLane = -r.birdLane

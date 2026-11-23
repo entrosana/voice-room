@@ -24,8 +24,8 @@ import kotlin.math.sin
  */
 class BirdsView(ctx: Context) : View(ctx) {
     companion object {
-        const val GAP = 190L // ms between two birds of one whistle
-        private const val MAX = 18 // birds in the air per person
+        const val GAP = 150L // ms between two birds of one whistle
+        private const val MAX = 22 // birds in the air per person
 
         // the web page's three SVG paths, in a 32 x 30 box, the bird facing right
         private const val BODY = "M7.5 17L5.8 14.7L11 15.2C13.6 13.8 17.6 13.4 20.6 14.1C21.9 13 24 12.9 25.2 14L28.2 15.2L25.4 16.1C24.6 17.3 22.8 17.8 21.2 17.3C18.2 18.6 13.8 18.4 11 17.3Z"
@@ -128,8 +128,8 @@ class BirdsView(ctx: Context) : View(ctx) {
             val s = (b.apart + sin(t * b.turns * 2f * PI.toFloat()) * b.sway) * t // its line drifts off the other
             val x = b.cx + b.ux * d - b.uy * s * b.dir
             val y = b.cy + b.uy * d + b.ux * s * b.dir - b.lift * t * t // it keeps climbing: the path bends upward
-            val grow = b.size * (if (t < 0.12f) 0.35f + 5.4f * t else 1f - 0.55f * (t - 0.12f)) // small in the distance
-            val alpha = if (t < 0.08f) t * 12.5f else if (t > 0.72f) (1f - t) / 0.28f else 1f
+            val grow = b.size * (if (t < 0.05f) 0.35f + 13f * t else 1f - 0.55f * (t - 0.05f)) // small in the distance
+            val alpha = if (t < 0.03f) t / 0.03f else if (t > 0.72f) (1f - t) / 0.28f else 1f // fully there within about 0.1 s
             val age = (now - b.t0) / 1000f + b.lag
             fill.color = if (b.pale) seal2 else seal
             fill.alpha = (255 * alpha).toInt()

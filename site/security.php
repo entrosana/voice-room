@@ -71,6 +71,13 @@ $sealed = $apkName !== '' && version_compare($apkName, '2.14', '>=');
 // security apps to open their Autostart pages (it opens its own settings page), and LiveKit's screen-sharing service
 // is left out of it too.
 $lean = $apkName !== '' && version_compare($apkName, '2.16', '>=');
+// Android 2.17+ (2026-11-23): with noise suppression Off the microphone is recorded with Android's speech-recognition
+// source instead of the call source, so the phone's own call processing (which on a Sony Xperia's loudspeaker took
+// out a whistle) is not applied; WebRTC's echo cancellation stays on (VoiceService.createRoom).
+$rawOff = $apkName !== '' && version_compare($apkName, '2.17', '>=');
+// Android 2.17.1+ (2026-11-23): the owner dashboard (/owner) opens inside the app, in Android's own WebView, signed in
+// with the owner sign-in the app already holds (OwnerDashboardActivity); until 2.17 it opened in the browser.
+$dashApp = $apkName !== '' && version_compare($apkName, '2.17.1', '>=');
 // apksigner verify --print-certs on the published 2.7 (2026-11-12): CN=Voice Room, O=entrosana, C=CH, RSA 3072
 const APK_CERT_SHA256 = 'df7f15e8b5bdcdec6f4295dfd88b755f4c8eeef5db65e031e4e5367d7113bfc7';
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
@@ -254,7 +261,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
 
         <h3 id="audio">Your voice <a class="anchor" href="<?= $to('audio') ?>" aria-label="Link to this section">#</a></h3>
         <p>Your device opens an encrypted connection (WebSocket over TLS) to the media server and sends your audio with DTLS-SRTP, the encryption WebRTC requires. It can't be switched off.</p>
-        <p><strong>Noise suppression runs on your own device.</strong> Standard is the built-in filter of your browser or of the Android app; Strong is RNNoise, an open-source filter that the page runs in your browser, and the Android app (from 2.9) on the phone, before anything is encrypted or sent. Off sends your microphone as it is. Your choice and the volume setting stay on this device.</p>
+        <p><strong>Noise suppression runs on your own device.</strong> Standard is the built-in filter of your browser or of the Android app; Strong is RNNoise, an open-source filter that the page runs in your browser, and the Android app (from 2.9) on the phone, before anything is encrypted or sent. Off sends your microphone as it is<?= $rawOff ? '; from version 2.17 the Android app then also records it without the phone\'s own call processing (Android\'s speech-recognition setting); only the app\'s own echo cancellation stays on' : '' ?>. Your choice and the volume setting stay on this device.</p>
 
         <h3 id="server-rooms">Main room and the owner's rooms <a class="anchor" href="<?= $to('server-rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>In the main room and in the owner's rooms that are not end-to-end encrypted, the media server receives each voice, decrypts it and encrypts it again for every listener. That is how a server-based voice room works.</p>
@@ -436,6 +443,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
             <tr><td>Firebase messages</td><td data-label="What for">To receive join notes through Google Firebase Cloud Messaging.</td></tr>
           </tbody>
         </table>
+<?php if ($dashApp): ?>
+        <p>Signed in as the owner, the app opens the owner dashboard inside itself since 2.17.1, in Android's own WebView and with the owner sign-in it already holds. It shows only this site's owner page; the page's other links open in your browser, and signing out there signs the app out as owner too.</p>
+<?php endif; ?>
 <?php if ($lean): ?>
         <p>Since 2.16 the app can't install apps: an update downloads in your browser (<a href="<?= $to('android-updates') ?>">Updates</a>). It also no longer looks for the phone makers' security apps on your phone, which up to 2.15 it did on a few brands only to open their Autostart page.</p>
 <?php endif; ?>
@@ -519,6 +529,12 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <section id="history" aria-labelledby="history-h">
         <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+<?php if ($dashApp): ?>
+          <dt>23 Nov 2026</dt><dd>Android app 2.17.1: the owner dashboard opens inside the app (Android app).</dd>
+<?php endif; ?>
+<?php if ($rawOff): ?>
+          <dt>23 Nov 2026</dt><dd>Android app 2.17: with noise suppression Off it records the microphone without the phone's own call processing (Your voice).</dd>
+<?php endif; ?>
 <?php if ($lean): ?>
           <dt>23 Nov 2026</dt><dd>Android app 2.16: it no longer installs its own updates (they download in your browser), no longer looks for the phone makers' security apps, and leaves out the screen-sharing service of the LiveKit library (Android app).</dd>
 <?php endif; ?>

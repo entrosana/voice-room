@@ -6,15 +6,17 @@
 // avatar (its visualizer: your microphone as it is sent, the others as they arrive). This file hangs a
 // finer analyser on the same tap and looks at it in step with the ring, about 30 times a second. A
 // whistle is nearly one pure tone: the loudest frequency lies between 650 and 4500 Hz, and at least
-// 90 % of the sound's energy sits within 190 Hz of it. A voice does not look like that for long, its
-// energy is spread over its harmonics. Six such looks in a row (0.2 s) are a whistle. A flute or a high,
-// pure sung note passes as one too; fine.
+// 92 % of the sound's energy sits within 190 Hz of it. A voice does not look like that for long, its
+// energy is spread over its harmonics. Three such looks in a row (0.07 s) are a whistle. A flute or a
+// high, pure sung note passes as one too; fine.
 //
 // Measured on e14 (2026-11-23) with 20 recordings of people whistling and 38 minutes of seven people
 // reading aloud, each also through Opus at 24 kbit/s: every whistle found, no reading mistaken for one
-// (its longest run was 2 of the 6 looks needed). Through this page itself, two browsers in a room of
-// the bench: all 20 whistles gave birds on the whistler's page and on the listener's, with noise
-// suppression Off and Standard; 21 minutes of reading gave none.
+// (never more than 1 look in a row of the 3 needed). Quicker since the evening of 2026-11-23 (owner:
+// «it works but it could be more reactive still»): birds 0.07 s after the first good look instead of
+// 0.17 s, and quieter whistles count. Through this page itself, two browsers in a room of the bench:
+// all 20 whistles gave birds on the whistler's page and on the listener's, with noise suppression Off
+// and Standard; 21 minutes of reading gave none (with the first rule).
 //
 // The birds fly for sound that is in the room. "Strong" noise suppression (RNNoise) takes about half
 // of all whistles out before they are sent (10 of those 20 recordings still gave birds, in parts):
@@ -27,12 +29,12 @@
   const F_LO = 650, F_HI = 4500;   // where a whistle's tone can be (Hz)
   const B_LO = 150, B_HI = 8000;   // the sound it is weighed against
   const LOBE = 190;                // this far around the tone still counts as the tone (Hz)
-  const PURE = 0.9;                // the tone's share of the energy
-  const LOUD = -55;                // and its level (dB, the analyser's scale): a faint tone far away is no whistle
-  const ON = 6, OFF = 5;           // looks in a row to start, to stop
+  const PURE = 0.92;               // the tone's share of the energy
+  const LOUD = -62;                // and its level (dB, the analyser's scale): a faint tone far away is no whistle
+  const ON = 3, OFF = 5;           // looks in a row to start, to stop
   const AWAKE = 0.15;              // app.js's ring bars below this: silence, not worth a look
-  const GAP = 190;                 // ms between two birds of one whistle
-  const MAX = 18;                  // birds in the air per person
+  const GAP = 150;                 // ms between two birds of one whistle
+  const MAX = 22;                  // birds in the air per person
   const STEPS = 12;                // points along a bird's path
 
   const pw = new Float64Array(1024);
@@ -130,9 +132,10 @@
       e.an.getFloatFrequencyData(e.db);
       const was = e.st.on;
       if (!hear(e.st, e.db, e.binHz)) continue;
-      if (!was) {   // the whistle starts: the first two leave together
+      if (!was) {   // the whistle starts: the first three leave together
         fly(e, r.av, e.st.hz, true, 0);
-        fly(e, r.av, e.st.hz, false, 90);
+        fly(e, r.av, e.st.hz, false, 60);
+        fly(e, r.av, e.st.hz, false, 120);
         e.next = now + GAP;
       } else if (now >= e.next) {
         fly(e, r.av, e.st.hz, false, 0);
@@ -197,17 +200,20 @@
     const size = 0.75 + 0.45 * Math.random();
     const tilt = -e.dir * a * 0.6 * 180 / Math.PI;                   // nose up, a little less than its path
     const frames = [];
-    for (let i = 0; i <= STEPS; i++) {
-      const u = i / STEPS;
+    // closer points at the start: out of the ring and fully there within about 0.1 s
+    const us = [0, 0.012, 0.025, 0.05];
+    for (let i = 1; i <= STEPS; i++) us.push(0.05 + 0.95 * i / STEPS);
+    for (const u of us) {
       const t = 0.75 * u + 0.25 * (1 - (1 - u) * (1 - u));           // out of the ring briskly, then steady
       const d = r0 + far * t;
       const s = (apart + Math.sin(t * turns * 2 * Math.PI) * sway) * t;
       const x = cx + ux * d - uy * s * e.dir;
       const y = cy + uy * d + ux * s * e.dir - lift * t * t;
-      const grow = size * (t < 0.12 ? 0.35 + 5.4 * t : 1 - 0.55 * (t - 0.12));   // small in the distance
+      const grow = size * (t < 0.05 ? 0.35 + 13 * t : 1 - 0.55 * (t - 0.05));   // small in the distance
       frames.push({
         transform: `translate(${x.toFixed(1)}px,${y.toFixed(1)}px) rotate(${tilt.toFixed(1)}deg) scale(${(e.dir * grow).toFixed(3)},${grow.toFixed(3)})`,
-        opacity: t < 0.08 ? t * 12.5 : t > 0.72 ? (1 - t) / 0.28 : 1,
+        opacity: t < 0.03 ? t / 0.03 : t > 0.72 ? (1 - t) / 0.28 : 1,
+        offset: u,
       });
     }
     const b = bird();

@@ -65,6 +65,13 @@
         </activity>
 
         <!-- Holds the room while the app is in the background or the screen is off. -->
+        <!-- 2.17.1: the owner dashboard (/owner) inside the app, signed in with the app's owner sign-in -->
+        <activity
+            android:name=".OwnerDashboardActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".VoiceService"
             android:exported="false"

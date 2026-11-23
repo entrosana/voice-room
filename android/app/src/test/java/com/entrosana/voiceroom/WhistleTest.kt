@@ -14,7 +14,7 @@ import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * The birds' ear (2.15): one pure tone in a whistle's range, held for six looks, is a whistle; a voice,
+ * The birds' ear (2.15; quicker since 2.17): one pure tone in a whistle's range, held for three looks, is a whistle; a voice,
  * noise, a hum, a faint tone are not. Sound goes in as WebRTC hands it over, 10 ms at a time, and the
  * ear looks 30 times a second, as MainActivity does.
  */
@@ -55,11 +55,11 @@ class WhistleTest {
     }
 
     @Test
-    fun `a steady whistle is heard at the sixth look`() {
+    fun `a steady whistle is heard at the third look`() {
         val w = Whistle()
         val looks = play(w, 1.0, sound = tone(1500.0))
-        assertEquals(5, looks.indexOf(true))
-        assertTrue(looks.drop(5).all { it })
+        assertEquals(2, looks.indexOf(true))
+        assertTrue(looks.drop(2).all { it })
         assertTrue("pitch ${w.hz}", abs(w.hz - 1500f) < 50f)
     }
 
@@ -75,8 +75,8 @@ class WhistleTest {
             0.1 * sin(phase)
         }
         val looks = play(w, 2.0, sound = tune)
-        assertEquals(5, looks.indexOf(true))
-        assertTrue(looks.drop(5).all { it })
+        assertEquals(2, looks.indexOf(true))
+        assertTrue(looks.drop(2).all { it })
         assertTrue("pitch ${w.hz}", w.hz > 1800f)
     }
 
@@ -112,8 +112,8 @@ class WhistleTest {
 
     @Test
     fun `a faint tone is not a whistle and a quiet one is`() {
-        assertFalse(play(Whistle(), 2.0, sound = tone(1500.0, amp = 0.003)).any { it }) // about -62 dB
-        assertTrue(play(Whistle(), 2.0, sound = tone(1500.0, amp = 0.012)).last()) // about -50 dB
+        assertFalse(play(Whistle(), 2.0, sound = tone(1500.0, amp = 0.0015)).any { it }) // about -68 dB
+        assertTrue(play(Whistle(), 2.0, sound = tone(1500.0, amp = 0.005)).last()) // about -57 dB: quiet, still a whistle since 2.17
     }
 
     @Test
@@ -137,12 +137,13 @@ class WhistleTest {
     fun `one look that fails does not break a run, two do`() {
         val r = Random(9)
         val w = Whistle()
-        // looks fall at 1/30 s steps; a burst of noise covers the fourth look only
-        val one = play(w, 0.5) { t -> if (t in 0.105..0.14) 0.3 * r.nextGaussian() else 0.1 * sin(2 * PI * 1500 * t) }
-        assertEquals(6, one.indexOf(true)) // one look later than without the burst, not six
+        // looks at 40, 70, 100, 140 ... ms, each on the last 21 ms; a burst of noise covers the second look only
+        val one = play(w, 0.5) { t -> if (t in 0.045..0.072) 0.3 * r.nextGaussian() else 0.1 * sin(2 * PI * 1500 * t) }
+        assertEquals(3, one.indexOf(true)) // one look later than without the burst, not three
         val w2 = Whistle()
-        val two = play(w2, 0.5) { t -> if (t in 0.105..0.175) 0.3 * r.nextGaussian() else 0.1 * sin(2 * PI * 1500 * t) }
-        assertTrue("heard at look ${two.indexOf(true)}", two.indexOf(true) >= 10) // starts over after the burst
+        // the second and the third look
+        val two = play(w2, 0.5) { t -> if (t in 0.045..0.102) 0.3 * r.nextGaussian() else 0.1 * sin(2 * PI * 1500 * t) }
+        assertEquals(5, two.indexOf(true)) // starts over after the burst: three good looks again
     }
 
     @Test
@@ -151,7 +152,7 @@ class WhistleTest {
         assertTrue(play(w, 0.5, sound = tone(1500.0)).last())
         w.rest()
         assertFalse(w.on)
-        assertEquals(5, play(w, 0.5, from = 0.5, sound = tone(1500.0)).indexOf(true))
+        assertEquals(2, play(w, 0.5, from = 0.5, sound = tone(1500.0)).indexOf(true))
     }
 
     @Test
@@ -179,7 +180,7 @@ class WhistleTest {
                 due += 16000 / 30.0
             }
         }
-        assertEquals(5, looks.indexOf(true))
+        assertEquals(2, looks.indexOf(true))
         assertTrue(looks.last())
         assertTrue("pitch ${w.hz}", abs(w.hz - 1500f) < 50f)
     }

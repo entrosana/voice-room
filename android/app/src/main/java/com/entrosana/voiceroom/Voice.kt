@@ -306,6 +306,29 @@ object Cookies : CookieJar {
         persist()
     }
 
+    /** 2.17.1, the owner dashboard in the app (OwnerDashboardActivity): the cookie [name], if it still counts. */
+    @Synchronized
+    fun get(name: String): Cookie? = jar[name]?.takeIf { it.expiresAt > System.currentTimeMillis() }
+
+    @Synchronized
+    fun remove(name: String) {
+        if (jar.remove(name) != null) persist()
+    }
+
+    /** The dashboard page renewed the cookie [name] (or set it, signed in there): the new value, kept as the
+     *  old one was (lasting or not); one the app didn't have is kept while the app runs, like a session cookie. */
+    @Synchronized
+    fun keep(name: String, value: String) {
+        val old = jar[name]
+        if (old?.value == value) return
+        jar[name] = Cookie.Builder().name(name).value(value).hostOnlyDomain(Site.HOST).path(old?.path ?: "/").apply {
+            if (old != null && old.persistent) expiresAt(old.expiresAt)
+            if (old == null || old.secure) { if (Site.BASE.startsWith("https:")) secure() }
+            httpOnly()
+        }.build()
+        persist()
+    }
+
     private fun persist() {
         sp?.edit()?.putStringSet("kept", jar.values.filter { it.persistent }.map { it.toString() }.toSet())?.apply()
     }
