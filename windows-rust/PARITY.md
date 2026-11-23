@@ -22,10 +22,12 @@ Done means every line is ticked. **Bench**: the web page and the Rust app in the
 **Differences that stay, on purpose:** the words "native rust build" beside the title and under the Join
 button (where the page says "Get the app"); questions stand in the card where a browser opens a dialog; a
 personal link is pasted into the login's name field; notifications are Windows' own, so the card has no
-browser-permission note. And since 2026-11-23, the owner's choice: the rings look at the sound 60 times a
-second, the page 30 times (its `FRAME_MS = 33` in `site/app.js`). Same shape, same rise and fall per second,
-finer steps. The page gets 1:1 again with the same pace there (16 ms, and its 0.7 and 0.84 turned into
-0.837 and 0.917 per look).
+browser-permission note. The page's "Get the app" line gets a third link once this app is offered there (the
+owner's choice, 2026-11-23; not live yet) and then takes two rows; the app's own line stays one row, so the
+page's join card will be one row (about 20 px) taller than the app's. And since 2026-11-23, the owner's choice: the
+rings look at the sound 60 times a second, the page 30 times (its `FRAME_MS = 33` in `site/app.js`). Same
+shape, same rise and fall per second, finer steps. The page gets 1:1 again with the same pace there (16 ms,
+and its 0.7 and 0.84 turned into 0.837 and 0.917 per look).
 
 **Before it is called done:** `cargo test --bin voiceroom` passes (23); lines 1 to 11 are ticked on the bench;
 the Windows EXE is built and passes the Wine checks; the owner's PC log confirms lines 1, 2, 9 and 11, and he

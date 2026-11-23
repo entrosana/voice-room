@@ -3,7 +3,8 @@
 A Voice Room client without any browser engine: LiveKit's Rust SDK with WebRTC compiled in, a window drawn
 with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.entrosana.com) and is meant
 to replace the WebView2 Windows app later. Full history and test results: `RESULT.md`. Changes to LiveKit's
-glue code: `VENDOR.md`. The site's side of the owner dashboard: `server/README.md`.
+glue code: `VENDOR.md`. The site's side (the owner dashboard's data; the app's link on the room page):
+`server/README.md`.
 
 ## If you are a cloud session (not on e14)
 
@@ -38,6 +39,11 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
   2026-11-23 10:28:49 UTC on the owner's «Deploy it». It is **not committed on `main`**: the working tree of
   `~/voice-metanet` holds the live file; the file before it is in `archive/pre-dashdata-20261123-1128/`.
   `server/owner-app-data.py` reproduces the change.
+- **On the room page:** not offered yet. His choice (2026-11-23): «as a second windows link beside it», so
+  "Get the app: Android · Windows · Windows native 0.5.0". Prepared and tested on the bench, **not live**:
+  `server/native-download.py` (the page shows the link only while `download/windows-native.json` is there)
+  and `publish.sh` (uploads the EXE, writes that file). How it goes live, what to check and what he should
+  know before: `server/README.md`, section 2.
 - **His verdict on 0.4.0** (his Windows laptop, Intel Smart Sound microphone array), verbatim: «its not reactive
   enough. compare with web app. its more reactive than the rust version. also the birds dont work. only on
   xiamoi phone they happen». Before that: «the voice pattern should render equally to web app». During the work
@@ -77,6 +83,8 @@ owner's choice (2026-11-23): e14 builds it. On e14, from a worktree of this bran
    (`VOICEROOM_SHOT`), and a join with `VOICEROOM_TEST_NO_MIC=1` (the red line and "Enable microphone").
 5. Package as 0.4.0 was (`voiceroom-0.5.0-windows-x64.zip` with `README.txt`), Nextcloud, checksum compared
    after the upload. Ask the owner before anything goes to the live site; nothing in 0.5.0 needs it.
+6. Only after his test on his PC, and each step on his word: the app's link on the room page
+   (`server/README.md`, section 2: the security page's section, the page's three files, then `./publish.sh`).
 
 ## What to read in his next log (0.5.0 on his PC)
 
@@ -166,9 +174,16 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
    draws itself.
 4. Whether to commit the live `site/switch.php` on `main`.
-5. The security page (the other session's) may want a line about the dashboard's data mode.
+5. The security page (the other session's) may want a line about the dashboard's data mode, and needs a
+   section for this app before its link is shown (a proposal, sentence by sentence from the code:
+   `server/README.md`).
 6. The page's rings at 60 looks a second too, if the two are to have the same pace again (`PARITY.md`, last
    paragraph); the page's quicker whistle rule is not live yet.
 7. A sound device unplugged in the middle of a call: the app does not move to another by itself as a browser
    does (the microphone list in Options is current; LiveKit's Rust layer offers no way to pick "the system's
    default" again, so this needs one more hook in `vendor/webrtc-sys`).
+8. The app's log (`voiceroom-native-log.txt`) is added to at every start and has no upper limit: small, but
+   worth a limit before many people have the app (with the updater's version).
+9. Users of today's Windows app do not see the new link inside that app: it replaces the page's "Get the
+   app" line with its own (`windows/main.go`). If they are to hear of the native app there, that app needs a
+   new version; his to say.

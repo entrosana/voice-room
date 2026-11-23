@@ -4,7 +4,8 @@ Refined 2026-11-23 from the owner's raw plan. His goal: as uncomplicated for the
 only says that an update exists; download and install start with your tap or click, nothing is loaded before.
 And: «also make sure the updates will be synced automatically».
 
-Nothing of this is built or deployed yet. It comes after the Rust app 0.5.0.
+Nothing of this is deployed, and no updater is built yet: it comes after the Rust app 0.5.0. Prepared since
+(2026-11-23, not live): the Rust app's own version file and its link on the room page.
 
 ## What is there already
 
@@ -12,10 +13,13 @@ Nothing of this is built or deployed yet. It comes after the Rust app 0.5.0.
 |---|---|---|---|
 | Android app (2.16 and later) | `download/version.json` (version, file, size, SHA-256), written by `android/publish.sh` right after the APK is up | by itself when it is opened outside a room, at most every 30 minutes; and when the version line is tapped | a card "Voice Room X is available" with Update. **Update opens the download in the phone's browser; opening the download lets Android install it**, as on the first install. Nothing is downloaded or installed by the app itself |
 | Windows app (WebView2, 2.5.1) | `download/windows.json`, written by `windows/publish.sh` | only when asked: tray menu, or the page's "Get the app" line | download, size and SHA-256 checked, the EXE swapped, restart. Not signed: the site's security page says this catches a broken download, not a taken-over server |
-| Windows app (Rust, 0.5.0) | none | no | nothing yet |
+| Windows app (Rust, 0.5.0) | `download/windows-native.json`, written by `windows-rust/publish.sh`: prepared, **not live** | no | nothing yet |
 
-So the version files exist and are live: **the plan needs no new file on the site** and no deploy of its own.
-Publishing a new app version stays a deploy, as now.
+The two files for the apps that are out exist and are live. The Rust app gets one of its own, since the
+owner's choice (2026-11-23) is to offer it beside the current Windows app, «as a second windows link beside
+it»: `download/windows-native.json`, with the same fields as `windows.json`. That file, the page's third link
+and two server rules are prepared and tested on the bench (`windows-rust/server/README.md`); nothing of it is
+deployed. Publishing a new app version stays a deploy, as now.
 
 **Why the Android app no longer installs its own update** (checked again on 2026-11-23, after `main` had moved):
 until 2.15 it did what the raw plan describes (download in the app, SHA-256, Android's installer, the one-time
@@ -77,8 +81,9 @@ Either way:
 
 ## Windows: what changes
 
-The updater is built into the Rust app, which is to replace the WebView2 app; the WebView2 app keeps the one it
-has.
+The updater is built into the Rust app and reads that app's own file, `download/windows-native.json`. The
+WebView2 app keeps the updater and the file it has: the two apps are offered side by side (the owner's choice,
+2026-11-23), each with its own link on the room page.
 
 1. **Looking:** by itself, at the start and every six hours, never in a room. (Today's Windows app looks only
    when asked: that is the part that was not automatic.)
@@ -110,7 +115,8 @@ Read as: nobody has to remember anything.
 - The apps look by themselves (Android does; Windows will).
 - A version file is only ever written by the publish script, from the very file it has just uploaded, and the
   script then compares the live address with it. So the notice, the file and its checksum cannot drift apart.
-- The page's "Get the app" line and the security page read the same two version files.
+- The page's "Get the app" line and the security page read the same version files: two today, a third for
+  the Rust app once it is published (the page shows its link only while that file is there).
 
 If it meant something else (phone and PC always on the same version number; e14 and GitHub kept in step), that
 is a different job: say which.
@@ -119,16 +125,20 @@ is a different job: say which.
 
 1. Android: decided, A stays (above); it needs nothing but his word for the next publish. One tap (B) is
    queued as a test.
-2. His word for each publish, as now. Nothing else on the site changes.
+2. His word for each publish, as now; and for the second Windows link (three files of the page, a section on
+   the security page, then the Rust app's first publish: `windows-rust/server/README.md`).
 3. A signing key for Windows: made on e14, the private half in `pass` and used by `publish.sh` there, never on
    the server; the public half goes into the source.
 4. A test on his phone and on his laptop: neither can be tested from a cloud session or on e14.
 5. Google's registration for the Android app, before the announced months of 2027 reach his users' country:
    which of the two accounts, and doing it (it is his identity).
-6. A decision: how Windows users get from the WebView2 app to the Rust app. Its version is 0.5.0, the WebView2
-   app's 2.5.1, and that app only takes a higher number from `windows.json`. Either the Rust app takes over the
-   numbering (3.0) and that file, and the old app updates itself into the new one; or the two stay side by side
-   with a file each until he says so.
+6. How Windows users get from the WebView2 app to the Rust app: **decided (2026-11-23), side by side**, «as a
+   second windows link beside it». Each app keeps its own numbers (2.5.1, 0.5.0), its own EXE and its own
+   version file; nobody is moved over by an update. What follows from it: users of today's app do not see the
+   new link inside that app (it replaces the page's "Get the app" line with its own; they see it in a
+   browser), and the security page needs a section for the Rust app before the link is shown. Still his to
+   say: when the link goes live (after e14's build and his test on his PC), and whether the WebView2 app is
+   dropped one day.
 
 ## Order
 
@@ -136,7 +146,9 @@ is a different job: say which.
    the larger gain: today's Windows app neither looks by itself nor can tell a forged update from a real one.
 2. Android, way A's wording, with the next Android build on e14.
 3. Google's registration; then the queued task: way B, one tap, as a test version that is not published.
-4. The change-over from the WebView2 app.
+4. The second Windows link on the room page: prepared (`windows-rust/server/README.md`), live only on his word,
+   after e14 has built 0.5.0 and he has tried it. It does not wait for the updater: until the Rust app has
+   one, a newer version is fetched from the page again.
 
 ## Checked on the web (2026-11-23)
 
