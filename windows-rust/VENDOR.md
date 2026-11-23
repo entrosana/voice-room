@@ -1,4 +1,4 @@
-# vendor/webrtc-sys: LiveKit's glue code, with Voice Room's three additions
+# vendor/webrtc-sys: LiveKit's glue code, with Voice Room's additions
 
 `vendor/webrtc-sys` is the crate `webrtc-sys` 0.3.54 as published (Apache-2.0, LiveKit), taken from the
 cargo registry on 2026-11-23, plus the changes below. `Cargo.toml` points cargo at it (`[patch.crates-io]`).
@@ -22,6 +22,13 @@ What was added (search for "Voice Room" in the files):
   without a sound device.
 - `src/audio_track.cpp`: every audio track wrapper registers itself for the playout volume.
 - `build.rs`: the new .cpp file is compiled.
+- `src/adm_proxy.cpp` (since 0.4.1): the sound device's own echo canceller, gain control and noise filter are
+  never offered to WebRTC (`BuiltInAECIsAvailable` and its two siblings answer no; switching one on is refused).
+  WebRTC's voice engine takes a device's echo canceller whenever one is offered and turns its own off; on
+  Windows that is the Voice Capture DSP, which records at 16 kHz mono. 0.4.0 on the owner's laptop therefore
+  sent 16 kHz, and the capture hook above got 16 kHz pieces it did not take: no ring from the own microphone,
+  no birds for the own whistle, Strong not applied. A browser never uses that DSP: with this change the app
+  records as the web app's browser does, at the microphone's own rate, with WebRTC's own echo canceller.
 
-To move to a newer `webrtc-sys`: copy the new crate here and make the same five changes
+To move to a newer `webrtc-sys`: copy the new crate here and make the same six changes
 (`diff -ru <registry copy> vendor/webrtc-sys` shows them).

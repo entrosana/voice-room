@@ -6,7 +6,14 @@
 //!    and gain control; WebRTC's own noise filter is off while Strong is on, so the two don't work on
 //!    the same sound.
 //!  - the volume: how loud the others are on this device, 0 to 2 (the slider's 50 % is 1).
-//!  - a look at your own microphone's sound as it is sent, for the ring around your own avatar.
+//!  - a look at your own microphone's sound as it is sent, for the ring around your own avatar and
+//!    for the whistle test.
+//!
+//! WebRTC's processing runs at 48 kHz for most microphones, but at the microphone's own rate when that
+//! is lower: 16 kHz (a Bluetooth headset in hands-free mode; Windows' own echo canceller, which 0.4.0
+//! still let WebRTC pick), 8 or 32 kHz. RNNoise and the ring both want 48 kHz, as a browser always
+//! gives the web app. So a slower piece is brought up to 48 kHz for the look, and for Strong it is
+//! filtered there and brought back down (`Resampler`).
 use std::{
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -27,6 +34,10 @@ extern "C" {
 
 /// How many of the newest samples are kept for the rings and the whistle look (about 21 ms).
 pub const KEEP: usize = 1024;
+
+/// The rate RNNoise and the rings work at, and one 10 ms piece of it.
+const RATE: i32 = 48_000;
+const PIECE: usize = DenoiseState::FRAME_SIZE;
 
 /// The newest samples of one sound, in time order when read.
 pub struct Tail {
@@ -59,11 +70,107 @@ impl Tail {
     }
 }
 
+/// Changes a sound's rate by `l / m` (16 kHz to 48: 3 / 1; back: 1 / 3; 32 kHz to 48: 3 / 2), piece
+/// by piece, with a low-pass between the two rates so that nothing folds over: a windowed sinc that
+/// reaches 24 samples of the slower rate to either side. It is flat up to 0.85 of the slower rate's
+/// half (6.8 kHz for 16 kHz), 26 dB down at that half and more than 80 dB down from 1.05 of it on.
+/// The sound comes out 24 samples of the slower rate later (1.5 ms at 16 kHz).
+struct Resampler {
+    l: usize,
+    m: usize,
+    /// The low-pass, split by where an output sample falls between two input samples:
+    /// `phases[p][j]` weighs the input sample `j` before the newest one that counts.
+    phases: Vec<Vec<f32>>,
+    /// The newest input samples of the pieces before: the filter reaches back over them.
+    hist: Vec<f32>,
+}
+
+/// Samples of the slower rate the low-pass reaches to either side.
+const REACH: usize = 24;
+
+impl Resampler {
+    fn new(l: usize, m: usize) -> Self {
+        use std::f64::consts::PI;
+        let ratio = l.max(m);
+        let half = REACH * ratio;
+        let cutoff = 0.94 * 0.5 / ratio as f64; // in cycles per sample of the common rate (l times the input's)
+        let bessel = |x: f64| {
+            // the modified Bessel function of order 0, for the Kaiser window
+            let (mut sum, mut term, mut k) = (1.0, 1.0, 1.0);
+            while term > 1e-12 * sum {
+                term *= (x / 2.0 / k) * (x / 2.0 / k);
+                sum += term;
+                k += 1.0;
+            }
+            sum
+        };
+        let beta = 8.0;
+        let taps: Vec<f64> = (0..=2 * half)
+            .map(|i| {
+                let x = i as f64 - half as f64;
+                let sinc = if x == 0.0 { 2.0 * cutoff } else { (2.0 * PI * cutoff * x).sin() / (PI * x) };
+                let window = bessel(beta * (1.0 - (x / half as f64).powi(2)).max(0.0).sqrt()) / bessel(beta);
+                sinc * window * l as f64
+            })
+            .collect();
+        let phases = (0..l).map(|p| taps.iter().skip(p).step_by(l).map(|t| *t as f32).collect()).collect();
+        Resampler { l, m, phases, hist: vec![0.0; 2 * half / l + 1] }
+    }
+
+    /// `input` at the one rate into `out` at the other; `out.len()` must be `input.len() * l / m`.
+    fn run(&mut self, input: &[f32], out: &mut [f32]) {
+        debug_assert_eq!(out.len() * self.m, input.len() * self.l);
+        let back = self.hist.len();
+        for (n, o) in out.iter_mut().enumerate() {
+            let q = n * self.m;
+            let (newest, phase) = (q / self.l, &self.phases[q % self.l]);
+            let mut sum = 0.0f32;
+            for (j, tap) in phase.iter().enumerate() {
+                // the input sample `j` before `newest`: in this piece, or in what is kept of the ones before
+                sum += tap * if j <= newest { input[newest - j] } else { self.hist[back + newest - j] };
+            }
+            *o = sum;
+        }
+        if input.len() >= back {
+            self.hist.copy_from_slice(&input[input.len() - back..]);
+        } else {
+            self.hist.rotate_left(input.len());
+            self.hist[back - input.len()..].copy_from_slice(input);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.hist.fill(0.0);
+    }
+}
+
+/// The two ways between a slower rate and 48 kHz.
+struct Bridge {
+    rate: i32,
+    up: Resampler,
+    down: Resampler,
+}
+
+impl Bridge {
+    /// For the rates WebRTC's processing can run at below 48 kHz; None for anything else.
+    fn new(rate: i32) -> Option<Bridge> {
+        let (l, m) = match rate {
+            8_000 => (6, 1),
+            16_000 => (3, 1),
+            32_000 => (3, 2),
+            _ => return None,
+        };
+        Some(Bridge { rate, up: Resampler::new(l, m), down: Resampler::new(m, l) })
+    }
+}
+
 struct Capture {
     denoise: Box<DenoiseState<'static>>,
     /// Strong was on for the piece before: the filter's memory is current.
     warm: bool,
-    told_rate: bool,
+    /// The rate the sound engine hands the microphone over at (0: not known yet), told once per change.
+    rate: i32,
+    bridge: Option<Bridge>,
 }
 
 static STRONG: AtomicBool = AtomicBool::new(false);
@@ -73,9 +180,54 @@ static OWN: Mutex<Option<Tail>> = Mutex::new(None);
 /// One 10 ms piece of the microphone through RNNoise, in place. `piece` is in the range of 16-bit
 /// numbers, 480 samples at 48 kHz: what RNNoise is made for.
 fn denoise(state: &mut DenoiseState<'static>, piece: &mut [f32]) {
-    let mut out = [0.0f32; DenoiseState::FRAME_SIZE];
+    let mut out = [0.0f32; PIECE];
     state.process_frame(&mut out, piece);
     piece.copy_from_slice(&out);
+}
+
+impl Capture {
+    fn new() -> Self {
+        Capture { denoise: DenoiseState::new(), warm: false, rate: 0, bridge: None }
+    }
+
+    /// One 10 ms piece of the microphone, as WebRTC is about to send it: Strong filters it in place,
+    /// and the app keeps a look at it (at 48 kHz, whatever rate it came at).
+    fn take(&mut self, piece: &mut [f32], rate: i32) {
+        if rate != self.rate {
+            self.rate = rate;
+            self.bridge = Bridge::new(rate);
+            self.warm = false;
+            if rate == RATE {
+                log::info!("the microphone's sound comes from the sound engine at 48 kHz");
+            } else if self.bridge.is_some() {
+                log::info!("the microphone's sound comes from the sound engine at {rate} Hz (a headset in hands-free mode gives no more): the ring and Strong work on it at 48 kHz");
+            } else {
+                log::warn!("the microphone's sound comes from the sound engine at {rate} Hz, which this app cannot use: no ring from it, Strong does not filter");
+            }
+        }
+        let strong = STRONG.load(Ordering::Relaxed);
+        if strong && !self.warm {
+            self.denoise = DenoiseState::new(); // a fresh start: nothing of an earlier sound in it
+            if let Some(b) = self.bridge.as_mut() {
+                b.down.clear();
+            }
+        }
+        self.warm = strong;
+        if rate == RATE && piece.len() == PIECE {
+            if strong {
+                denoise(&mut self.denoise, piece);
+            }
+            feed_own_f32(piece);
+        } else if let Some(b) = self.bridge.as_mut().filter(|b| piece.len() == (b.rate / 100) as usize) {
+            let mut wide = [0.0f32; PIECE];
+            b.up.run(piece, &mut wide);
+            if strong {
+                denoise(&mut self.denoise, &mut wide);
+                b.down.run(&wide, piece);
+            }
+            feed_own_f32(&wide);
+        }
+    }
 }
 
 /// Called by WebRTC on its capture thread for every 10 ms of microphone. Never waits for anything.
@@ -85,24 +237,7 @@ unsafe extern "C" fn on_capture(samples: *mut f32, frames: usize, rate: i32) {
     }
     let piece = std::slice::from_raw_parts_mut(samples, frames);
     if let Ok(mut guard) = CAPTURE.try_lock() {
-        let c = guard.get_or_insert_with(|| Capture { denoise: DenoiseState::new(), warm: false, told_rate: false });
-        if STRONG.load(Ordering::Relaxed) {
-            if rate == 48_000 && frames == DenoiseState::FRAME_SIZE {
-                if !c.warm {
-                    c.denoise = DenoiseState::new(); // a fresh start: nothing of an earlier sound in it
-                    c.warm = true;
-                }
-                denoise(&mut c.denoise, piece);
-            } else if !c.told_rate {
-                c.told_rate = true;
-                log::warn!("Strong noise suppression needs 48 kHz from the sound engine, it gives {rate} Hz: not filtered");
-            }
-        } else {
-            c.warm = false;
-        }
-    }
-    if rate == 48_000 {
-        feed_own_f32(piece);
+        guard.get_or_insert_with(Capture::new).take(piece, rate);
     }
 }
 
@@ -185,6 +320,25 @@ unsafe extern "C" fn on_render(samples: *mut f32, frames: usize, _rate: i32) {
 mod tests {
     use super::*;
 
+    /// The tests that go through the hook share it (and the Strong switch): one at a time.
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+    fn level(x: &[f32]) -> f64 {
+        (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// How much of `x` is a sine of `hz` (0 to 1 of its energy), at the sample rate `rate`.
+    fn share(x: &[f32], hz: f64, rate: f64) -> f64 {
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (n, v) in x.iter().enumerate() {
+            let a = std::f64::consts::TAU * hz * n as f64 / rate;
+            re += *v as f64 * a.cos();
+            im += *v as f64 * a.sin();
+        }
+        let n = x.len() as f64;
+        2.0 * (re * re + im * im) / (n * n) / level(x).powi(2).max(1e-30)
+    }
+
     /// Speech-like sound (harmonics of a moving pitch) that comes and goes, over steady noise: after
     /// RNNoise the noise between the stretches of voice must be much quieter once the voice has died
     /// away, and the voice must still be there.
@@ -231,46 +385,142 @@ mod tests {
 
     /// The whole way as in a call: WebRTC's audio processing (the stand-alone one, built with the same
     /// hook as a call's) is given noise, and the hook's RNNoise must take it out; with Strong off the
-    /// sound must come back as it went in. No sound device is involved.
+    /// sound must come back as it went in. No sound device is involved. At 48 kHz, and at the slower
+    /// rates WebRTC runs at for a microphone that gives no more (16 kHz: a headset in hands-free mode).
+    ///
+    /// The noise is a fan's: hiss with its highs turned down (the same corner, about 800 Hz, at every
+    /// rate). Plain hiss is no test: RNNoise was not trained on it, and how much of it goes depends on
+    /// its level and width from one second to the next.
     #[test]
     fn the_hook_runs_inside_webrtc() {
         use livekit::webrtc::native::apm::AudioProcessingModule;
-        let mut seed = 99u32;
-        let mut piece = || -> Vec<i16> {
-            (0..480)
-                .map(|_| {
-                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                    (((seed >> 8) as f32 / 8_388_608.0 - 1.0) * 2000.0) as i16
-                })
-                .collect()
-        };
-        let level = |x: &[i16]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
-        // none of WebRTC's own filters: what changes the sound can only be the hook
-        let mut apm = AudioProcessingModule::new(false, false, false, false);
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
         start();
-        let mut run = |strong: bool| -> (f64, f64) {
-            set_strong(strong);
-            let (mut before, mut after) = (0.0, 0.0);
-            for i in 0..200 {
-                let mut data = piece();
-                let was = level(&data);
-                apm.process_stream(&mut data, 48_000, 1).expect("processing failed");
-                if i >= 100 {
-                    before += was;
-                    after += level(&data);
+        for rate in [48_000, 16_000, 32_000, 8_000] {
+            let keep = 0.9f32.powf(48_000.0 / rate as f32);
+            let (mut seed, mut low) = (99u32, 0.0f32);
+            let mut piece = || -> Vec<i16> {
+                (0..rate / 100)
+                    .map(|_| {
+                        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        let hiss = ((seed >> 8) as f32 / 8_388_608.0 - 1.0) * 2000.0;
+                        low = keep * low + (1.0 - keep).sqrt() * hiss;
+                        low as i16
+                    })
+                    .collect()
+            };
+            let level = |x: &[i16]| (x.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / x.len() as f64).sqrt();
+            // none of WebRTC's own filters: what changes the sound can only be the hook
+            let mut apm = AudioProcessingModule::new(false, false, false, false);
+            let mut run = |strong: bool| -> (f64, f64) {
+                set_strong(strong);
+                let (mut before, mut after) = (0.0, 0.0);
+                for i in 0..200 {
+                    let mut data = piece();
+                    let was = level(&data);
+                    apm.process_stream(&mut data, rate, 1).expect("processing failed");
+                    if i >= 100 {
+                        before += was;
+                        after += level(&data);
+                    }
+                }
+                (before / 100.0, after / 100.0)
+            };
+            let (b, a) = run(false);
+            let off_db = 20.0 * (a / b).log10();
+            let (b, a) = run(true);
+            let strong_db = 20.0 * (a / b).log10();
+            set_strong(false);
+            println!("{rate} Hz, a fan's noise through WebRTC's processing: Strong off {off_db:+.1} dB, Strong on {strong_db:+.1} dB");
+            assert!(off_db.abs() < 1.0, "{rate} Hz: with Strong off the sound changed by {off_db:.1} dB");
+            assert!(strong_db < -20.0, "{rate} Hz: with Strong on the noise is only {strong_db:.1} dB quieter");
+            assert!(own::<256>().is_some(), "{rate} Hz: the look at the own microphone's sound got nothing");
+        }
+    }
+
+    /// A whistle into a microphone that WebRTC runs at 16 kHz (what 0.4.0 lost on Windows): the app's
+    /// look at the own sound must hold that tone, at 48 kHz, at its level, and with Strong on the
+    /// tone must still go out, at 16 kHz.
+    #[test]
+    fn a_slow_microphone_still_reaches_the_ring() {
+        use livekit::webrtc::native::apm::AudioProcessingModule;
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        start();
+        for (rate, hz) in [(16_000, 2000.0), (32_000, 3000.0), (8_000, 1000.0)] {
+            let mut apm = AudioProcessingModule::new(false, false, false, false);
+            let tone = |n: usize| (0.2 * 32767.0 * (std::f64::consts::TAU * hz * n as f64 / rate as f64).sin()) as i16;
+            let per = (rate / 100) as usize;
+            for strong in [false, true] {
+                set_strong(strong);
+                let mut sent = Vec::new();
+                for i in 0..100 {
+                    let mut data: Vec<i16> = (0..per).map(|k| tone(i * per + k)).collect();
+                    apm.process_stream(&mut data, rate, 1).expect("processing failed");
+                    if i >= 50 {
+                        sent.extend(data.iter().map(|v| *v as f32 / 32768.0));
+                    }
+                }
+                let look: [f32; KEEP] = own().expect("no look at the own sound");
+                let (lvl, part) = (20.0 * (level(&look) / (0.2 / 2f64.sqrt())).log10(), share(&look, hz, 48_000.0));
+                let (out_lvl, out_part) = (20.0 * (level(&sent) / (0.2 / 2f64.sqrt())).log10(), share(&sent, hz, rate as f64));
+                println!("{rate} Hz microphone, {hz} Hz tone, Strong {}: the look at 48 kHz {lvl:+.1} dB, {:.1} % that tone; sent {out_lvl:+.1} dB, {:.1} % that tone", if strong { "on" } else { "off" }, part * 100.0, out_part * 100.0);
+                if !strong {
+                    assert!(lvl.abs() < 0.5 && part > 0.99, "{rate} Hz: the look holds the tone at {lvl:+.1} dB, {:.1} %", part * 100.0);
+                    assert!(out_lvl.abs() < 0.1 && out_part > 0.999, "{rate} Hz: with Strong off the sound that is sent changed");
+                } else {
+                    // RNNoise may take a steady tone for noise and turn it down, but what stays is that tone
+                    assert!(out_part > 0.9 || out_lvl < -30.0, "{rate} Hz: with Strong on the sound that is sent is {:.1} % that tone", out_part * 100.0);
                 }
             }
-            (before / 100.0, after / 100.0)
-        };
-        let (b, a) = run(false);
-        let off_db = 20.0 * (a / b).log10();
-        let (b, a) = run(true);
-        let strong_db = 20.0 * (a / b).log10();
-        set_strong(false);
-        println!("noise through WebRTC's processing: Strong off {off_db:+.1} dB, Strong on {strong_db:+.1} dB");
-        assert!(off_db.abs() < 1.0, "with Strong off the sound changed by {off_db:.1} dB");
-        assert!(strong_db < -12.0, "with Strong on the noise is only {strong_db:.1} dB quieter");
-        assert!(own::<256>().is_some(), "the look at the own microphone's sound got nothing");
+            set_strong(false);
+        }
+    }
+
+    /// The rate changer by itself: a tone keeps its level and stays one tone on the way up, a tone
+    /// above the slower rate's half is kept out on the way down, and up and down again gives the
+    /// sound back, 2 x 24 samples later.
+    #[test]
+    fn the_rate_changer_keeps_a_tone_and_folds_nothing_over() {
+        for (l, m, rate) in [(3usize, 1usize, 16_000.0f64), (6, 1, 8_000.0), (3, 2, 32_000.0)] {
+            let per = (rate / 100.0) as usize;
+            let (mut up, mut down) = (Resampler::new(l, m), Resampler::new(m, l));
+            let hz = rate * 0.2;
+            let (mut wide_all, mut back_all, mut in_all) = (Vec::new(), Vec::new(), Vec::new());
+            for i in 0..60 {
+                let piece: Vec<f32> = (0..per).map(|k| (std::f64::consts::TAU * hz * (i * per + k) as f64 / rate).sin() as f32).collect();
+                let mut wide = [0.0f32; PIECE];
+                up.run(&piece, &mut wide);
+                let mut back = vec![0.0f32; per];
+                down.run(&wide, &mut back);
+                if i >= 10 {
+                    wide_all.extend_from_slice(&wide);
+                    back_all.extend_from_slice(&back);
+                    in_all.extend_from_slice(&piece);
+                }
+            }
+            let up_db = 20.0 * (level(&wide_all) / level(&in_all)).log10();
+            let part = share(&wide_all, hz, 48_000.0);
+            assert!(up_db.abs() < 0.05 && part > 0.9999, "{rate} Hz up: {up_db:+.2} dB, {:.3} % the tone", part * 100.0);
+            // up and down again: the same samples, 2 * REACH later
+            let late = 2 * REACH;
+            let err = level(&in_all[..in_all.len() - late].iter().zip(&back_all[late..]).map(|(a, b)| a - b).collect::<Vec<f32>>());
+            assert!(err < 0.002, "{rate} Hz up and down again is off by {err:.4}");
+            // a tone between the slower rate's half and 48 kHz's half must not come down as another tone
+            let high = rate * 0.6;
+            let mut down = Resampler::new(m, l);
+            let mut out_all = Vec::new();
+            for i in 0..60 {
+                let wide: Vec<f32> = (0..PIECE).map(|k| (std::f64::consts::TAU * high * (i * PIECE + k) as f64 / 48_000.0).sin() as f32).collect();
+                let mut out = vec![0.0f32; per];
+                down.run(&wide, &mut out);
+                if i >= 10 {
+                    out_all.extend_from_slice(&out);
+                }
+            }
+            let fold_db = 20.0 * (level(&out_all) / (1.0 / 2f64.sqrt())).max(1e-9).log10();
+            println!("{rate} Hz: up {up_db:+.3} dB, up and down again off by {err:.5}, a tone at {high} Hz comes down at {fold_db:.0} dB");
+            assert!(fold_db < -70.0, "{rate} Hz: a tone at {high} Hz comes down at {fold_db:.0} dB");
+        }
     }
 
     #[test]

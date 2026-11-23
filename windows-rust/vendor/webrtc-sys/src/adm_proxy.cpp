@@ -830,40 +830,36 @@ int32_t AdmProxy::PlayoutDelay(uint16_t* delayMS) const {
   });
 }
 
+// Voice Room: never the sound device's own echo canceller, gain control or noise filter (VENDOR.md).
+// WebRTC's voice engine switches to the device's echo canceller whenever one is offered, and turns its
+// own off. On Windows that is the Voice Capture DSP, which records at 16 kHz mono: the microphone would
+// be sent at 16 kHz, and the app's capture hook (the ring, the whistle test, Strong) would get 16 kHz.
+// A browser never uses it; with these answers WebRTC keeps its own echo canceller and records at the
+// microphone's own rate, as the web app's browser does. (Desktop only: a phone's built-in canceller
+// is a different matter, and this app does not run there.)
 bool AdmProxy::BuiltInAECIsAvailable() const {
-  return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
-    return adm.BuiltInAECIsAvailable();
-  });
+  return false;
 }
 
 bool AdmProxy::BuiltInAGCIsAvailable() const {
-  return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
-    return adm.BuiltInAGCIsAvailable();
-  });
+  return false;
 }
 
 bool AdmProxy::BuiltInNSIsAvailable() const {
-  return WithPlatformAdm<bool>(false, [](webrtc::AudioDeviceModule& adm) {
-    return adm.BuiltInNSIsAvailable();
-  });
+  return false;
 }
 
+// Switching one on is refused; switching it off is granted, as none is ever on.
 int32_t AdmProxy::EnableBuiltInAEC(bool enable) {
-  return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
-    return adm.EnableBuiltInAEC(enable);
-  });
+  return enable ? -1 : 0;
 }
 
 int32_t AdmProxy::EnableBuiltInAGC(bool enable) {
-  return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
-    return adm.EnableBuiltInAGC(enable);
-  });
+  return enable ? -1 : 0;
 }
 
 int32_t AdmProxy::EnableBuiltInNS(bool enable) {
-  return WithPlatformAdm<int32_t>(-1, [enable](webrtc::AudioDeviceModule& adm) {
-    return adm.EnableBuiltInNS(enable);
-  });
+  return enable ? -1 : 0;
 }
 
 #if defined(WEBRTC_IOS)
