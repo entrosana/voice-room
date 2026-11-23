@@ -781,9 +781,13 @@ pub struct LogoLive {
     pub spin: f32,
 }
 
+/// The native app's own mark on the room logo: its broken outer ring in a beige rust (the owner,
+/// 2026-11-23, «change the outer three lines of the logo of rust into a beige rusty colour», with a swatch).
+pub const RUST: Color32 = Color32::from_rgb(194, 106, 72);
+
 /// The room mark (index.php's SVG, app.js drawLogo()): core, inner rings, mirrored voice bars, a broken
-/// outer ring. Outside the room it is the drawn logo; in the room its bars follow the voices, the core
-/// swells and the outer ring turns.
+/// outer ring (here in RUST, the page has it in the logo's colour). Outside the room it is the drawn logo;
+/// in the room its bars follow the voices, the core swells and the outer ring turns.
 pub fn logo(ui: &Ui, rect: Rect, color: Color32, live: Option<&LogoLive>) {
     use std::f32::consts::PI;
     const LOGO_HALF: usize = 22;
@@ -798,7 +802,7 @@ pub fn logo(ui: &Ui, rect: Rect, color: Color32, live: Option<&LogoLive>) {
     // the broken outer ring: three arcs of 96 degrees
     for start in [-78.0_f32, 42.0, 162.0] {
         let pts: Vec<Pos2> = (0..=24).map(|i| at(30.0, start + spin + 96.0 * i as f32 / 24.0)).collect();
-        painter.add(egui::Shape::line(pts, Stroke::new(1.3 * k, alpha(color, 0.6))));
+        painter.add(egui::Shape::line(pts, Stroke::new(1.3 * k, RUST)));
     }
     for i in 0..LOGO_HALF {
         let u = (i as f32 + 0.5) / LOGO_HALF as f32;
