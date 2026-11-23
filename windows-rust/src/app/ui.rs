@@ -6,12 +6,12 @@ use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Key, Pos
 
 use crate::{
     api::RoomInfo,
-    audio,
-    session::{Cmd, Handle, Nav, Ns, Phase, State, FFT},
+    levels::{self, Levels, Ring},
+    session::{Cmd, Handle, Nav, Ns, Phase, State},
     settings::Settings,
     theme::{self, alpha, mix, Pal, Sz},
     tray::Tray,
-    widgets::{self, icons, Badge, Ctl, Hue, LogoLive, Row, RowClick, HALF},
+    widgets::{self, boxes, icons, Badge, Ctl, Hue, LogoLive, Row, RowClick, HALF},
 };
 
 mod birds;
@@ -72,83 +72,6 @@ enum Confirm {
     Delete,
 }
 
-/// One person's ring: the page's meter (an analyser's smoothed bins, and the 20 bar levels made of them).
-#[derive(Clone)]
-struct Meter {
-    smooth: [f32; 41],
-    lvl: [f32; HALF],
-    avg: f32,
-}
-
-impl Default for Meter {
-    fn default() -> Self {
-        Meter { smooth: [0.0; 41], lvl: [0.0; HALF], avg: 0.0 }
-    }
-}
-
-impl Meter {
-    fn settle(&mut self) {
-        self.avg = self.lvl.iter().sum::<f32>() / HALF as f32;
-    }
-
-    /// Someone else's ring, from the sound that arrives from them: what the page's AnalyserNode does
-    /// (fftSize 256, Blackman window, smoothing 0.7, -100 to -30 dB as 0 to 255), then the page's bars:
-    /// the speech band, log-spaced, fast attack, slow decay.
-    fn hear(&mut self, x: &[f32; FFT]) {
-        let (window, turn) = tables();
-        for (k, turn) in turn.iter().enumerate().skip(1) {
-            let (mut re, mut im) = (0.0f32, 0.0f32);
-            for n in 0..FFT {
-                let v = x[n] * window[n];
-                re += v * turn[n].0;
-                im -= v * turn[n].1;
-            }
-            let mag = (re * re + im * im).sqrt() / FFT as f32;
-            self.smooth[k] = 0.7 * self.smooth[k] + 0.3 * mag;
-        }
-        for k in 0..HALF {
-            let bin = 1 + ((k as f32 / (HALF as f32 - 1.0)).powf(1.7) * 39.0).round() as usize;
-            let db = 20.0 * self.smooth[bin].max(1e-10).log10();
-            let byte = (255.0 / 70.0 * (db + 100.0)).floor().clamp(0.0, 255.0);
-            let v = ((byte / 255.0 - 0.2) / 0.8).max(0.0);
-            self.lvl[k] = v.max(self.lvl[k] * 0.84);
-        }
-        self.settle();
-    }
-
-    /// Your own ring. The sound engine captures the microphone itself and hands the app only how loud
-    /// it is, not the samples: so the bars follow that loudness (in dB, on the page's scale), in a
-    /// voice's usual shape, lows stronger than highs, kept alive by a slow wobble.
-    fn own(&mut self, level: f32, t: f32) {
-        let g = ((20.0 * level.max(1e-6).log10() + 50.0) / 40.0).clamp(0.0, 1.0);
-        for k in 0..HALF {
-            let tilt = 1.0 - 0.55 * (k as f32 / (HALF as f32 - 1.0));
-            let wobble = 0.72 + 0.28 * (0.5 + 0.5 * (t * (5.0 + 0.37 * k as f32) + 1.9 * k as f32).sin());
-            self.lvl[k] = (g * tilt * wobble).max(self.lvl[k] * 0.84);
-        }
-        self.settle();
-    }
-
-    fn fade(&mut self) {
-        for l in &mut self.lvl {
-            *l *= 0.84;
-        }
-        self.settle();
-    }
-}
-
-/// The Blackman window, and for the bins 0 to 40 of 256 samples the turning factors (cos, sin).
-fn tables() -> &'static (Vec<f32>, Vec<Vec<(f32, f32)>>) {
-    static T: OnceLock<(Vec<f32>, Vec<Vec<(f32, f32)>>)> = OnceLock::new();
-    T.get_or_init(|| {
-        use std::f32::consts::TAU;
-        let n = FFT as f32;
-        let window = (0..FFT).map(|i| 0.42 - 0.5 * (TAU * i as f32 / n).cos() + 0.08 * (2.0 * TAU * i as f32 / n).cos()).collect();
-        let turn = (0..=40).map(|k| (0..FFT).map(|i| ((TAU * (k * i) as f32 / n).cos(), (TAU * (k * i) as f32 / n).sin())).collect()).collect();
-        (window, turn)
-    })
-}
-
 pub struct App {
     session: Handle,
     tray: Tray,
@@ -194,10 +117,11 @@ pub struct App {
     /// Whistle birds, and where each person's avatar is in the window (they start there).
     birds: birds::Birds,
     avatars: HashMap<String, Pos2>,
-    // the rings and the header ring
-    meters: HashMap<String, Meter>,
+    // the rings and the header ring, as their clock last looked at them (levels.rs), and that look's number
+    rings: HashMap<String, Ring>,
     logo: LogoLive,
-    levels_at: f64,
+    look: u64,
+    was_in_room: bool,
     copied: Option<Instant>,
     started: Instant,
     hooks: Hooks,
@@ -251,9 +175,10 @@ impl App {
             dash: dash::Form::default(),
             birds: birds::Birds::default(),
             avatars: HashMap::new(),
-            meters: HashMap::new(),
+            rings: HashMap::new(),
             logo: LogoLive::default(),
-            levels_at: 0.0,
+            look: 0,
+            was_in_room: false,
             copied: None,
             started: Instant::now(),
             hooks,
@@ -339,61 +264,22 @@ impl App {
         self.local_msg = Some((text.to_string(), err));
     }
 
-    /// The rings' levels, about 30 times a second as in the page: everyone's own bars, and for the
-    /// header ring the loudest unmuted voice per band.
-    fn levels(&mut self, st: &State, now: f64) {
-        if now - self.levels_at < 0.030 {
-            return;
+    /// The rings as their clock last looked at them (levels.rs: every 33 ms, as the page): everyone's
+    /// bars, the header ring, and who whistles, for the birds. The window only draws what it finds.
+    fn look(&mut self, st: &State, now: f64) {
+        let Ok(lv) = self.session.levels.lock().map(|l| l.clone()) else { return };
+        if lv.tick != self.look {
+            self.look = lv.tick;
+            new_look(st, &lv);
         }
-        self.levels_at = now;
-        let own = self.session.sound.own_level.lock().map(|l| *l).unwrap_or(0.0);
-        if let Ok(heard) = self.session.sound.heard.lock() {
-            for person in &st.people {
-                let m = self.meters.entry(person.identity.clone()).or_default();
-                if person.muted {
-                    *m = Meter::default();
-                } else if person.me {
-                    // your own microphone as it is sent; only its loudness where the engine hands over no samples
-                    match audio::own::<FFT>() {
-                        Some(x) => m.hear(&x),
-                        None => m.own(own, now as f32),
-                    }
-                } else {
-                    match heard.get(&person.identity).filter(|t| t.fresh()) {
-                        Some(tail) => m.hear(&tail.newest::<FFT>()),
-                        None => m.fade(),
-                    }
-                }
-            }
-        }
-        self.meters.retain(|id, _| st.people.iter().any(|x| &x.identity == id));
-        // whistles: a finer look at the same sound, in step with the rings
         let window = self.window;
-        if let Ok(heard) = self.session.sound.heard.lock() {
-            for person in &st.people {
-                let lvl = self.meters.get(&person.identity).map(|m| m.lvl).unwrap_or([0.0; HALF]);
-                let own;
-                let sound = if person.me {
-                    own = audio::own_with_time::<{ birds::LOOK }>();
-                    own.as_ref().map(|(x, at)| (x, *at))
-                } else {
-                    own = heard.get(&person.identity).filter(|t| t.fresh()).map(|t| (t.newest::<{ birds::LOOK }>(), t.last));
-                    own.as_ref().map(|(x, at)| (x, *at))
-                };
-                self.birds.listen(&person.identity, sound, &lvl, person.muted, self.avatars.get(&person.identity).copied(), window, now);
-            }
+        self.birds.keep(|who| st.people.iter().any(|x| x.identity == who));
+        for person in &st.people {
+            let whistle = lv.whistles.get(&person.identity).copied().unwrap_or_default();
+            self.birds.whistle(&person.identity, whistle, lv.tick, self.avatars.get(&person.identity).copied(), window, now);
         }
-        let mut room = [0.0f32; HALF];
-        for person in st.people.iter().filter(|x| !x.muted) {
-            if let Some(m) = self.meters.get(&person.identity) {
-                for (r, l) in room.iter_mut().zip(m.lvl.iter()) {
-                    *r = r.max(*l);
-                }
-            }
-        }
-        let avg = room.iter().sum::<f32>() / HALF as f32;
-        levels_log(st, &self.meters);
-        self.logo = LogoLive { lvl: room, avg, spin: (self.logo.spin + avg * 0.8) % 360.0 }; // ~15 degrees a second at a normal speaking level
+        self.logo = lv.logo;
+        self.rings = lv.rings;
     }
 
     /// Closing the window keeps Voice Room running in the notification area, as the current app:
@@ -420,6 +306,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frames += 1;
         frame_log(frame.info().cpu_usage);
+        boxes::begin();
         // the page's lighter look where the system asks for light, its darker one otherwise
         let light = self.hooks.light.unwrap_or(ctx.system_theme() == Some(egui::Theme::Light));
         let p = theme::pal(light);
@@ -474,14 +361,16 @@ impl eframe::App for App {
 
         let in_room = matches!(st.phase, Phase::Connected | Phase::Reconnecting);
         if in_room {
-            self.levels(&st, ctx.input(|i| i.time));
-        } else if !self.meters.is_empty() || self.kick_ask.is_some() {
-            self.meters.clear();
+            self.look(&st, ctx.input(|i| i.time));
+        } else if self.was_in_room {
+            self.rings.clear();
             self.logo = LogoLive::default();
+            self.look = 0;
             self.kick_ask = None;
             self.birds.clear();
             self.avatars.clear();
         }
+        self.was_in_room = in_room;
         self.window = ctx.screen_rect();
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ctx, |ui| {
@@ -542,9 +431,8 @@ impl eframe::App for App {
 
         if self.birds.draw(ctx, &p, ctx.input(|i| i.time)) {
             ctx.request_repaint(); // birds in the air: every frame
-        } else if in_room {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33)); // the rings and the header ring move
         }
+        // the rings and the header ring: their clock asks for a frame after each look that moved them
         self.test_aids(ctx, &st);
     }
 
@@ -563,7 +451,11 @@ impl eframe::App for App {
     }
 }
 
-/// Test aid (VOICEROOM_FRAME_LOG=1): once a second, how many frames were drawn and how long they took.
+/// New looks at the rings that the window drew since the frame log last wrote.
+static NEW_LOOKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Test aid (VOICEROOM_FRAME_LOG=1): once a second, how many frames were drawn, how long they took, and
+/// how many of them showed a new look at the rings.
 fn frame_log(cpu: Option<f32>) {
     static ON: OnceLock<bool> = OnceLock::new();
     static STATE: std::sync::Mutex<(Option<Instant>, u32, f32, f32)> = std::sync::Mutex::new((None, 0, 0.0, 0.0));
@@ -577,15 +469,22 @@ fn frame_log(cpu: Option<f32>) {
     s.2 += c;
     s.3 = s.3.max(c);
     if start.elapsed().as_secs_f32() >= 1.0 {
-        log::info!("frames: {} a second, each {:.1} ms of work on average, at most {:.1} ms", s.1, s.2 / s.1 as f32, s.3);
+        let looks = NEW_LOOKS.swap(0, std::sync::atomic::Ordering::Relaxed);
+        log::info!("frames: {} a second, each {:.1} ms of work on average, at most {:.1} ms; {} of them with a new look at the rings", s.1, s.2 / s.1 as f32, s.3, looks);
         *s = (Some(Instant::now()), 0, 0.0, 0.0);
     }
 }
 
-/// Test aid (VOICEROOM_LEVELS_LOG=file): every ring update as "unix ms, name, average level", to compare the
-/// rings' movement over time with the web app's (test/reactivity.js).
-fn levels_log(st: &State, meters: &HashMap<String, Meter>) {
+/// The window draws a look at the rings it has not drawn before: counted for the log (levels::pace_line,
+/// the frame log), and with VOICEROOM_LEVELS_LOG=file (a test aid) written out as "unix ms, name,
+/// average level, number of the look", to compare the rings' movement over time with the web app's
+/// (test/reactrun.sh).
+fn new_look(st: &State, lv: &Levels) {
     use std::io::Write as _;
+    NEW_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut p) = levels::PACE.lock() {
+        p.drawn += 1;
+    }
     static FILE: OnceLock<Option<std::sync::Mutex<std::fs::File>>> = OnceLock::new();
     let file = FILE.get_or_init(|| {
         let path = std::env::var_os("VOICEROOM_LEVELS_LOG")?;
@@ -595,8 +494,8 @@ fn levels_log(st: &State, meters: &HashMap<String, Meter>) {
     let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let mut out = String::new();
     for person in &st.people {
-        if let Some(m) = meters.get(&person.identity) {
-            out.push_str(&format!("{ms}\t{}\t{:.4}\n", person.name, m.avg));
+        if let Some(r) = lv.rings.get(&person.identity) {
+            out.push_str(&format!("{ms}\t{}\t{:.4}\t{}\n", person.name, r.avg, lv.tick));
         }
     }
     if let Ok(mut f) = file.lock() {
@@ -605,13 +504,15 @@ fn levels_log(st: &State, meters: &HashMap<String, Meter>) {
 }
 
 fn h2(ui: &mut Ui, p: &Pal, text: &str) {
-    widgets::text(ui, theme::line(ui, text, theme::sans(18.4), p.ink, -0.09));
+    let r = widgets::text(ui, theme::line(ui, text, theme::sans(18.4), p.ink, -0.09));
+    boxes::mark("h2", r.rect);
     ui.add_space(10.0);
 }
 
 /// .occ: a quiet explanation.
 fn occ(ui: &mut Ui, p: &Pal, s: &Sz, text: &str) {
-    widgets::text(ui, theme::para(ui, text, theme::sans(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+    let r = widgets::text(ui, theme::para(ui, text, theme::sans(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+    boxes::mark(".occ", r.rect);
     ui.add_space(16.0);
 }
 
@@ -621,7 +522,8 @@ fn msg(ui: &mut Ui, p: &Pal, s: &Sz, text: &str, err: bool) {
         return;
     }
     ui.add_space(12.0);
-    widgets::text(ui, theme::para(ui, text, theme::sans(s.small), if err { p.warn } else { p.muted }, 0.0, ui.available_width(), 1.6));
+    let r = widgets::text(ui, theme::para(ui, text, theme::sans(s.small), if err { p.warn } else { p.muted }, 0.0, ui.available_width(), 1.6));
+    boxes::mark(".msg", r.rect);
 }
 
 fn enter(r: &egui::Response, ui: &Ui) -> bool {
@@ -770,6 +672,7 @@ impl App {
         ui.add_space(4.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 58.0), Sense::hover());
         let logo = Rect::from_min_size(rect.min, vec2(58.0, 58.0));
+        boxes::mark(".mark", logo);
         ui.painter().add(Shadow { offset: [0, 0], blur: 14, spread: 0, color: alpha(p.seal, 0.16) }.as_shape(logo.shrink(12.0), CornerRadius::same(40)));
         // in the room the ring talks with whoever is talking; outside it is the drawn logo
         widgets::logo(ui, logo, p.seal, live);
@@ -778,6 +681,8 @@ impl App {
         let x = rect.min.x + 58.0 + 16.0;
         let block = s.small * 1.3 + 4.0 + 30.4 * 1.04;
         let top = rect.center().y - block / 2.0;
+        boxes::mark(".sub", Rect::from_min_size(pos2(x, top), vec2(rect.max.x - x, s.small * 1.3)));
+        boxes::mark("h1", Rect::from_min_size(pos2(x, top + s.small * 1.3 + 4.0), vec2(rect.max.x - x, 30.4 * 1.04)));
         ui.painter().galley(pos2(x, top + (s.small * 1.3 - sub.size().y) / 2.0), sub, p.seal);
         let ty = top + s.small * 1.3 + 4.0 + (30.4 * 1.04 - title.size().y) / 2.0;
         let after = x + title.size().x;
@@ -794,7 +699,7 @@ impl App {
     fn join_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         let mut go = false;
         let logged = st.login.clone();
-        widgets::card(ui, p, s, |ui| {
+        widgets::card_named(ui, p, s, "#join", |ui| {
             h2(ui, p, if logged.is_some() { "Individual login" } else { "General login" });
             if let Some(l) = &logged {
                 let name = if l.name.is_empty() { "yourself" } else { l.name.as_str() };
@@ -803,12 +708,14 @@ impl App {
                 ui.add_space(16.0);
             }
             if st.rooms.len() > 1 {
-                widgets::text(ui, theme::line(ui, "Room", theme::sans(s.small), p.ink2, 0.0));
+                let r = widgets::text(ui, theme::line(ui, "Room", theme::sans(s.small), p.ink2, 0.0));
+                boxes::mark("#roomLbl", r.rect);
                 ui.add_space(5.6);
                 self.room_select(ui, p, s, st);
                 if let Some(note) = self.room(st).map(room_note).filter(|n| !n.is_empty()) {
                     ui.add_space(8.0);
-                    widgets::text(ui, theme::para(ui, note, theme::sans(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+                    let r = widgets::text(ui, theme::para(ui, note, theme::sans(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+                    boxes::mark("#roomNote", r.rect);
                 }
                 if let Some(link) = self.room(st).map(|r| r.link.clone()).filter(|l| !l.is_empty()) {
                     ui.add_space(8.8);
@@ -838,6 +745,7 @@ impl App {
             ui.add_space(16.0);
             let g = theme::line(ui, &format!("native rust build {VERSION}"), theme::mono(s.small), p.muted, 0.04 * s.small);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            boxes::mark(".getapp", rect);
             ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.min.y), g, p.muted);
         });
         if go {
@@ -1091,10 +999,11 @@ impl App {
     /// "Tell me when someone joins": its own card, the same setting as the icon's menu item.
     fn notify_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         ui.add_space(16.0);
-        widgets::card(ui, p, s, |ui| {
+        widgets::card_named(ui, p, s, ".notify-card", |ui| {
             let label = theme::line(ui, "Tell me when someone joins", theme::mono(s.small), p.ink2, 0.04 * s.small);
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
+                boxes::mark(".notify-card .qlabel", r);
                 ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, p.ink2);
                 ui.add_space((ui.available_width() - 46.0).max(12.0));
                 if widgets::switch(ui, p, st.notify, true).clicked() {
@@ -1129,6 +1038,7 @@ impl App {
         let under = s.narrow && !badges.is_empty();
         let h = (name_h + meta_h + if under { 5.0 + bsize.y } else { 0.0 } + 16.0).max(52.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+        boxes::mark("#roomBtn", rect);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let popup = ui.id().with("rooms");
         let open = ui.memory(|m| m.is_popup_open(popup)) || (self.hooks.open == "rooms" && st.phase == Phase::Idle);
@@ -1212,11 +1122,12 @@ impl App {
 
     /// #room: who is here, your options, Mute and Leave; for a moderator the small buttons on each row.
     fn room_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
-        widgets::card(ui, p, s, |ui| {
+        widgets::card_named(ui, p, s, "#room", |ui| {
             // .roomhead
             let ok = st.phase == Phase::Connected;
             let status = theme::line(ui, if ok { "CONNECTED" } else { "RECONNECTING…" }, theme::mono(s.small), p.ink2, 0.08 * s.small);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), s.small * 1.6), Sense::hover());
+            boxes::mark(".roomhead", rect);
             let dot = pos2(rect.min.x + 3.5, rect.center().y);
             let c = if ok { p.verify } else { p.seal };
             ui.painter().circle_filled(dot, 6.5, alpha(c, 0.2));
@@ -1232,6 +1143,7 @@ impl App {
                 let note = "End-to-end encrypted: only people with this room's password can hear it.";
                 let g = theme::para(ui, note, theme::sans(s.small), p.verify, 0.0, ui.available_width() - 0.85 * s.small - 0.5 * s.small, 1.6);
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+                boxes::mark(".e2ee", r);
                 let side = 0.85 * s.small;
                 widgets::icon(ui, icons::lock(), Rect::from_min_size(pos2(r.min.x, r.min.y + (s.small * 1.6 - side) / 2.0), Vec2::splat(side)), p.verify);
                 ui.painter().galley(pos2(r.min.x + side + 0.5 * s.small, r.min.y), g, p.verify);
@@ -1249,7 +1161,7 @@ impl App {
                 if i > 0 {
                     ui.add_space(8.0);
                 }
-                let m = self.meters.get(&person.identity);
+                let ring = self.rings.get(&person.identity);
                 // a moderator's buttons: never on yourself, never on the owner account; a self-muted person stays in control
                 let can = st.moderator && !person.me && !person.protected;
                 let mute_pill = if !can {
@@ -1267,8 +1179,8 @@ impl App {
                     me: person.me,
                     speaking: person.speaking,
                     muted: person.muted,
-                    lvl: m.map(|m| &m.lvl),
-                    avg: m.map(|m| m.avg).unwrap_or(0.0),
+                    lvl: ring.map(|r| &r.lvl),
+                    avg: ring.map(|r| r.avg).unwrap_or(0.0),
                     mute_pill,
                     kick_pill: can,
                 };
@@ -1333,6 +1245,7 @@ impl App {
     fn options(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic";
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+        boxes::mark(".opts-btn", rect);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let round = if open { CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 } } else { CornerRadius::same(10) };
         if open {
@@ -1372,13 +1285,15 @@ impl App {
                 let label = |ui: &mut Ui, t: &str| theme::line(ui, t, theme::mono(s.small), p.ink2, 0.04 * s.small);
                 let note = |ui: &mut Ui, t: &str| {
                     ui.add_space(8.0);
-                    widgets::text(ui, theme::para(ui, t, theme::mono(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+                    let r = widgets::text(ui, theme::para(ui, t, theme::mono(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+                    boxes::mark(".qinfo", r.rect);
                 };
                 // your microphone
                 if !st.mics.is_empty() {
                     ui.add_space(14.0);
                     let g = label(ui, "Your microphone");
-                    widgets::text(ui, g);
+                    let r = widgets::text(ui, g);
+                    boxes::mark(".qlabel", r.rect);
                     ui.add_space(8.0);
                     let names: Vec<String> = st.mics.iter().map(|m| m.1.clone()).collect();
                     let chosen = st.mic.as_ref().and_then(|id| st.mics.iter().position(|m| &m.0 == id)).unwrap_or(0);
@@ -1419,6 +1334,7 @@ impl App {
                 let num_w = theme::line(ui, "100%", theme::mono(s.small), p.ink2, 0.0).size().x.max(4.5 * 0.5 * s.small);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 26.0), Sense::hover());
+                    boxes::mark(".qlabel", r);
                     ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
                     ui.add_space(12.0);
                     let width = (ui.available_width() - 12.0 - num_w).max(60.0);
@@ -1430,9 +1346,11 @@ impl App {
                     }
                     ui.add_space(12.0);
                     let (r, _) = ui.allocate_exact_size(vec2(num_w, 26.0), Sense::hover());
+                    boxes::mark(".vnum", r);
                     ui.painter().galley(pos2(r.max.x - num.size().x, r.center().y - num.size().y / 2.0), num, p.ink2);
                 });
             });
+        boxes::mark(".opts-body", body.response.rect);
         // the body hangs under the button in one frame: no line between them
         let seam = Rect::from_min_max(pos2(body.response.rect.min.x + 1.0, rect.max.y - 1.0), pos2(body.response.rect.max.x - 1.0, rect.max.y + 1.0));
         ui.painter().rect_filled(seam, 0, p.surface2);
@@ -1492,6 +1410,7 @@ impl App {
         if let Some(image) = image {
             let [w, h] = image.size;
             let saved = image::RgbaImage::from_raw(w as u32, h as u32, image.as_raw().to_vec()).map(|im| im.save(&path));
+            boxes::write();
             log::info!("screenshot {}x{} to {}: {:?}", w, h, path.display(), saved.map(|r| r.is_ok()));
             self.send(Cmd::Leave);
             self.quitting = true; // really end, not into the notification area
@@ -1515,13 +1434,15 @@ fn label_and_segments(ui: &mut Ui, p: &Pal, s: &Sz, label: std::sync::Arc<egui::
         ui.horizontal(|ui| {
             let h = (s.small * 1.6 + 0.8 * s.small).round() + 8.0;
             let (r, _) = ui.allocate_exact_size(vec2(label.size().x, h), Sense::hover());
+            boxes::mark(".qlabel", r);
             ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, Color32::WHITE);
             ui.add_space(ui.available_width() - seg_w);
             out = widgets::segmented(ui, p, s, names, selected, enabled);
         });
         out
     } else {
-        widgets::text(ui, label);
+        let r = widgets::text(ui, label);
+        boxes::mark(".qlabel", r.rect);
         ui.add_space(8.0);
         widgets::segmented(ui, p, s, names, selected, enabled)
     }
@@ -1582,6 +1503,7 @@ fn credit(ui: &mut Ui, p: &Pal) {
     let logo = 1.9 * 16.8;
     let total = by.size().x + 0.6 * 12.48 + logo + 0.34 * 16.8 + name.size().x;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), logo), Sense::click());
+    boxes::mark(".credit", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let mut x = rect.center().x - total / 2.0;
     ui.painter().galley(pos2(x, rect.center().y - by.size().y / 2.0), by.clone(), p.muted);
@@ -1597,6 +1519,7 @@ fn credit(ui: &mut Ui, p: &Pal) {
     ui.add_space(14.0);
     let g = theme::line(ui, "Security and data", theme::mono(12.48), p.muted, 0.06 * 12.48);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::click());
+    boxes::mark(".seclink", r);
     let link = Rect::from_min_size(pos2(r.center().x - g.size().x / 2.0, r.min.y), g.size());
     let hot = resp.hover_pos().map(|pos| link.expand(4.0).contains(pos)).unwrap_or(false);
     let color = if hot { p.ink2 } else { p.muted };

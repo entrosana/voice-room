@@ -1,32 +1,22 @@
 //! Whistle, and little birds fly out of your ring: the web app's Easter egg (site/birds.js), rebuilt.
 //!
-//! Hearing the whistle is the web app's own test, number for number: a finer look at each person's
-//! sound (1024 samples, about 21 ms, 47 Hz per step), about 30 times a second. A whistle is nearly one
-//! pure tone: the loudest frequency lies between 650 and 4500 Hz, and at least 90 % of the sound's
-//! energy sits within 190 Hz of it. Six such looks in a row are a whistle.
+//! Hearing the whistle is the web app's own test, number for number; it runs with the rings' looks,
+//! 30 times a second on their own clock (levels.rs). This file is what the window does with it.
 //!
 //! The birds are the page's three shapes (body, two wings that beat), flying the page's path: out of
 //! the ring, up and towards the side with more room, in two loose lines, smaller and fainter with the
 //! distance; the higher the whistle, the steeper the flock climbs. Nothing is recorded or sent.
-use std::{collections::HashMap, f32::consts::PI, time::Instant};
+use std::{collections::HashMap, f32::consts::PI};
 
 use super::*;
+use crate::levels::{Whistle, F_HI, F_LO};
 
-const F_LO: f32 = 650.0; // where a whistle's tone can be (Hz)
-const F_HI: f32 = 4500.0;
-const B_LO: f32 = 150.0; // the sound it is weighed against
-const B_HI: f32 = 8000.0;
-const LOBE: f32 = 190.0; // this far around the tone still counts as the tone (Hz)
-const PURE: f32 = 0.9; // the tone's share of the energy
-const LOUD: f32 = -55.0; // and its level (dB): a faint tone far away is no whistle
-const ON: u32 = 6; // looks in a row to start
-const OFF: u32 = 5; // and to stop
-const AWAKE: f32 = 0.15; // ring bars below this: silence, not worth a look
-const GAP: f64 = 0.190; // seconds between two birds of one whistle
-const MAX: usize = 18; // birds in the air per person
-const STEPS: usize = 12; // points along a bird's path
-pub const LOOK: usize = 1024;
-const BIN_HZ: f32 = 48_000.0 / LOOK as f32;
+const GAP: f64 = 0.150; // seconds between two birds of one whistle
+const MAX: usize = 22; // birds in the air per person
+const STEPS: usize = 12; // even steps along a bird's path, after the close ones at its start
+/// Points along a bird's path: three close ones at the start (out of the ring and fully there within
+/// about 0.1 s), then the even steps.
+const POINTS: usize = 4 + STEPS;
 
 // the page's three shapes, in a box of 32 x 30
 const BODY: &str = "M7.5 17L5.8 14.7L11 15.2C13.6 13.8 17.6 13.4 20.6 14.1C21.9 13 24 12.9 25.2 14L28.2 15.2L25.4 16.1C24.6 17.3 22.8 17.8 21.2 17.3C18.2 18.6 13.8 18.4 11 17.3Z";
@@ -38,15 +28,11 @@ const SHOULDER_Y: f32 = 15.4;
 /// Picture points per box unit in the shapes' pictures.
 const RES: f32 = 3.0;
 
-/// One person's state over the looks.
+/// One person's flock as it leaves: which of their whistles the window has seen, when the next bird
+/// is due, and which line and side the flock took.
 #[derive(Default)]
-struct Ear {
-    run: u32,
-    miss: u32,
-    on: bool,
-    hz: f32,
-    /// When the sound it last looked at arrived: the same instant again is nothing new.
-    heard: Option<Instant>,
+struct Flight {
+    starts: u32,
     next: f64,
     lane: f32,
     dir: f32,
@@ -56,10 +42,10 @@ struct Bird {
     who: String,
     start: f64,
     length: f64,
-    /// (position, how large) along the path; the opacity follows from how far along it is.
-    path: [(Pos2, f32); STEPS + 1],
-    /// Path fraction at each point (out of the ring briskly, then steady).
-    way: [f32; STEPS + 1],
+    /// (position, how large, how opaque) at each point of the path; in between, straight from one to the next.
+    path: [(Pos2, f32, f32); POINTS],
+    /// When each point is reached, as a share of the flight's time.
+    at: [f32; POINTS],
     tilt: f32,
     dir: f32,
     pale: bool,
@@ -70,100 +56,10 @@ struct Bird {
 
 #[derive(Default)]
 pub struct Birds {
-    ears: HashMap<String, Ear>,
+    flights: HashMap<String, Flight>,
     flock: Vec<Bird>,
     seed: u32,
     shapes: Option<[egui::TextureHandle; 3]>,
-}
-
-/// A spectrum as the web's AnalyserNode gives it without smoothing: dB per step of 47 Hz.
-fn spectrum(x: &[f32; LOOK]) -> Vec<f32> {
-    let n = LOOK;
-    let (mut re, mut im): (Vec<f32>, Vec<f32>) = ((0..n).map(|i| x[i] * (0.42 - 0.5 * (2.0 * PI * i as f32 / n as f32).cos() + 0.08 * (4.0 * PI * i as f32 / n as f32).cos())).collect(), vec![0.0; n]);
-    // the usual in-place transform: reorder, then combine in ever larger groups
-    let mut j = 0;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j |= bit;
-        if i < j {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut len = 2;
-    while len <= n {
-        let ang = -2.0 * PI / len as f32;
-        for start in (0..n).step_by(len) {
-            for k in 0..len / 2 {
-                let (c, s) = ((ang * k as f32).cos(), (ang * k as f32).sin());
-                let (a, b) = (start + k, start + k + len / 2);
-                let (tr, ti) = (re[b] * c - im[b] * s, re[b] * s + im[b] * c);
-                re[b] = re[a] - tr;
-                im[b] = im[a] - ti;
-                re[a] += tr;
-                im[a] += ti;
-            }
-        }
-        len <<= 1;
-    }
-    (0..n / 2).map(|k| 20.0 * ((re[k] * re[k] + im[k] * im[k]).sqrt() / n as f32).max(1e-12).log10()).collect()
-}
-
-/// One look: the tone's frequency in Hz when the sound is one pure tone in a whistle's range, else 0.
-fn tone(db: &[f32]) -> f32 {
-    let k0 = ((B_LO / BIN_HZ).ceil() as usize).max(1);
-    let k1 = ((B_HI / BIN_HZ).floor() as usize).min(db.len() - 1);
-    let power: Vec<f32> = db.iter().map(|d| 10f32.powf(d / 10.0)).collect();
-    let (mut peak, mut total) = (k0, 0.0);
-    for k in k0..=k1 {
-        total += power[k];
-        if db[k] > db[peak] {
-            peak = k;
-        }
-    }
-    let hz = peak as f32 * BIN_HZ;
-    if total <= 0.0 || !(F_LO..=F_HI).contains(&hz) {
-        return 0.0; // the loudest thing must be the whistle itself
-    }
-    let w = ((LOBE / BIN_HZ).round() as usize).max(2);
-    let near: f32 = (peak.saturating_sub(w).max(k0)..=(peak + w).min(k1)).map(|k| power[k]).sum();
-    if near >= PURE * total && 10.0 * near.log10() >= LOUD {
-        hz
-    } else {
-        0.0
-    }
-}
-
-impl Ear {
-    /// True while they whistle; `hz` is the pitch. One look that fails in between does not break a run.
-    fn hear(&mut self, db: &[f32]) -> bool {
-        let hz = tone(db);
-        if hz > 0.0 {
-            self.run += 1;
-            self.miss = 0;
-            self.hz = hz;
-            if self.run >= ON {
-                self.on = true;
-            }
-        } else {
-            self.miss += 1;
-            if self.miss >= if self.on { OFF } else { 2 } {
-                self.run = 0;
-                self.on = false;
-            }
-        }
-        self.on
-    }
-
-    fn rest(&mut self) {
-        self.run = 0;
-        self.miss = 0;
-        self.on = false;
-    }
 }
 
 /// The points of an SVG path of M, L, C and Z in absolute numbers, its curves cut into short lines.
@@ -254,42 +150,37 @@ impl Birds {
     }
 
     pub fn clear(&mut self) {
-        self.ears.clear();
+        self.flights.clear();
         self.flock.clear();
     }
 
-    /// One look at one person's newest sound. `lvl`: their ring's bars; `avatar`: where their avatar is
-    /// in the window (None: out of sight); `arrived`: when that sound arrived.
-    #[allow(clippy::too_many_arguments)]
-    pub fn listen(&mut self, who: &str, sound: Option<(&[f32; LOOK], Instant)>, lvl: &[f32], muted: bool, avatar: Option<Pos2>, window: Rect, now: f64) {
-        let awake = lvl.iter().any(|l| *l > AWAKE);
-        let ear = self.ears.entry(who.to_string()).or_default();
-        let Some((x, arrived)) = sound.filter(|_| !muted && awake) else {
-            ear.rest();
-            return;
-        };
-        if ear.heard == Some(arrived) {
-            ear.rest(); // the same instant again: the sound stands still, nothing new to hear
-            return;
-        }
-        ear.heard = Some(arrived);
-        let was = ear.on;
-        if !ear.hear(&spectrum(x)) {
-            return;
-        }
-        let hz = ear.hz;
-        if !was {
-            // the whistle starts: the first two leave together
-            self.fly(who, avatar, hz, true, 0.0, window, now);
-            self.fly(who, avatar, hz, false, 0.090, window, now);
-            if let Some(e) = self.ears.get_mut(who) {
-                e.next = now + GAP;
+    /// Forgets the flocks of people who are gone (should they come back, their whistles count from 0 again).
+    pub fn keep(&mut self, here: impl Fn(&str) -> bool) {
+        self.flights.retain(|who, _| here(who));
+    }
+
+    /// One person's whistle as the newest look has it (`tick`: that look's number). `avatar`: where
+    /// their avatar is in the window (None: out of sight). A whistle that began since the window last
+    /// drew sends its first three birds, even if it is over again (unless that was more than a second
+    /// ago: the window was away); while it lasts, one more bird every now and then.
+    pub fn whistle(&mut self, who: &str, w: Whistle, tick: u64, avatar: Option<Pos2>, window: Rect, now: f64) {
+        let flight = self.flights.entry(who.to_string()).or_default();
+        let began = w.starts != flight.starts && tick.saturating_sub(w.began) <= 30;
+        flight.starts = w.starts;
+        let due = now >= flight.next;
+        if began {
+            // the whistle starts: the first three leave together
+            self.fly(who, avatar, w.hz, true, 0.0, window, now);
+            self.fly(who, avatar, w.hz, false, 0.060, window, now);
+            self.fly(who, avatar, w.hz, false, 0.120, window, now);
+            if let Some(f) = self.flights.get_mut(who) {
+                f.next = now + GAP;
             }
-        } else if now >= ear.next {
-            self.fly(who, avatar, hz, false, 0.0, window, now);
+        } else if w.on && due {
+            self.fly(who, avatar, w.hz, false, 0.0, window, now);
             let wait = GAP * (0.7 + 0.6 * self.random() as f64);
-            if let Some(e) = self.ears.get_mut(who) {
-                e.next = now + wait;
+            if let Some(f) = self.flights.get_mut(who) {
+                f.next = now + wait;
             }
         }
     }
@@ -301,7 +192,7 @@ impl Birds {
         if self.flock.iter().filter(|b| b.who == who).count() >= MAX {
             return;
         }
-        let (mut lane, mut dir) = self.ears.get(who).map(|e| (e.lane, e.dir)).unwrap_or((1.0, 1.0));
+        let (mut lane, mut dir) = self.flights.get(who).map(|e| (e.lane, e.dir)).unwrap_or((1.0, 1.0));
         if lane == 0.0 {
             lane = 1.0;
         }
@@ -309,7 +200,7 @@ impl Birds {
             dir = if c.x - window.min.x < window.width() * 0.6 { 1.0 } else { -1.0 }; // towards the side with more room
         }
         lane = -lane; // the two lines, in turn
-        if let Some(e) = self.ears.get_mut(who) {
+        if let Some(e) = self.flights.get_mut(who) {
             e.lane = lane;
             e.dir = dir;
         }
@@ -324,25 +215,32 @@ impl Birds {
         let turns = 1.0 + self.random();
         let lift = 10.0 + 22.0 * self.random(); // it keeps climbing: the path bends upward
         let size = 0.75 + 0.45 * self.random();
-        let mut path = [(Pos2::ZERO, 0.0); STEPS + 1];
-        let mut way = [0.0; STEPS + 1];
-        for i in 0..=STEPS {
-            let u = i as f32 / STEPS as f32;
+        let mut path = [(Pos2::ZERO, 0.0, 0.0); POINTS];
+        let mut at = [0.0; POINTS];
+        for i in 0..POINTS {
+            // closer points at the start, then even steps
+            let u = match i {
+                0 => 0.0,
+                1 => 0.012,
+                2 => 0.025,
+                _ => 0.05 + 0.95 * (i - 3) as f32 / STEPS as f32,
+            };
             let t = 0.75 * u + 0.25 * (1.0 - (1.0 - u) * (1.0 - u)); // out of the ring briskly, then steady
             let d = r0 + far * t;
             let s = (apart + (t * turns * 2.0 * PI).sin() * sway) * t;
             let x = c.x + ux * d - uy * s * dir;
             let y = c.y + uy * d + ux * s * dir - lift * t * t;
-            let grow = size * if t < 0.12 { 0.35 + 5.4 * t } else { 1.0 - 0.55 * (t - 0.12) }; // small in the distance
-            path[i] = (pos2(x, y), grow);
-            way[i] = t;
+            let grow = size * if t < 0.05 { 0.35 + 13.0 * t } else { 1.0 - 0.55 * (t - 0.05) }; // small in the distance
+            let opacity = if t < 0.03 { t / 0.03 } else if t > 0.72 { (1.0 - t) / 0.28 } else { 1.0 };
+            path[i] = (pos2(x, y), grow, opacity);
+            at[i] = u;
         }
         let bird = Bird {
             who: who.to_string(),
             start: now + delay,
             length: 2.6 + 0.8 * self.random() as f64,
             path,
-            way,
+            at,
             tilt: -dir * a * 0.6, // nose up, a little less than its path
             dir,
             pale: self.random() < 0.3,
@@ -365,13 +263,12 @@ impl Birds {
                 continue; // it leaves a moment after the first
             }
             // where along its path: between two of its points
-            let f = (((now - b.start) / b.length) as f32).clamp(0.0, 1.0) * STEPS as f32;
-            let (i, part) = ((f.floor() as usize).min(STEPS - 1), f - f.floor().min(STEPS as f32 - 1.0));
-            let (p0, g0) = b.path[i];
-            let (p1, g1) = b.path[i + 1];
-            let (at, grow) = (p0 + (p1 - p0) * part, g0 + (g1 - g0) * part);
-            let t = b.way[i] + (b.way[i + 1] - b.way[i]) * part;
-            let opacity = if t < 0.08 { t * 12.5 } else if t > 0.72 { (1.0 - t) / 0.28 } else { 1.0 };
+            let f = (((now - b.start) / b.length) as f32).clamp(0.0, 1.0);
+            let i = (0..POINTS - 1).rev().find(|i| b.at[*i] <= f).unwrap_or(0);
+            let part = ((f - b.at[i]) / (b.at[i + 1] - b.at[i])).clamp(0.0, 1.0);
+            let (p0, g0, o0) = b.path[i];
+            let (p1, g1, o1) = b.path[i + 1];
+            let (at, grow, opacity) = (p0 + (p1 - p0) * part, g0 + (g1 - g0) * part, o0 + (o1 - o0) * part);
             let tint = alpha(if b.pale { p.seal2 } else { p.seal }, opacity.clamp(0.0, 1.0));
             // the wings: up above the body, then down below it, eased, there and back
             let beat = |lead: f32| {
@@ -411,42 +308,48 @@ impl Birds {
 mod tests {
     use super::*;
 
-    fn sound(f: impl Fn(f32) -> f32) -> [f32; LOOK] {
-        std::array::from_fn(|i| f(i as f32 / 48_000.0))
-    }
-
-    #[test]
-    fn a_pure_tone_is_a_whistle_and_a_voice_is_not() {
-        let whistle = sound(|t| 0.2 * (2.0 * PI * 1800.0 * t).sin());
-        let hz = tone(&spectrum(&whistle));
-        assert!((hz - 1800.0).abs() < 60.0, "heard {hz} Hz");
-        // a voice: its energy is spread over its harmonics
-        let voice = sound(|t| (1..=20).map(|h| (2.0 * PI * 150.0 * h as f32 * t).sin() / h as f32).sum::<f32>() * 0.1);
-        assert_eq!(tone(&spectrum(&voice)), 0.0);
-        // too low for a whistle, and too faint
-        assert_eq!(tone(&spectrum(&sound(|t| 0.2 * (2.0 * PI * 300.0 * t).sin()))), 0.0);
-        assert_eq!(tone(&spectrum(&sound(|t| 0.0002 * (2.0 * PI * 1800.0 * t).sin()))), 0.0);
-    }
-
-    #[test]
-    fn six_looks_start_a_whistle_and_one_miss_does_not_end_it() {
-        let whistle = spectrum(&sound(|t| 0.2 * (2.0 * PI * 2000.0 * t).sin()));
-        let quiet = spectrum(&sound(|_| 0.0));
-        let mut ear = Ear::default();
-        for i in 1..=6 {
-            assert_eq!(ear.hear(&whistle), i >= 6);
-        }
-        assert!(ear.hear(&quiet));
-        assert!(ear.hear(&whistle));
-        for _ in 0..4 {
-            assert!(ear.hear(&quiet));
-        }
-        assert!(!ear.hear(&quiet));
-    }
-
     #[test]
     fn the_shapes_are_read() {
         assert!(outline(BODY).len() > 40);
         assert!(outline(WING).len() > 20);
+    }
+
+    /// The window's part of a whistle: its start sends three birds at once, also when the window only
+    /// hears of it after it is over; while it lasts more follow; someone who left and came back
+    /// does not send birds for whistles from before.
+    #[test]
+    fn a_whistle_sends_birds_even_when_the_window_looks_late() {
+        let window = Rect::from_min_size(pos2(0.0, 0.0), vec2(470.0, 880.0));
+        let at = Some(pos2(60.0, 400.0));
+        let mut birds = Birds::default();
+        let w = |on: bool, starts: u32, began: u64| Whistle { on, hz: 2000.0, starts, began };
+        birds.whistle("a", Whistle::default(), 1, at, window, 0.0);
+        assert_eq!(birds.flock.len(), 0);
+        // began and already ended between two frames
+        birds.whistle("a", w(false, 1, 20), 30, at, window, 1.0);
+        assert_eq!(birds.flock.len(), 3);
+        // nothing more while nobody whistles
+        birds.whistle("a", w(false, 1, 20), 60, at, window, 2.0);
+        assert_eq!(birds.flock.len(), 3);
+        // a whistle that lasts: three at its start, then one more each time the gap has passed
+        birds.whistle("a", w(true, 2, 88), 90, at, window, 3.0);
+        assert_eq!(birds.flock.len(), 6);
+        birds.whistle("a", w(true, 2, 88), 91, at, window, 3.05);
+        assert_eq!(birds.flock.len(), 6);
+        birds.whistle("a", w(true, 2, 88), 96, at, window, 3.0 + GAP + 0.001);
+        assert_eq!(birds.flock.len(), 7);
+        // a whistle from while the window was away (minimised): no birds for it afterwards
+        birds.whistle("a", w(false, 3, 200), 900, at, window, 30.0);
+        assert_eq!(birds.flock.len(), 7);
+        // gone and back: the count starts over on both sides
+        birds.keep(|who| who != "a");
+        birds.whistle("a", Whistle::default(), 901, at, window, 31.0);
+        assert_eq!(birds.flock.len(), 7);
+        // out of sight: no bird
+        birds.whistle("b", w(true, 1, 901), 902, None, window, 31.0);
+        assert_eq!(birds.flock.len(), 7);
+        // a bird is fully there within about 0.1 s of leaving, and gone at the end of its flight
+        let b = &birds.flock[0];
+        assert!((b.path[0].2, b.path[POINTS - 1].2) == (0.0, 0.0) && b.path[2].2 == 1.0 && b.at[2] * (b.length as f32) < 0.1);
     }
 }

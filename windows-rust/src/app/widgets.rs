@@ -38,6 +38,48 @@ pub mod icons {
     }
 }
 
+/// Test aid (VOICEROOM_BOXES=file): where the window puts its parts, under names close to the page's own
+/// (its CSS selectors), written out with the window's picture (VOICEROOM_SHOT). test/layout.sh lays them
+/// beside the page's boxes as the browser reports them: the two must agree to the pixel.
+pub mod boxes {
+    use std::sync::{Mutex, OnceLock};
+
+    use eframe::egui::Rect;
+
+    static LIST: Mutex<Vec<(String, Rect)>> = Mutex::new(Vec::new());
+
+    fn file() -> Option<&'static std::ffi::OsString> {
+        static FILE: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+        FILE.get_or_init(|| std::env::var_os("VOICEROOM_BOXES")).as_ref()
+    }
+
+    /// A new frame: what the last one noted is old.
+    pub fn begin() {
+        if file().is_some() {
+            if let Ok(mut l) = LIST.lock() {
+                l.clear();
+            }
+        }
+    }
+
+    pub fn mark(name: &str, rect: Rect) {
+        if file().is_some() {
+            if let Ok(mut l) = LIST.lock() {
+                l.push((name.to_string(), rect));
+            }
+        }
+    }
+
+    /// The last frame's boxes as JSON: [{"name", "x", "y", "w", "h"}, ...], in the order they were drawn.
+    pub fn write() {
+        let (Some(path), Ok(l)) = (file(), LIST.lock()) else { return };
+        let rows: Vec<String> = l.iter().map(|(n, r)| format!("{{\"name\":{:?},\"x\":{:.2},\"y\":{:.2},\"w\":{:.2},\"h\":{:.2}}}", n, r.min.x, r.min.y, r.width(), r.height())).collect();
+        if let Err(e) = std::fs::write(path, format!("[\n{}\n]\n", rows.join(",\n"))) {
+            log::warn!("boxes not written: {e}");
+        }
+    }
+}
+
 pub fn icon(ui: &Ui, src: ImageSource<'static>, rect: Rect, tint: Color32) {
     egui::Image::new(src).tint(tint).paint_at(ui, rect);
 }
@@ -61,7 +103,12 @@ pub fn text(ui: &mut Ui, galley: Arc<Galley>) -> Response {
 
 /// .card
 pub fn card<R>(ui: &mut Ui, p: &Pal, s: &Sz, add: impl FnOnce(&mut Ui) -> R) -> R {
-    Frame::new()
+    card_named(ui, p, s, ".card", add)
+}
+
+/// .card, with the name the layout check knows it by ("#join", "#room").
+pub fn card_named<R>(ui: &mut Ui, p: &Pal, s: &Sz, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let out = Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(14)
@@ -70,8 +117,9 @@ pub fn card<R>(ui: &mut Ui, p: &Pal, s: &Sz, add: impl FnOnce(&mut Ui) -> R) -> 
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
-        })
-        .inner
+        });
+    boxes::mark(name, out.response.rect);
+    out.inner
 }
 
 /// .primary: the cyan pill ("Join").
@@ -79,6 +127,7 @@ pub fn primary(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, lab
     let size = 15.2;
     let g = theme::line(ui, label, theme::mono_semi(size), p.seal_ink, 0.04 * size);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), if enabled { Sense::click() } else { Sense::hover() });
+    boxes::mark(".primary", rect);
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     if ui.is_rect_visible(rect) {
         let fill = if !enabled { mix(p.seal, 0.6, p.surface) } else if resp.hovered() { p.seal2 } else { p.seal };
@@ -112,6 +161,7 @@ pub fn ctl(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, label: 
     let color = if kind == Ctl::Plain { p.ink } else { p.warn };
     let g = theme::line(ui, label, theme::mono(size), color, 0.04 * size);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click());
+    boxes::mark(".ctl", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
         let round = CornerRadius::same(25);
@@ -159,6 +209,7 @@ fn link_at(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, centered: bool, warn: bool
     } else {
         ui.allocate_exact_size(size, Sense::click())
     };
+    boxes::mark(".linkbtn", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let color = if warn { p.warn } else if resp.hovered() { p.ink2 } else { p.muted };
     let g = lay(ui, color);
@@ -174,7 +225,8 @@ pub fn field(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut String, pass
 /// The same with a hint shown while it is empty, and its own space underneath.
 #[allow(clippy::too_many_arguments)]
 pub fn field_with(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut String, password: bool, limit: usize, hint: &str, below: f32) -> Response {
-    text(ui, theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width(), 1.6));
+    let l = text(ui, theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width(), 1.6));
+    boxes::mark("label", l.rect);
     ui.add_space(5.6);
     let out = Frame::new()
         .fill(p.surface2)
@@ -195,6 +247,7 @@ pub fn field_with(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut String,
                     .text_color(p.ink),
             )
         });
+    boxes::mark("input", out.response.rect);
     if out.inner.has_focus() {
         ui.painter().rect_stroke(out.response.rect.expand(1.0), 5, Stroke::new(2.0_f32, p.seal), StrokeKind::Outside);
     }
@@ -230,6 +283,7 @@ pub fn checkbox(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut bool) -> 
     let g = theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width() - side - gap, 1.6);
     let h = g.size().y.max(side + 0.3 * s.small);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    boxes::mark(".check", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
         *value = !*value;
@@ -251,6 +305,7 @@ pub fn checkbox(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut bool) -> 
 /// .switch: on / off ("Tell me when someone joins").
 pub fn switch(ui: &mut Ui, p: &Pal, on: bool, enabled: bool) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(46.0, 26.0), if enabled { Sense::click() } else { Sense::hover() });
+    boxes::mark(".switch", rect);
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     let t = ui.ctx().animate_bool_with_time(resp.id, on, 0.15);
     let fade = |c: Color32| if enabled { c } else { mix(c, 0.5, p.surface) };
@@ -271,6 +326,7 @@ pub fn small_ctl(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, warn: bool) -> Respo
     let g = theme::line(ui, label, theme::mono(s.small), color, 0.04 * s.small);
     let size = vec2(g.size().x + 2.0 * s.small + 2.0, (s.small * 2.5 + 2.0).round());
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    boxes::mark(".ctl.small", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let rect = if resp.is_pointer_button_down_on() { rect.translate(vec2(0.0, 1.0)) } else { rect };
     let border = if resp.hovered() { if warn { p.warn } else { p.muted } } else { p.control };
@@ -286,6 +342,7 @@ pub fn account_pill(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, logged_in: bool, 
     let size = vec2(plain.size().x + 2.0 * pad + 2.0, (s.small * 2.5 + 2.0).round());
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y.max(34.0)), Sense::hover());
     let rect = Rect::from_min_size(pos2(row.max.x - size.x, row.min.y), size);
+    boxes::mark(".acct-btn", rect);
     let resp = ui.interact(rect, ui.id().with("acct"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     let color = if logged_in || resp.hovered() { p.ink } else { p.ink2 };
     let border = if resp.hovered() { p.muted } else if logged_in { alpha(p.seal, 0.6) } else { p.control };
@@ -366,6 +423,7 @@ pub fn segmented(ui: &mut Ui, p: &Pal, s: &Sz, labels: &[&str], selected: usize,
     let plain: Vec<_> = labels.iter().map(|l| theme::line(ui, l, theme::mono(s.small), p.ink2, 0.04 * s.small)).collect();
     let widths: Vec<f32> = plain.iter().map(|g| g.size().x + 2.0 * pad_x).collect();
     let (outer, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 8.0, seg_h + 8.0), Sense::hover());
+    boxes::mark(".seg", outer);
     ui.painter().rect_stroke(outer, CornerRadius::same(255), Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
     let mut clicked = None;
     let mut x = outer.min.x + 4.0;
@@ -396,6 +454,7 @@ pub fn segmented(ui: &mut Ui, p: &Pal, s: &Sz, labels: &[&str], selected: usize,
 /// .range: the volume slider. `value` 0..=100 in steps of 5. Returns true when it changed.
 pub fn slider(ui: &mut Ui, p: &Pal, value: &mut u32, width: f32, enabled: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 26.0), if enabled { Sense::click_and_drag() } else { Sense::hover() });
+    boxes::mark(".range", rect);
     let before = *value;
     if enabled {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -422,6 +481,7 @@ pub fn picker(ui: &mut Ui, p: &Pal, s: &Sz, id: &str, entries: &[String], select
     let shown = entries.get(selected).map(String::as_str).unwrap_or("");
     let h = (s.small * 1.6 + s.small).round();
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
+    boxes::mark(".picker", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let popup = ui.id().with(id);
     if force_open && !ui.memory(|m| m.is_popup_open(popup)) {
@@ -650,6 +710,8 @@ pub enum RowClick {
 pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Option<Pos2>) {
     // the page's box: a 1 px border, 2 px of padding, the ring's 64 px canvas
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 70.0), Sense::hover());
+    boxes::mark(".person", rect);
+    boxes::mark(".avwrap", Rect::from_min_size(pos2(rect.min.x + 3.0, rect.min.y + 3.0), Vec2::splat(64.0)));
     if !ui.is_rect_visible(rect) {
         return (None, None);
     }

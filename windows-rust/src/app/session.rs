@@ -26,7 +26,7 @@ use livekit::{
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::{api, audio, engine, keys, sound, tray::Tray, watch};
+use crate::{api, audio, engine, keys, levels, sound, tray::Tray, watch};
 
 // the page's own texts (site/app.js, object T)
 const CHECKING: &str = "Checking…";
@@ -66,9 +66,6 @@ const DID_NOT_WORK: &str = "That didn't work.";
 const BAD_LINK: &str = "That personal link doesn't work. Ask the owner for a new one.";
 const LINK_USED: &str = "This link was already used to choose a password. Log in with your name and that password.";
 const PW_SAVED: &str = "Password saved. You are logged in.";
-
-/// Samples the ring's spectrum is made of (the page's analyser: fftSize 256).
-pub const FFT: usize = 256;
 
 /// "Noise suppression" in Options: nothing, WebRTC's own filter, or RNNoise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -305,8 +302,8 @@ fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
     }
 }
 
-/// The last sound of each person, for the rings: the window turns it into a spectrum each frame.
-/// (Your own microphone's sound is in `audio`, where the sound engine hands it over.)
+/// The last sound of each person, for the rings: their clock (levels.rs) turns it into a spectrum 30
+/// times a second. (Your own microphone's sound is in `audio`, where the sound engine hands it over.)
 #[derive(Default)]
 pub struct Sound {
     /// identity -> the newest samples of what arrives from them (after decryption and decoding)
@@ -321,7 +318,8 @@ pub type Shared = Arc<Mutex<State>>;
 pub struct Handle {
     pub tx: UnboundedSender<Cmd>,
     pub state: Shared,
-    pub sound: Arc<Sound>,
+    /// The newest look at the rings, while in a room.
+    pub levels: levels::Shared,
     pub watch: watch::Shared,
 }
 
@@ -352,14 +350,15 @@ pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
     }));
     let watch = watch::new(kept.notify, kept.grant);
     let sound = Arc::new(Sound::default());
-    let (st, so, wa, cookie) = (state.clone(), sound.clone(), watch.clone(), kept.owner_cookie);
+    let levels = levels::Shared::default();
+    let (st, le, wa, cookie) = (state.clone(), levels.clone(), watch.clone(), kept.owner_cookie);
     let _ = std::thread::Builder::new().name("room".into()).spawn(move || {
         match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(run(cfg, cookie, rx, st, so, wa, ctx)),
+            Ok(rt) => rt.block_on(run(cfg, cookie, rx, st, sound, le, wa, ctx)),
             Err(e) => log::error!("no runtime: {e}"),
         }
     });
-    Handle { tx, state, sound, watch }
+    Handle { tx, state, levels, watch }
 }
 
 struct Prefs {
@@ -405,7 +404,8 @@ fn set_notify(st: &Shared, watch: &watch::Shared, on: bool) {
     log::info!("tell me when someone joins: {}", if on { "on" } else { "off" });
 }
 
-async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceiver<Cmd>, st: Shared, sound: Arc<Sound>, watch: watch::Shared, ctx: egui::Context) {
+#[allow(clippy::too_many_arguments)]
+async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceiver<Cmd>, st: Shared, sound: Arc<Sound>, levels: levels::Shared, watch: watch::Shared, ctx: egui::Context) {
     let site = match api::Site::new(&cfg.site) {
         Ok(s) => Arc::new(s),
         Err(e) => {
@@ -438,7 +438,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                 None => break,
                 Some(Cmd::Refresh) => refresh(&site, &st).await,
                 Some(Cmd::Join { room, name, password }) => {
-                    in_room(&cfg, &site, room, name, password, &mut prefs, &mut rx, &st, &sound, &watch, &ctx).await;
+                    in_room(&cfg, &site, room, name, password, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await;
                     refresh(&site, &st).await;
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
@@ -1172,6 +1172,7 @@ async fn in_room(
     rx: &mut UnboundedReceiver<Cmd>,
     st: &Shared,
     sound: &Arc<Sound>,
+    levels: &levels::Shared,
     watch: &watch::Shared,
     ctx: &egui::Context,
 ) {
@@ -1267,6 +1268,8 @@ async fn in_room(
         set(st, |s| s.room_msg = MIC_FAILED.to_string());
     }
     own_level(track.clone(), sound.clone(), stop.clone());
+    // the rings: a look at everyone's sound 30 times a second, on a clock of its own, until this room is left
+    levels::start(st.clone(), sound.clone(), levels.clone(), ctx.clone(), stop.clone());
 
     set(st, |s| {
         s.phase = Phase::Connected;
@@ -1444,6 +1447,9 @@ async fn in_room(
         heard.clear();
     }
     log::info!("left the room: {how}");
+    if let Some(line) = levels::pace_line() {
+        log::info!("{line}");
+    }
     set(st, |s| {
         s.phase = Phase::Idle;
         s.people.clear();

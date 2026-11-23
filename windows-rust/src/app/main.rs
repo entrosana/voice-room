@@ -18,8 +18,10 @@
 //!   VOICEROOM_SCALE=2                      everything drawn that many times larger (a high-resolution screen)
 //!   VOICEROOM_PLAYOUT_LOG=1                logs once a second how loud the sound is that would be played
 //!   VOICEROOM_HEIGHT=3900                  the window that tall (a long page in one picture)
-//!   VOICEROOM_LEVELS_LOG=file              every ring update as "unix ms, name, average level" (test/reactivity.js)
-//!   VOICEROOM_FRAME_LOG=1                  logs once a second how many frames were drawn and how long they took
+//!   VOICEROOM_LEVELS_LOG=file              every ring update the window draws as "unix ms, name, average level,
+//!                                          number of the look" (test/reactrun.sh, test/compare.py)
+//!   VOICEROOM_FRAME_LOG=1                  logs once a second how many frames were drawn, how long they took,
+//!                                          and how many of them showed a new look at the rings
 //!   VOICEROOM_SHOT=file.png VOICEROOM_SHOT_AT=seconds   save a picture of the window, then quit
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
@@ -34,6 +36,7 @@ mod engine;
 #[allow(dead_code)]
 #[path = "../keys.rs"]
 mod keys;
+mod levels;
 mod session;
 mod settings;
 mod sound;
