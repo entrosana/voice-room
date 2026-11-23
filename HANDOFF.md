@@ -1,4 +1,4 @@
-# Voice Room: handoff for a cloud session (2026-11-23, 12:50 CET)
+# Voice Room: handoff for a cloud session (2026-11-23, 13:00 CET)
 
 Written by the e14 session "Voice Room Rust" on the owner's request («make handoff for cloud session»).
 You read this from GitHub; you cannot reach the live server, the owner's devices, his Nextcloud or the vault.
@@ -16,31 +16,34 @@ You read this from GitHub; you cannot reach the live server, the owner's devices
 
 ## Open now
 
-### 1. «the owner backend is missing» (reported 12:40, not yet understood)
+### 1. The owner dashboard inside the Android app (the owner's report, clarified 12:55)
 
-The owner's words: «you messed up version 2.16 owner room is missing», then «the owner backend ! $».
-**First ask him what exactly he sees, on which device: a screenshot of the app's account menu and of the page
-that opens.** What is known:
+The owner's words: «you messed up version 2.16 owner room is missing», «the owner backend ! $», then
+**«from laptop its in the app. from android its not»**.
 
-- **Most likely (not confirmed): the Android app is no longer signed in as owner.** Play Protect blocked 2.15
-  on his phone; if he removed the app to install 2.16, the app lost its login. The account pill then says
-  "Individual login", and the menu with "Owner dashboard" only appears once he logs in again there with the
-  owner's name and password (`MainActivity.onAccount`).
-- "Owner dashboard" in the Android app opens `https://voice.entrosana.com/owner` in the phone's **browser**
-  (`MainActivity.onAccount` → `open()`), as it has since the first version (commit 347fab3). The browser has its
-  own cookies: unless the owner signed in there, he gets the dashboard's sign-in form. Signing in there with the
-  owner's name and password, or with his owner link, gives the dashboard.
-- 2.16 (commit 0dedeef) changed no owner logic: FitLayout (the page drawn smaller so it fits), the room drop-down
-  sized for that, updates and Autostart via the browser and settings, manifest without REQUEST_INSTALL_PACKAGES,
-  `<queries>` and LiveKit's ScreenCaptureService. If the account pill or its menu is cut off or misplaced on his
-  phone since 2.16, FitLayout is the suspect (the pill sits in the page column it scales).
-- Server side, checked read-only by the e14 session: the dashboard (`site/switch.php`) got a JSON mode for the
-  native app at 11:28 (commit 68c24a1). It acts only on requests with the header `X-Voice-Room-App`; on the
-  bench the page was byte-identical with and without it, signed in and out. Since then the site's error log has
-  no PHP error, `/owner` answered 200 with 7,233 bytes three times at 12:31–12:32 (most likely him, signed in),
-  and both owner rooms (Public, Cryptopolis) are intact (the room file unchanged since 2026-11-17 21:35).
-- If the web dashboard itself turns out broken: the file before 68c24a1 is `git show 2881b95:site/switch.php`
-  (identical to the live file before the change). Putting it back is a deploy: only on e14, only on his word.
+- On the laptop the dashboard is inside the app: the native Rust client draws it (since 0.4.0,
+  `windows-rust/src/app/ui/dash.rs` on branch `native-rust`), and the WebView2 app shows the page in its window.
+- In the Android app, "Owner dashboard" (account menu, only while signed in as owner) opens
+  `https://voice.entrosana.com/owner` in the phone's **browser** (`MainActivity.onAccount` → `open()`), as it has
+  since the first version (commit 347fab3). The browser has its own cookies, so it shows the sign-in form. So
+  this is no code change in 2.16: the Android app never had the dashboard inside it. (If he reinstalled after Play
+  Protect blocked 2.15, the app also lost its owner login: then the menu entry is gone until he logs in again.)
+- Server side nothing is broken (checked read-only: no PHP errors since 11:28, `/owner` served, owner rooms intact).
+
+**Wanted: the dashboard inside the Android app.** Two ways; ask the owner which:
+- **(a) Native screens, as the Rust client does** (recommended: the same approach, no browser engine). The site
+  hands the dashboard out as data since 2026-11-23 11:28: `GET /owner` with the header `X-Voice-Room-App: 1` and the
+  owner cookie gives everything the page shows, in the page's own words; a `POST` of one of the page's forms, field
+  for field (`action`, `id`, `room`, `identity`, `name`, `password`, ...), gives `{msg, err, link, name, relinked,
+  out}`; 401 when the cookie no longer counts. Details: `site/switch.php` (`$app`) and
+  `windows-rust/server/README.md`. The app already holds the owner cookie (`Cookies`, used for `owner.php`). For an
+  end-to-end encrypted room the password is turned into salt + iter + auth on the device, as `site/owner.js` does
+  (`Rooms.kt` has the same PBKDF2 for private rooms); the password itself is never sent.
+- **(b) A WebView screen** that loads `/owner` with the app's owner cookie put into the WebView's cookie store:
+  quicker, but a browser engine inside the app.
+
+Cards and texts to match: the web page (`site/switch.php`) and `windows-rust/src/app/ui/dash.rs`. Building and
+publishing the APK needs e14 (the signing key is not in git) and the owner's OK; give him a test build first.
 
 ### 2. Native Rust client: two fixes found, not written
 
