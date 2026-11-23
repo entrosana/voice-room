@@ -8,7 +8,7 @@ use crate::ground::Ground;
 use crate::{
     api::RoomInfo,
     levels::{self, Levels, Ring},
-    session::{Cmd, Handle, Nav, Ns, Phase, State},
+    session::{room_token, Cmd, Handle, Nav, Ns, Phase, State},
     settings::Settings,
     theme::{self, alpha, mix, Pal, Sz},
     tray::Tray,
@@ -140,10 +140,18 @@ pub struct App {
     /// The page's ground, and how far the page was scrolled in the frame before (its top gradient scrolls).
     ground: Ground,
     scrolled: f32,
+    /// The last room link (State::link_pick) the window has turned to.
+    link_seen: u64,
 }
 
 impl App {
     pub fn new(session: Handle, tray: Tray, settings: Settings, site: String, hooks: Hooks) -> Self {
+        // the room chosen last time stays in the list even when it is unlisted or someone's private room;
+        // a room link given at start (VoiceRoomNative.exe "https://voice.entrosana.com/#games") is opened
+        let _ = session.tx.send(Cmd::KeepRoom(settings.room.clone()));
+        if let Some(token) = std::env::args().skip(1).find_map(|a| room_token(&a, &site)) {
+            let _ = session.tx.send(Cmd::RoomLink(token));
+        }
         App {
             name: settings.name.clone(),
             room_id: settings.room.clone(),
@@ -195,6 +203,7 @@ impl App {
             window: Rect::NOTHING,
             ground: Ground::default(),
             scrolled: 0.0,
+            link_seen: 0,
         }
     }
 
@@ -315,6 +324,15 @@ impl eframe::App for App {
         let p = theme::pal(light);
         let nav = self.session.state.lock().ok().and_then(|mut s| s.nav.take());
         let st = self.session.state.lock().map(|s| s.clone()).unwrap_or_default();
+        if st.link_pick.0 > self.link_seen {
+            // a room link was opened: its room is now the chosen one
+            self.link_seen = st.link_pick.0;
+            self.room_id = st.link_pick.1.clone();
+            self.settings.room = self.room_id.clone();
+            self.settings.save();
+            self.password.clear();
+            self.card = Card::Join;
+        }
         if self.hooks.ring_test {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(p.surface2)).show(ctx, |ui| {
                 let patterns: [[f32; HALF]; 5] = [
@@ -740,7 +758,13 @@ impl App {
                 ui.add_space(17.6);
             }
             if logged.is_none() {
+                let before = self.name.clone();
                 let name = widgets::field(ui, p, s, "Your name", &mut self.name, false, 32);
+                if let Some(token) = room_token(&self.name, &self.site) {
+                    // a room link pasted where the name goes: open that room, keep the name
+                    self.name = if room_token(&before, &self.site).is_some() { self.settings.name.clone() } else { before };
+                    self.send(Cmd::RoomLink(token));
+                }
                 go |= enter(&name, ui);
             }
             // a guest: not for an open room; logged in: only where the room asks
@@ -809,6 +833,11 @@ impl App {
             if let Some(key) = personal_key(&user) {
                 self.local_msg = None;
                 self.send(Cmd::OpenLink(key));
+            } else if let Some(token) = room_token(&user, &self.site) {
+                self.local_msg = None;
+                self.login_name.clear();
+                self.send(Cmd::RoomLink(token));
+                self.open(Card::Join);
             } else if !user.is_empty() && !self.login_pw.is_empty() {
                 self.local_msg = None;
                 self.send(Cmd::Login { user, password: self.login_pw.clone(), remember: self.remember });
@@ -1135,6 +1164,7 @@ impl App {
             });
         });
         if let Some(id) = picked {
+            self.send(Cmd::KeepRoom(id.clone()));
             self.room_id = id;
             self.send(Cmd::ClearJoinMsg);
             self.password.clear();

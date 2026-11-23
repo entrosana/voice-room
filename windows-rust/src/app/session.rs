@@ -172,6 +172,9 @@ pub struct State {
     pub nav: Option<Nav>,
     /// The owner dashboard.
     pub dash: Dash,
+    /// A room link was opened (pasted, or given at start): the room it means, for the window to choose.
+    /// The number counts up with each, so the window takes each one once.
+    pub link_pick: (u64, String),
 }
 
 /// The owner dashboard, as the site hands it to the app (api.rs `dashboard`).
@@ -208,6 +211,11 @@ pub enum Cmd {
     /// Ask the site for the room list now (it is asked every 10 s anyway).
     #[allow(dead_code)]
     Refresh,
+    /// A room link (its #part, see `room_token`): find the room it means and choose it, or say it is gone.
+    RoomLink(String),
+    /// The room the window has chosen: keep asking for it, so an unlisted room or someone's private room
+    /// (listed only for whoever names it) stays in the list.
+    KeepRoom(String),
     Join { room: api::RoomInfo, name: String, password: String },
     Leave,
     Mute(bool),
@@ -494,7 +502,8 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
         let mics = cfg.fake_mics.iter().enumerate().map(|(i, n)| (format!("made-up-{i}"), n.clone())).collect();
         set(&st, |s| s.mics = mics);
     }
-    refresh(&site, &st).await;
+    let mut want = Want::default();
+    refresh(&site, &st, &mut want).await;
     ctx.request_repaint();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.tick().await;
@@ -502,10 +511,24 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => break,
-                Some(Cmd::Refresh) => refresh(&site, &st).await,
+                Some(Cmd::Refresh) => refresh(&site, &st, &mut want).await,
+                Some(Cmd::RoomLink(token)) => {
+                    want = Want { token: Some(token), fresh: true };
+                    refresh(&site, &st, &mut want).await;
+                }
+                Some(Cmd::KeepRoom(id)) => {
+                    let token = (!id.is_empty() && id != "main").then_some(id);
+                    if !want.fresh && want.token != token {
+                        // asked at once: at start the list came before this, without the kept room in it
+                        want.token = token;
+                        if want.token.is_some() {
+                            refresh(&site, &st, &mut want).await;
+                        }
+                    }
+                }
                 Some(Cmd::Join { room, name, password }) => {
                     in_room(&cfg, &site, room, name, password, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await;
-                    refresh(&site, &st).await;
+                    refresh(&site, &st, &mut want).await;
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
                 Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
@@ -524,26 +547,53 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                 }),
                 Some(other) => {
                     account(&site, &st, other).await;
-                    refresh(&site, &st).await;
+                    refresh(&site, &st, &mut want).await;
                 }
             },
-            _ = tick.tick() => refresh(&site, &st).await,
+            _ = tick.tick() => refresh(&site, &st, &mut want).await,
         }
         keep(&cfg, &site, &st, &watch);
         ctx.request_repaint();
     }
 }
 
-async fn refresh(site: &api::Site, st: &Shared) {
-    match site.rooms_as(None, &who(st, "")).await {
-        Ok((list, _)) => set(st, |s| {
-            s.rooms = list;
-            if !s.rooms_loaded && s.join_msg == NETWORK {
-                s.join_msg.clear();
-                s.join_err = false;
-            }
-            s.rooms_loaded = true;
-        }),
+/// The room asked for by its link or kept by the window (join.php "want"): the site lists an unlisted room, or
+/// someone's private room, only for whoever names it.
+#[derive(Default)]
+struct Want {
+    token: Option<String>,
+    /// A link was just opened: choose the room it means, or say that it is gone.
+    fresh: bool,
+}
+
+async fn refresh(site: &api::Site, st: &Shared, want: &mut Want) {
+    match site.rooms_as(want.token.as_deref(), &who(st, "")).await {
+        Ok((list, resolved)) => {
+            let fresh = std::mem::take(&mut want.fresh);
+            // from now on the room is asked for by its id; one that is gone is not asked for again
+            want.token = resolved.clone().filter(|id| id != "main");
+            set(st, |s| {
+                s.rooms = list;
+                if !s.rooms_loaded && s.join_msg == NETWORK {
+                    s.join_msg.clear();
+                    s.join_err = false;
+                }
+                s.rooms_loaded = true;
+                if fresh {
+                    match &resolved {
+                        Some(id) => {
+                            s.link_pick = (s.link_pick.0 + 1, id.clone());
+                            s.join_msg.clear();
+                            s.join_err = false;
+                        }
+                        None => {
+                            s.join_msg = ROOM_GONE.to_string();
+                            s.join_err = true;
+                        }
+                    }
+                }
+            })
+        }
         Err(e) => {
             log::warn!("room list: {e:#}");
             set(st, |s| {
@@ -554,6 +604,34 @@ async fn refresh(site: &api::Site, st: &Shared) {
             });
         }
     }
+}
+
+/// A room link's #part, read as the page reads it (app.js takeRoomFromHash): `#r=<id>` (main, or r or x and
+/// ten hex digits), or an owner room's name or a private room's name-id (`#games`, `#annas-room-x0123456789`),
+/// which the site resolves. Only from a link to this site, or a bare #part: a name with a # in it is no link.
+/// None for a personal link (#k=...), which goes its own way.
+pub fn room_token(text: &str, site: &str) -> Option<String> {
+    let (before, frag) = text.trim().split_once('#')?;
+    if frag.starts_with("k=") {
+        return None;
+    }
+    let host = site.split("://").nth(1).unwrap_or(site).trim_end_matches('/');
+    let before = before.trim();
+    if !before.is_empty() && (host.is_empty() || !before.contains(host)) {
+        return None;
+    }
+    for part in frag.split('&') {
+        if let Some(id) = part.strip_prefix("r=") {
+            let hex = |c: u8| c.is_ascii_digit() || (b'a'..=b'f').contains(&c);
+            let ok = id == "main" || (id.len() == 11 && matches!(id.as_bytes()[0], b'r' | b'x') && id.bytes().skip(1).all(hex));
+            return ok.then(|| id.to_string());
+        }
+    }
+    let ok = !frag.is_empty()
+        && frag.len() <= 64
+        && frag.as_bytes()[0].is_ascii_alphanumeric()
+        && frag.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-');
+    ok.then(|| frag.to_ascii_lowercase())
 }
 
 fn my_room(v: &Value) -> Option<MyRoom> {
@@ -1722,4 +1800,34 @@ async fn in_room(
         s.join_err = how != LEFT;
     });
     ctx.request_repaint();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::room_token;
+
+    const SITE: &str = "https://voice.entrosana.com";
+
+    #[test]
+    fn room_links_as_the_page_reads_them() {
+        assert_eq!(room_token("https://voice.entrosana.com/#games", SITE).as_deref(), Some("games"));
+        assert_eq!(room_token("  https://voice.entrosana.com/#Games ", SITE).as_deref(), Some("games"));
+        assert_eq!(room_token("https://voice.entrosana.com/#annas-room-x0123456789", SITE).as_deref(), Some("annas-room-x0123456789"));
+        assert_eq!(room_token("https://voice.entrosana.com/#r=x0123456789", SITE).as_deref(), Some("x0123456789"));
+        assert_eq!(room_token("voice.entrosana.com/#r=main", SITE).as_deref(), Some("main"));
+        assert_eq!(room_token("#lounge", SITE).as_deref(), Some("lounge"));
+        assert_eq!(room_token("http://localhost:8790/#lounge", "http://localhost:8790").as_deref(), Some("lounge"));
+    }
+
+    #[test]
+    fn what_is_no_room_link() {
+        assert_eq!(room_token("https://voice.entrosana.com/#k=abcdefghijklmnopqrstuvwxyz", SITE), None); // a personal link
+        assert_eq!(room_token("https://voice.entrosana.com/#r=X0123456789", SITE), None); // ids are lower case
+        assert_eq!(room_token("https://voice.entrosana.com/#r=x01", SITE), None);
+        assert_eq!(room_token("https://example.com/#games", SITE), None); // another site
+        assert_eq!(room_token("Max #1 fan", SITE), None); // a name with a # in it
+        assert_eq!(room_token("games", SITE), None);
+        assert_eq!(room_token("https://voice.entrosana.com/#", SITE), None);
+        assert_eq!(room_token("https://voice.entrosana.com/#ga mes", SITE), None);
+    }
 }

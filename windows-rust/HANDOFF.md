@@ -14,6 +14,11 @@
 > - **0.5.3: the owner dashboard with titles only**, the general login list folded (`dash.rs`), as the page
 >   (`site/switch.php` on main, live 20:22).
 > - **0.5.4: the icon is the web app's**, unchanged (`assets/icon.py`): he had the amber dot taken away.
+> - **0.5.5: room links** (gap analysis N5): a link pasted into the name field (or the login card), or given to
+>   the EXE as an argument, is read as the page reads it (`session::room_token`) and sent as join.php's "want";
+>   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
+>   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
+>   start while the app already runs (the first window just comes up).
 > Checks for each: unit tests on Linux and under Wine, `rusttest.js` 28/28 and `leakscan.js` with the EXE
 > under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word.
 
