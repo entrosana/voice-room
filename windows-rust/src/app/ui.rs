@@ -4,6 +4,7 @@ use std::{collections::HashMap, sync::OnceLock, time::Instant};
 
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2};
 
+use crate::ground::Ground;
 use crate::{
     api::RoomInfo,
     levels::{self, Levels, Ring},
@@ -51,6 +52,8 @@ pub struct Hooks {
     /// Draw only five rings with fixed bars: the same patterns as test/calib.html draws with the web
     /// app's own canvas code, to lay the two pictures on top of each other.
     pub ring_test: bool,
+    /// Only the ground is drawn (the picture test/ground.sh lays beside a browser's).
+    pub ground_test: bool,
 }
 
 /// Outside the room one card shows at a time.
@@ -134,8 +137,9 @@ pub struct App {
     quitting: bool,
     /// The window's area, for the birds' flight.
     window: Rect,
-    /// The page's fine grain, tiled over the ground.
-    grain: Option<egui::TextureHandle>,
+    /// The page's ground, and how far the page was scrolled in the frame before (its top gradient scrolls).
+    ground: Ground,
+    scrolled: f32,
 }
 
 impl App {
@@ -189,7 +193,8 @@ impl App {
             frames: 0,
             quitting: false,
             window: Rect::NOTHING,
-            grain: None,
+            ground: Ground::default(),
+            scrolled: 0.0,
         }
     }
 
@@ -327,6 +332,13 @@ impl eframe::App for App {
             self.test_aids(ctx, &st);
             return;
         }
+        if self.hooks.ground_test {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ctx, |ui| {
+                self.ground.paint(ui, &p, ui.max_rect(), 0.0);
+            });
+            self.test_aids(ctx, &st);
+            return;
+        }
         if let Some(nav) = nav {
             self.go(nav);
         }
@@ -373,14 +385,9 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg)).show(ctx, |ui| {
             let full = ui.max_rect();
-            background(ui, &p, full);
-            let grain = self.grain.get_or_insert_with(|| grain_texture(ctx));
-            let mut mesh = egui::Mesh::with_texture(grain.id());
-            let uv = full.size() * ctx.pixels_per_point() / 160.0;
-            mesh.add_rect_with_uv(full, Rect::from_min_max(pos2(0.0, 0.0), pos2(uv.x, uv.y)), Color32::WHITE);
-            ui.painter().add(egui::Shape::mesh(mesh));
+            self.ground.paint(ui, &p, full, self.scrolled);
             let s = theme::sz(full.width());
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let page = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let in_room = matches!(st.phase, Phase::Connected | Phase::Reconnecting);
                 let wide = !in_room && self.card == Card::Owner; // the dashboard: .shell.wide
                 let w = (full.width().min(if wide { 640.0 } else { 460.0 }) - 32.0).max(200.0);
@@ -425,6 +432,7 @@ impl eframe::App for App {
                 });
                 ui.add_space(28.0);
             });
+            self.scrolled = page.state.offset.y;
         });
 
         if self.birds.draw(ctx, &p, ctx.input(|i| i.time)) {
@@ -528,7 +536,7 @@ fn msg(ui: &mut Ui, p: &Pal, s: &Sz, text: &str, err: bool) {
 /// What the page has under a link that is an inline block ("Copy link to this room"): it stands on a
 /// line of the card's own text size, which reaches a little further down than the smaller link.
 fn under_inline(s: &Sz) -> f32 {
-    0.55 * (s.body - s.small)
+    0.531 * (s.body - s.small)
 }
 
 fn enter(r: &egui::Response, ui: &Ui) -> bool {
@@ -602,12 +610,12 @@ impl App {
                 .pivot(egui::Align2::RIGHT_TOP)
                 .fixed_pos(resp.rect.right_bottom() + vec2(0.0, 6.0))
                 .show(ui.ctx(), |ui| {
-                    egui::Frame::new()
+                    let under = ui.painter().add(egui::Shape::Noop);
+                    let menu = egui::Frame::new()
                         .fill(p.surface)
                         .stroke(Stroke::new(1.0_f32, p.line))
                         .corner_radius(8)
                         .inner_margin(egui::Margin::same(6))
-                        .shadow(Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(77) })
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing = Vec2::ZERO;
                             ui.set_width(width);
@@ -617,6 +625,8 @@ impl App {
                                 }
                             }
                         });
+                    // the menu's shadow may fall beyond the area's own bounds
+                    ui.painter().with_clip_rect(Rect::EVERYTHING).set(under, crate::shadow::card(ui.ctx(), menu.response.rect, 8.0));
                 });
             let outside = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().map(|at| !shown.response.rect.contains(at) && !resp.rect.contains(at)).unwrap_or(false));
             if outside || pick.is_some() {
@@ -688,8 +698,8 @@ impl App {
         let top = rect.center().y - block / 2.0;
         boxes::mark(".sub", Rect::from_min_size(pos2(x, top), vec2(rect.max.x - x, s.small * 1.3)));
         boxes::mark("h1", Rect::from_min_size(pos2(x, top + s.small * 1.3 + 4.0), vec2(rect.max.x - x, 30.4 * 1.04)));
-        ui.painter().galley(pos2(x, top + (s.small * 1.3 - sub.size().y) / 2.0), sub, p.seal);
-        let ty = top + s.small * 1.3 + 4.0 + (30.4 * 1.04 - title.size().y) / 2.0;
+        ui.painter().galley(pos2(x, widgets::mid(ui.ctx(), top + s.small * 1.3 / 2.0, s.small * 1.3, &sub)), sub, p.seal);
+        let ty = widgets::mid(ui.ctx(), top + s.small * 1.3 + 4.0 + 30.4 * 1.04 / 2.0, 30.4 * 1.04, &title);
         let after = x + title.size().x;
         let mid = ty + title.size().y / 2.0;
         ui.painter().galley(pos2(x, ty), title, p.ink);
@@ -752,7 +762,7 @@ impl App {
             let g = theme::line(ui, &format!("native rust build {VERSION}"), theme::mono(s.small), p.muted, 0.04 * s.small);
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), s.small * 1.6), Sense::hover());
             boxes::mark(".getapp", rect);
-            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0), g, p.muted);
+            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, widgets::mid16(ui.ctx(), rect.center().y, &g)), g, p.muted);
         });
         if go {
             self.join(st);
@@ -1010,7 +1020,7 @@ impl App {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
                 boxes::mark(".notify-card .qlabel", Rect::from_center_size(r.center(), vec2(label.size().x, s.small * 1.6)));
-                ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, p.ink2);
+                ui.painter().galley(pos2(r.min.x, widgets::mid16(ui.ctx(), r.center().y, &label)), label, p.ink2);
                 ui.add_space((ui.available_width() - 46.0).max(12.0));
                 if widgets::switch(ui, p, st.notify, true).clicked() {
                     self.send(Cmd::Notify(!st.notify));
@@ -1054,6 +1064,9 @@ impl App {
             ui.painter().rect_stroke(rect, 10, Stroke::new(3.0_f32, alpha(p.seal, 0.18)), StrokeKind::Outside);
         }
         ui.painter().rect_filled(rect, 10, p.surface2);
+        if !open {
+            ui.painter().add(crate::shadow::well(ui.ctx(), rect, 10.0)); // open, the ring takes its place
+        }
         let border = if open { p.seal } else if resp.hovered() { p.muted } else { p.control };
         ui.painter().rect_stroke(rect, 10, Stroke::new(1.0_f32, border), StrokeKind::Inside);
         let left = rect.min.x + 16.0;
@@ -1080,6 +1093,7 @@ impl App {
         }
         let mut picked = None;
         egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            widgets::list_shadow(ui, popup);
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
             ui.set_min_width(rect.width() - 14.0);
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
@@ -1142,9 +1156,9 @@ impl App {
             ui.painter().circle_filled(dot, 3.5, c);
             let sx = rect.min.x + 7.0 + 0.7 * s.small;
             let after = sx + status.size().x;
-            ui.painter().galley(pos2(sx, rect.center().y - status.size().y / 2.0), status, p.ink2);
+            ui.painter().galley(pos2(sx, widgets::mid16(ui.ctx(), rect.center().y, &status)), status, p.ink2);
             let title = widgets::clipped(ui, &st.room_name.to_uppercase(), theme::mono(s.small), p.ink, 0.08 * s.small, (rect.max.x - after - 12.0).max(40.0));
-            ui.painter().galley(pos2(rect.max.x - title.size().x, rect.center().y - title.size().y / 2.0), title, p.ink);
+            ui.painter().galley(pos2(rect.max.x - title.size().x, widgets::mid16(ui.ctx(), rect.center().y, &title)), title, p.ink);
             ui.add_space(14.0);
             if st.e2ee {
                 ui.add_space(-4.0);
@@ -1273,6 +1287,9 @@ impl App {
             ui.painter().rect_stroke(rect, round, Stroke::new(3.0_f32, alpha(p.seal, 0.18)), StrokeKind::Outside);
         }
         ui.painter().rect_filled(rect, round, p.surface2);
+        if !open {
+            ui.painter().add(crate::shadow::well(ui.ctx(), rect, 10.0)); // open, the ring takes its place
+        }
         ui.painter().rect_stroke(rect, round, Stroke::new(1.0_f32, if open { p.seal } else if resp.hovered() { p.muted } else { p.control }), StrokeKind::Inside);
         widgets::icon(ui, icons::options(), Rect::from_center_size(pos2(rect.min.x + 16.0 + 10.0, rect.center().y), vec2(20.0, 20.0)), p.seal);
         let quality = self.settings.quality.min(2);
@@ -1366,7 +1383,7 @@ impl App {
                     // the page's label carries a margin below itself: its line stands at the row's top
                     let line = Rect::from_min_size(r.min, vec2(g.size().x, s.small * 1.6));
                     boxes::mark(".qlabel", line);
-                    ui.painter().galley(pos2(line.min.x, line.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                    ui.painter().galley(pos2(line.min.x, widgets::mid16(ui.ctx(), line.center().y, &g)), g, Color32::WHITE);
                     ui.add_space(12.0);
                     let width = (ui.available_width() - 12.0 - num_w).max(60.0);
                     let mut v = self.settings.volume;
@@ -1378,13 +1395,16 @@ impl App {
                     ui.add_space(12.0);
                     let (r, _) = ui.allocate_exact_size(vec2(num_w, 26.0), Sense::hover());
                     boxes::mark(".vnum", Rect::from_center_size(r.center(), vec2(num_w, s.small * 1.6)));
-                    ui.painter().galley(pos2(r.max.x - num.size().x, r.center().y - num.size().y / 2.0), num, p.ink2);
+                    ui.painter().galley(pos2(r.max.x - num.size().x, widgets::mid16(ui.ctx(), r.center().y, &num)), num, p.ink2);
                 });
             });
         boxes::mark(".opts-body", body.response.rect);
-        // the body hangs under the button in one frame: no line between them
-        let seam = Rect::from_min_max(pos2(body.response.rect.min.x + 1.0, rect.max.y - 1.0), pos2(body.response.rect.max.x - 1.0, rect.max.y + 1.0));
-        ui.painter().rect_filled(seam, 0, p.surface2);
+        // The page's body has no border at its top: the one line between head and body is the head's own
+        // lower border. So the body frame's upper line is painted over, and only that.
+        let ppp = ui.ctx().pixels_per_point();
+        let y = (rect.max.y * ppp).round() / ppp;
+        let seam = Rect::from_min_max(pos2(body.response.rect.min.x + 1.0, y), pos2(body.response.rect.max.x - 1.0, y + 1.0));
+        ui.painter().with_clip_rect(seam).rect_filled(seam.expand(2.0), 0, p.surface2);
     }
 
     /// Bench screenshots: log in and join by itself, open a card, take a picture of the window, leave.
@@ -1461,7 +1481,7 @@ fn label_and_segments(ui: &mut Ui, p: &Pal, s: &Sz, label: std::sync::Arc<egui::
             let h = s.small * 1.6 + 0.8 * s.small + 8.0;
             let (r, _) = ui.allocate_exact_size(vec2(label.size().x, h), Sense::hover());
             boxes::mark(".qlabel", Rect::from_center_size(r.center(), vec2(label.size().x, s.small * 1.6)));
-            ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, Color32::WHITE);
+            ui.painter().galley(pos2(r.min.x, widgets::mid16(ui.ctx(), r.center().y, &label)), label, Color32::WHITE);
             ui.add_space(ui.available_width() - seg_w);
             out = widgets::segmented(ui, p, s, names, selected, enabled);
         });
@@ -1532,13 +1552,13 @@ fn credit(ui: &mut Ui, p: &Pal) {
     boxes::mark(".credit", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let mut x = rect.center().x - total / 2.0;
-    ui.painter().galley(pos2(x, rect.center().y - by.size().y / 2.0), by.clone(), p.muted);
+    ui.painter().galley(pos2(x, widgets::mid16(ui.ctx(), rect.center().y, &by)), by.clone(), p.muted);
     x += by.size().x + 0.6 * 12.48;
     widgets::icon(ui, icons::entrosana(), Rect::from_min_size(pos2(x, rect.min.y), Vec2::splat(logo)), p.seal);
     x += logo + 0.34 * 16.8;
     let color = if resp.hovered() { p.seal } else { p.ink2 };
     let name = theme::line(ui, "entrosana", theme::mono(16.8), color, 0.0);
-    ui.painter().galley(pos2(x, rect.center().y - name.size().y / 2.0), name, color);
+    ui.painter().galley(pos2(x, widgets::mid16(ui.ctx(), rect.center().y, &name)), name, color);
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab("https://entrosana.com"));
     }
@@ -1560,57 +1580,3 @@ fn credit(ui: &mut Ui, p: &Pal) {
     }
 }
 
-/// The page's ground: a faint glow from the top left in the seal colour, one from the top right in
-/// the green, one from below, over the flat background (style.css, body).
-fn background(ui: &Ui, p: &Pal, rect: Rect) {
-    let (w, h) = (rect.width(), rect.height());
-    let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + 558.0_f32.min(h)));
-    let mut mesh = egui::Mesh::default();
-    let c0 = mix(p.seal, 0.03, p.bg);
-    mesh.colored_vertex(top.left_top(), c0);
-    mesh.colored_vertex(top.right_top(), c0);
-    mesh.colored_vertex(top.right_bottom(), p.bg);
-    mesh.colored_vertex(top.left_bottom(), p.bg);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    ui.painter().add(egui::Shape::mesh(mesh));
-    glow(ui, pos2(rect.min.x + 0.18 * w, rect.min.y - 0.08 * h), vec2(1.2 * w * 0.72, 0.92 * h * 0.72), alpha(p.seal, 0.15));
-    glow(ui, pos2(rect.min.x + 0.90 * w, rect.min.y - 0.05 * h), vec2(0.92 * w * 0.74, 0.82 * h * 0.74), alpha(p.verify, 0.10));
-    glow(ui, pos2(rect.min.x + 0.50 * w, rect.min.y + 1.22 * h), vec2(1.5 * w * 0.74, 1.3 * h * 0.74), alpha(p.seal, 0.09));
-}
-
-/// A soft ellipse of colour that fades to nothing at its edge (a CSS radial-gradient).
-fn glow(ui: &Ui, center: Pos2, radii: Vec2, color: Color32) {
-    let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(center, color);
-    let n = 64;
-    for i in 0..=n {
-        let a = i as f32 / n as f32 * std::f32::consts::TAU;
-        mesh.colored_vertex(center + vec2(a.cos() * radii.x, a.sin() * radii.y), Color32::TRANSPARENT);
-    }
-    for i in 1..=n {
-        mesh.add_triangle(0, i, i + 1);
-    }
-    ui.painter().add(egui::Shape::mesh(mesh));
-}
-
-/// The page's ground has a fine noise over it (an SVG turbulence, blended softly), which also lifts it
-/// a little. Here: a 160 px tile of white specks at 0 to 8 % opacity, one texel per screen pixel.
-fn grain_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let mut seed: u32 = 0x2bd4_e8a1;
-    let pixels: Vec<Color32> = (0..160 * 160)
-        .map(|_| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let a = ((seed >> 24) as u32 * 21 / 256) as u8;
-            Color32::from_rgba_premultiplied(a, a, a, a)
-        })
-        .collect();
-    let image = egui::ColorImage { size: [160, 160], pixels };
-    let options = egui::TextureOptions {
-        magnification: egui::TextureFilter::Nearest,
-        minification: egui::TextureFilter::Nearest,
-        wrap_mode: egui::TextureWrapMode::Repeat,
-        mipmap_mode: None,
-    };
-    ctx.load_texture("grain", image, options)
-}

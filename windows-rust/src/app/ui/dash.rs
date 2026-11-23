@@ -143,8 +143,8 @@ fn ulabel(ui: &mut Ui, p: &Pal, sz: &Sz, label: &str, value: &str) {
     let v = theme::line(ui, value, theme::mono(sz.small), p.ink, 0.0);
     let l = widgets::clipped(ui, label, theme::sans(sz.small), p.ink2, 0.0, (ui.available_width() - v.size().x - 10.0).max(40.0));
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), l.size().y.max(v.size().y)), Sense::hover());
-    ui.painter().galley(pos2(rect.min.x, rect.center().y - l.size().y / 2.0), l, p.ink2);
-    ui.painter().galley(pos2(rect.max.x - v.size().x, rect.center().y - v.size().y / 2.0), v, p.ink);
+    ui.painter().galley(pos2(rect.min.x, widgets::mid16(ui.ctx(), rect.center().y, &l)), l, p.ink2);
+    ui.painter().galley(pos2(rect.max.x - v.size().x, widgets::mid16(ui.ctx(), rect.center().y, &v)), v, p.ink);
     ui.add_space(4.0);
 }
 
@@ -191,7 +191,7 @@ fn row_head(ui: &mut Ui, p: &Pal, sz: &Sz, name: &str, small: &str, dim: bool, b
         ui.painter().galley(pos2(rect.min.x, top + name_h), g, p.muted);
     }
     if let Some(g) = value_g {
-        ui.painter().galley(pos2(rect.max.x - 6.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, p.ink);
+        ui.painter().galley(pos2(rect.max.x - 6.0 - g.size().x, widgets::mid16(ui.ctx(), rect.center().y, &g)), g, p.ink);
     }
     let mut clicked = None;
     let mut x = rect.max.x - buttons_w;
@@ -216,7 +216,7 @@ fn summary(ui: &mut Ui, p: &Pal, sz: &Sz, text: &str, open: &mut bool) {
     let c = pos2(rect.min.x + 5.0, rect.center().y);
     let pts = if *open { vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.5)] } else { vec![c + vec2(-2.5, -4.0), c + vec2(-2.5, 4.0), c + vec2(3.5, 0.0)] };
     ui.painter().add(egui::Shape::convex_polygon(pts, p.ink2, Stroke::NONE));
-    ui.painter().galley(pos2(rect.min.x + 16.0, rect.center().y - g.size().y / 2.0), g, p.ink2);
+    ui.painter().galley(pos2(rect.min.x + 16.0, widgets::mid16(ui.ctx(), rect.center().y, &g)), g, p.ink2);
     if resp.clicked() {
         *open = !*open;
     }
@@ -479,7 +479,7 @@ impl App {
                         let g = theme::line(ui, title, theme::sans_bold(sz.body), p.ink, 0.0);
                         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y.max(20.0)), Sense::hover());
                         let after = rect.min.x + g.size().x + 0.5 * 11.52;
-                        ui.painter().galley(pos2(rect.min.x, rect.center().y - g.size().y / 2.0), g, p.ink);
+                        ui.painter().galley(pos2(rect.min.x, widgets::mid16(ui.ctx(), rect.center().y, &g)), g, p.ink);
                         badge(ui, p, pos2(after, rect.center().y), if on { "active" } else { "standby" }, on);
                         add(ui, v);
                     });

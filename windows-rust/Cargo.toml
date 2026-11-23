@@ -59,6 +59,8 @@ windows-sys = { version = "0.59", features = [
 # LiveKit's glue code with Voice Room's hooks into the sound (VENDOR.md)
 [patch.crates-io]
 webrtc-sys = { path = "vendor/webrtc-sys" }
+# egui's painter with one change to how letters are placed along a line (VENDOR.md)
+epaint = { path = "vendor/epaint" }
 
 [profile.release]
 strip = true

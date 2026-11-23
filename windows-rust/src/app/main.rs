@@ -16,6 +16,7 @@
 //!   VOICEROOM_TEST_NO_MIC=1                the first so many tries find no microphone (with the test tone)
 //!   VOICEROOM_LIGHT=1|0                    the page's lighter or darker look, whatever the system says
 //!   VOICEROOM_RING_TEST=1                  draws only five rings with fixed bars (compared with test/calib.html)
+//!   VOICEROOM_GROUND_TEST=1                draws only the ground (compared with a browser's by test/ground.sh)
 //!   VOICEROOM_SCALE=2                      everything drawn that many times larger (a high-resolution screen)
 //!   VOICEROOM_PLAYOUT_LOG=1                logs once a second how loud the sound is that would be played
 //!   VOICEROOM_HEIGHT=3900                  the window that tall (a long page in one picture)
@@ -38,12 +39,14 @@ mod audio;
 #[allow(dead_code)]
 #[path = "../engine.rs"]
 mod engine;
+mod ground;
 #[allow(dead_code)]
 #[path = "../keys.rs"]
 mod keys;
 mod levels;
 mod session;
 mod settings;
+mod shadow;
 mod sound;
 mod theme;
 mod tray;
@@ -163,6 +166,7 @@ fn main() {
         light: env("VOICEROOM_LIGHT").map(|v| v == "1"),
         start_hidden,
         ring_test: env("VOICEROOM_RING_TEST").is_some(),
+        ground_test: env("VOICEROOM_GROUND_TEST").is_some(),
     };
     let site = env("VOICEROOM_SITE").unwrap_or_else(|| LIVE_SITE.to_string());
     let tray = tray::Tray::start(env("VOICEROOM_NO_TRAY").is_none());
@@ -198,7 +202,10 @@ fn main() {
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/icons/app-256.png")) {
         viewport = viewport.with_icon(icon);
     }
-    let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
+    // No dithering: the renderer would add its noise to every layer it paints, and where the ground's five
+    // layers lie on each other that adds up to more than a step of 255 either way. The page's own grain
+    // already hides any banding, and without it the colours are the page's to the step.
+    let options = eframe::NativeOptions { viewport, centered: true, dithering: false, ..Default::default() };
     let exit_tray = tray.clone();
     let result = eframe::run_native(
         "voiceroom-native",

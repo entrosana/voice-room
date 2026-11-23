@@ -13,21 +13,19 @@ rm -rf "$OUT"; mkdir -p "$OUT"
 "$H/prep.sh" > /dev/null
 (cd "$H" && OUT="$OUT" LOOK=$look node layout.js) || exit 1
 "$H/prep.sh" > /dev/null   # the page's visitor is gone again: the window is alone in the room, as the page was
-native() {   # native STATE [VAR=value ...]
+# One state of the window: started on a display of its own, the pointer taken out of the window (no part in
+# its hover colours; it can only be moved once the window is there), a picture and the boxes written by the
+# app itself. With AT="x y" the window is clicked there first.
+#   native STATE [VAR=value ...]
+native() {
   local state=$1; shift
-  env -u WAYLAND_DISPLAY PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent \
-    VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$OUT/data-$state" VOICEROOM_TEST_TONE=1 VOICEROOM_MULTI=1 VOICEROOM_NO_TRAY=1 \
-    VOICEROOM_LIGHT=$([ "$look" = light ] && echo 1 || echo 0) VOICEROOM_BOXES="$OUT/native-$state.json" \
-    VOICEROOM_SHOT="$OUT/native-$state.png" "$@" \
-    timeout 60 xvfb-run -a -s "-screen 0 1400x1300x24" "$BIN" > "$OUT/native-$state.log" 2>&1
+  native_once "$state" "$@"
+  # a display that did not come up in time: once more
+  [ -f "$OUT/native-$state.png" ] || { sleep 1; native_once "$state" "$@"; }
 }
-# the same after one click on a part of the window (where an earlier state's file has it):
-# native_click STATE FROM_STATE PART [VAR=value ...]
-native_click() {
-  local state=$1 from=$2 part=$3; shift 3
-  local at
-  at=$(python3 -c "import json,sys; b=[x for x in json.load(open(sys.argv[1])) if x['name']==sys.argv[2]][0]; print(int(b['x']+b['w']/2), int(b['y']+b['h']/2))" "$OUT/native-$from.json" "$part") || return 1
-  # shellcheck disable=SC2086,SC2016
+native_once() {
+  local state=$1; shift
+  # shellcheck disable=SC2016
   env -u WAYLAND_DISPLAY PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent \
     VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$OUT/data-$state" VOICEROOM_TEST_TONE=1 VOICEROOM_MULTI=1 VOICEROOM_NO_TRAY=1 \
     VOICEROOM_LIGHT=$([ "$look" = light ] && echo 1 || echo 0) VOICEROOM_BOXES="$OUT/native-$state.json" \
@@ -35,9 +33,20 @@ native_click() {
     timeout 60 xvfb-run -a -s "-screen 0 1400x1300x24" bash -c '
       "$0" > "$1" 2>&1 &
       for _ in $(seq 1 40); do w=$(xdotool search --name "Voice Room" 2>/dev/null | head -1); [ -n "$w" ] && break; sleep 0.25; done
-      sleep 2.5; eval "$(xdotool getwindowgeometry --shell "$w")"
-      xdotool mousemove $((X + $2)) $((Y + $3)); sleep 0.2; xdotool click 1
-      wait' "$BIN" "$OUT/native-$state.log" $at
+      if [ -n "$2" ]; then
+        sleep 2.5; eval "$(xdotool getwindowgeometry --shell "$w")"
+        xdotool mousemove $((X + $2)) $((Y + $3)); sleep 0.2; xdotool click 1; sleep 0.3
+      fi
+      xdotool mousemove 2 2
+      wait' "$BIN" "$OUT/native-$state.log" ${AT:-}
+}
+# the same after one click on a part of the window (where an earlier state's file has it):
+# native_click STATE FROM_STATE PART [VAR=value ...]
+native_click() {
+  local state=$1 from=$2 part=$3; shift 3
+  local at
+  at=$(python3 -c "import json,sys; b=[x for x in json.load(open(sys.argv[1])) if x['name']==sys.argv[2]][0]; print(int(b['x']+b['w']/2), int(b['y']+b['h']/2))" "$OUT/native-$from.json" "$part") || return 1
+  AT="$at" native "$state" "$@"
 }
 native join VOICEROOM_SHOT_AT=4
 native_click copied join .linkbtn VOICEROOM_SHOT_AT=6

@@ -2,10 +2,11 @@
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, pos2, vec2, Color32, CornerRadius, CursorIcon, Frame, Galley, ImageSource, Margin, Pos2, Rect, Response, Sense, Shadow, Stroke,
+    self, pos2, vec2, Color32, CornerRadius, CursorIcon, Frame, Galley, ImageSource, Margin, Pos2, Rect, Response, Sense, Shape, Stroke,
     StrokeKind, Ui, Vec2,
 };
 
+use crate::shadow;
 use crate::theme::{self, alpha, mix, Pal, Sz};
 
 /// The page's icons (assets/icons, taken from site/index.php by assets/prepare.py). White; tinted when drawn.
@@ -106,13 +107,50 @@ pub fn text_height(galley: &Galley) -> f32 {
     galley.rows.len().max(1) as f32 * lines_of(galley).0
 }
 
-/// Paints a laid-out text into the box that starts at `at`, as a browser sets a line: the letters in
-/// the middle of their line (the layout puts them at its top), and under the parts marked as links
-/// (theme::rich) a line 3 px below the letters' baseline (the page's text-underline-offset).
+/// A font's letter box as a browser takes it for setting a line, in screen pixels: so much above the
+/// baseline and so much below, each rounded to a whole pixel. (No font the app loads has a gap between
+/// lines in the numbers read here, see theme::fonts.)
+fn letter_box(g: &egui::epaint::text::Glyph, ppp: f32) -> (f32, f32) {
+    ((g.font_impl_ascent * ppp).round(), ((g.font_impl_height - g.font_impl_ascent) * ppp).round())
+}
+
+/// Where a browser puts the baseline of a line of text, in screen pixels: the line box (its top at
+/// `line_top`, `line_height` high) starts on a whole pixel, and the baseline lies
+/// floor((line height + letters above - letters below) / 2) under that. Not the same as putting the letters
+/// in the middle of the line and rounding: the two differ by a pixel in about every third line.
+fn baseline_px(line_top: f32, line_height: f32, (up, down): (f32, f32), ppp: f32) -> f32 {
+    (line_top * ppp).round() + ((line_height * ppp + up - down) / 2.0).floor()
+}
+
+/// How far down a laid-out text must be painted for the letters of its row `i` to stand on a browser's
+/// baseline, when the text's box (lines of `line` height) starts at `top`. None: the row is empty.
+fn row_at(galley: &Galley, i: usize, top: f32, line: f32, ppp: f32) -> Option<f32> {
+    let g = galley.rows.get(i)?.glyphs.first()?;
+    Some((baseline_px(top + i as f32 * line, line, letter_box(g, ppp), ppp) - (g.pos.y * ppp).round()) / ppp)
+}
+
+/// Where to paint a one-line text so that it stands as in a CSS line box `line_height` high whose middle
+/// is at `center_y` (a label in a row of a grid, a button's word).
+pub fn mid(ctx: &egui::Context, center_y: f32, line_height: f32, galley: &Galley) -> f32 {
+    row_at(galley, 0, center_y - line_height / 2.0, line_height, ctx.pixels_per_point()).unwrap_or(center_y - galley.size().y / 2.0)
+}
+
+/// The same for a line at the page's usual line-height, 1.6 times its font size.
+pub fn mid16(ctx: &egui::Context, center_y: f32, galley: &Galley) -> f32 {
+    let size = galley.job.sections.first().map(|s| s.format.font_id.size).unwrap_or(galley.size().y);
+    mid(ctx, center_y, size * 1.6, galley)
+}
+
+/// Paints a laid-out text into the box that starts at `at`, as a browser sets its lines: each line's
+/// letters on the browser's baseline (see `baseline_px`), and under the parts marked as links (theme::rich)
+/// a line 3 px below that baseline (the page's text-underline-offset).
 pub fn paint_text(painter: &egui::Painter, at: Pos2, galley: Arc<Galley>) {
-    let (line, natural) = lines_of(&galley);
-    let at = pos2(at.x, at.y + (line - natural) / 2.0);
-    for row in &galley.rows {
+    let ppp = painter.ctx().pixels_per_point();
+    let (line, _) = lines_of(&galley);
+    let down: Vec<Option<f32>> = (0..galley.rows.len()).map(|i| row_at(&galley, i, at.y, line, ppp)).collect();
+    let first = down.iter().flatten().next().copied().unwrap_or(at.y);
+    for (row, row_down) in galley.rows.iter().zip(&down) {
+        let top = row_down.unwrap_or(first);
         let mut run: Option<(f32, f32, f32, Color32)> = None; // from x, to x, the baseline, the colour
         for g in &row.glyphs {
             let mark = galley.job.sections[g.section_index as usize].format.underline;
@@ -123,17 +161,27 @@ pub fn paint_text(painter: &egui::Painter, at: Pos2, galley: Arc<Galley>) {
             run = Some(match run {
                 Some((a, b, y, c)) if (from - b).abs() < 0.5 => (a, to, y, c),
                 Some((a, b, y, c)) => {
-                    painter.hline(at.x + a..=at.x + b, at.y + y + 3.5, Stroke::new(1.0_f32, c));
+                    painter.hline(at.x + a..=at.x + b, top + y + 3.5, Stroke::new(1.0_f32, c));
                     (from, to, g.pos.y, mark.color)
                 }
                 None => (from, to, g.pos.y, mark.color),
             });
         }
         if let Some((a, b, y, c)) = run {
-            painter.hline(at.x + a..=at.x + b, at.y + y + 3.5, Stroke::new(1.0_f32, c));
+            painter.hline(at.x + a..=at.x + b, top + y + 3.5, Stroke::new(1.0_f32, c));
         }
     }
-    painter.galley(at, galley, Color32::WHITE);
+    if down.iter().flatten().all(|d| (d - first).abs() < 0.01) {
+        painter.galley(pos2(at.x, first), galley, Color32::WHITE);
+        return;
+    }
+    // rows that want different places (a pixel apart, by the rounding): each painted by itself, cut to its line
+    let edge = |i: usize| ((at.y + i as f32 * line) * ppp).round() / ppp;
+    for (i, row_down) in down.iter().enumerate() {
+        let Some(d) = row_down else { continue };
+        let band = Rect::from_min_max(pos2(f32::NEG_INFINITY, edge(i)), pos2(f32::INFINITY, edge(i + 1)));
+        painter.with_clip_rect(band.intersect(painter.clip_rect())).galley(pos2(at.x, *d), galley.clone(), Color32::WHITE);
+    }
 }
 
 /// Draws a laid-out text at the cursor in the box CSS gives it (see `text_height`, `paint_text`).
@@ -147,9 +195,10 @@ pub fn text(ui: &mut Ui, galley: Arc<Galley>) -> Response {
 /// itself begins (for asking it which letter is under the pointer).
 pub fn text_click(ui: &mut Ui, galley: Arc<Galley>) -> (Response, Pos2) {
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, text_height(&galley)), Sense::click());
-    let (line, natural) = lines_of(&galley);
+    let (line, _) = lines_of(&galley);
+    let begins = row_at(&galley, 0, rect.min.y, line, ui.ctx().pixels_per_point()).unwrap_or(rect.min.y);
     paint_text(ui.painter(), rect.min, galley);
-    (resp, pos2(rect.min.x, rect.min.y + (line - natural) / 2.0))
+    (resp, pos2(rect.min.x, begins))
 }
 
 /// The pills' height (.primary, .ctl): the label's line (0.95rem at 1.6), 0.85em above and below, the
@@ -163,16 +212,33 @@ pub fn card<R>(ui: &mut Ui, p: &Pal, s: &Sz, add: impl FnOnce(&mut Ui) -> R) -> 
 
 /// .card, with the name the layout check knows it by ("#join", "#room").
 pub fn card_named<R>(ui: &mut Ui, p: &Pal, s: &Sz, name: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let under = ui.painter().add(Shape::Noop);
+    // A frame's margin is whole pixels. The page's padding is not (22.19 px in a 470 px window), and a
+    // fifth of a pixel decides on which pixel a border inside the card lands: the rest is space inside.
+    let whole = s.pad.floor();
+    let rest = s.pad - whole;
     let out = Frame::new()
         .fill(p.surface)
         .stroke(Stroke::new(1.0_f32, p.line))
         .corner_radius(14)
-        .inner_margin(Margin::same(s.pad.round() as i8))
-        .shadow(Shadow { offset: [0, 4], blur: 12, spread: 0, color: Color32::from_black_alpha(77) })
+        .inner_margin(Margin::same(whole as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            add(ui)
+            ui.add_space(rest);
+            let inner = ui
+                .horizontal(|ui| {
+                    ui.add_space(rest);
+                    ui.vertical(|ui| {
+                        ui.set_width(ui.available_width() - rest);
+                        add(ui)
+                    })
+                    .inner
+                })
+                .inner;
+            ui.add_space(rest);
+            inner
         });
+    ui.painter().set(under, shadow::card(ui.ctx(), out.response.rect, 14.0));
     boxes::mark(name, out.response.rect);
     out.inner
 }
@@ -187,8 +253,10 @@ pub fn primary(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, lab
     if ui.is_rect_visible(rect) {
         let fill = if !enabled { mix(p.seal, 0.6, p.surface) } else if resp.hovered() { p.seal2 } else { p.seal };
         let round = CornerRadius::same(27);
-        ui.painter().add(Shadow { offset: [0, 6], blur: 18, spread: 0, color: alpha(p.seal, 0.28) }.as_shape(rect.shrink2(vec2(12.0, 8.0)), round));
         let rect = if resp.is_pointer_button_down_on() { rect.translate(vec2(0.0, 1.0)) } else { rect };
+        // box-shadow: 0 6px 18px -8px seal 55 % (a disabled button is 60 % there, its glow with it)
+        let glow = alpha(p.seal, if enabled { 0.55 } else { 0.55 * 0.6 });
+        ui.painter().add(shadow::outer(ui.ctx(), rect, rect.height() / 2.0, vec2(0.0, 6.0), 18.0, -8.0, glow));
         ui.painter().rect_filled(rect, round, fill);
         let gap = if icon_src.is_some() { 18.0 + 0.55 * size } else { 0.0 };
         let mut x = rect.center().x - (gap + g.size().x) / 2.0;
@@ -196,7 +264,7 @@ pub fn primary(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, lab
             icon(ui, src, Rect::from_min_size(pos2(x, rect.center().y - 9.0), vec2(18.0, 18.0)), p.seal_ink);
             x += gap;
         }
-        ui.painter().galley(pos2(x, rect.center().y - g.size().y / 2.0), g, p.seal_ink);
+        ui.painter().galley(pos2(x, mid16(ui.ctx(), rect.center().y, &g)), g, p.seal_ink);
     }
     resp
 }
@@ -236,7 +304,7 @@ pub fn ctl(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, label: 
         if let Some(src) = icon_src {
             icon(ui, src, Rect::from_min_size(pos2(x, rect.center().y - 9.0), vec2(18.0, 18.0)), color);
         }
-        ui.painter().galley(pos2(x + gap, rect.center().y - g.size().y / 2.0), g, color);
+        ui.painter().galley(pos2(x + gap, mid16(ui.ctx(), rect.center().y, &g)), g, color);
     }
     resp
 }
@@ -288,6 +356,7 @@ pub fn field_with(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut String,
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), INPUT), Sense::hover());
     boxes::mark("input", rect);
     ui.painter().rect_filled(rect, 4, p.surface2);
+    ui.painter().add(shadow::well(ui.ctx(), rect, 4.0));
     ui.painter().rect_stroke(rect, 4, Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
     let row = ui.fonts(|f| f.row_height(&theme::sans(16.0)));
     let inner = Rect::from_min_max(pos2(rect.min.x + 13.0, rect.center().y - row / 2.0), pos2(rect.max.x - 13.0, rect.center().y + row / 2.0));
@@ -323,6 +392,7 @@ pub fn link_field(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &str) {
     let mut shown: &str = value;
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), INPUT), Sense::hover());
     ui.painter().rect_filled(rect, 4, p.surface2);
+    ui.painter().add(shadow::well(ui.ctx(), rect, 4.0));
     ui.painter().rect_stroke(rect, 4, Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
     let row = ui.fonts(|f| f.row_height(&theme::mono(14.0)));
     let inner = Rect::from_min_max(pos2(rect.min.x + 13.0, rect.center().y - row / 2.0), pos2(rect.max.x - 13.0, rect.center().y + row / 2.0));
@@ -426,7 +496,7 @@ pub fn menu_item(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, warn: bool) -> Respo
     }
     let color = if warn { p.warn } else if resp.hovered() { p.ink } else { p.ink2 };
     let g = theme::line(ui, label, theme::mono(s.small), color, 0.0);
-    ui.painter().galley(pos2(rect.min.x + 0.8 * s.small, rect.center().y - g.size().y / 2.0), g, color);
+    ui.painter().galley(pos2(rect.min.x + 0.8 * s.small, mid16(ui.ctx(), rect.center().y, &g)), g, color);
     resp
 }
 
@@ -473,7 +543,7 @@ impl Badge {
             let size = b.size();
             let rect = Rect::from_min_size(pos2(x, left_center.y - size.y / 2.0), size);
             ui.painter().rect_filled(rect, 5, b.bg);
-            ui.painter().galley(pos2(rect.min.x + 5.76, rect.center().y - b.galley.size().y / 2.0), b.galley.clone(), Color32::WHITE);
+            ui.painter().galley(pos2(rect.min.x + 5.76, mid16(ui.ctx(), rect.center().y, &b.galley)), b.galley.clone(), Color32::WHITE);
             x += size.x + 4.0;
         }
     }
@@ -557,13 +627,14 @@ pub fn picker(ui: &mut Ui, p: &Pal, s: &Sz, id: &str, entries: &[String], select
     ui.painter().rect_stroke(rect, CornerRadius::same(255), Stroke::new(1.0_f32, if resp.hovered() || open { p.muted } else { p.control }), StrokeKind::Inside);
     let room = rect.width() - 0.95 * s.small - 2.4 * s.small;
     let g = clipped(ui, shown, theme::mono(s.small), p.ink, 0.04 * s.small, room);
-    ui.painter().galley(pos2(rect.min.x + 0.95 * s.small, rect.center().y - g.size().y / 2.0), g, p.ink);
+    ui.painter().galley(pos2(rect.min.x + 0.95 * s.small, mid16(ui.ctx(), rect.center().y, &g)), g, p.ink);
     chevron(ui, pos2(rect.max.x - 0.95 * s.small - 6.0, rect.center().y), p.ink2, open);
     if resp.clicked() {
         ui.memory_mut(|m| m.toggle_popup(popup));
     }
     let mut picked = None;
     egui::popup_below_widget(ui, popup, &resp, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+        list_shadow(ui, popup);
         ui.set_min_width(rect.width() - 14.0);
         for (i, e) in entries.iter().enumerate() {
             let g = clipped(ui, e, theme::mono(s.small), if i == selected { Color32::WHITE } else { p.ink }, 0.04 * s.small, rect.width() - 40.0);
@@ -573,7 +644,7 @@ pub fn picker(ui: &mut Ui, p: &Pal, s: &Sz, id: &str, entries: &[String], select
             } else if r.hovered() {
                 ui.painter().rect_filled(row, 8, mix(p.ink, 0.07, p.surface));
             }
-            ui.painter().galley(pos2(row.min.x + 10.0, row.center().y - g.size().y / 2.0), g, p.ink);
+            ui.painter().galley(pos2(row.min.x + 10.0, mid16(ui.ctx(), row.center().y, &g)), g, p.ink);
             if r.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 picked = Some(i);
                 ui.memory_mut(|m| m.close_popup());
@@ -581,6 +652,15 @@ pub fn picker(ui: &mut Ui, p: &Pal, s: &Sz, id: &str, entries: &[String], select
         }
     });
     picked
+}
+
+/// The shadow of a drop-down list, from inside it: around where the list stood in the frame before (a
+/// list is one frame old before it has one, which nobody sees). It lies outside the list only, so it may be
+/// painted after it.
+pub fn list_shadow(ui: &Ui, popup: egui::Id) {
+    if let Some(rect) = ui.ctx().memory(|m| m.area_rect(popup)) {
+        ui.painter().with_clip_rect(Rect::EVERYTHING).add(shadow::list(ui.ctx(), rect, 12.0));
+    }
 }
 
 /// One line that ends in "…" when it is wider than `width`.
@@ -789,16 +869,16 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
     }
     let speaking = row.speaking && !row.muted;
     if speaking {
-        // .person.speaking: the whole row's frame lights up (0 0 18px -2px, and a 1 px ring outside the border)
-        ui.painter().add(Shadow { offset: [0, 0], blur: 18, spread: 0, color: alpha(p.seal, 0.45) }.as_shape(rect.shrink(2.0), 8));
+        // .person.speaking: the whole row's frame lights up: 0 0 18px -2px seal 45 % around it
+        ui.painter().add(shadow::outer(ui.ctx(), rect, 8.0, Vec2::ZERO, 18.0, -2.0, alpha(p.seal, 0.45)));
     }
     ui.painter().rect_filled(rect, 8, p.surface2);
     if speaking {
+        // inset 0 0 14px -6px seal 50 %: a little of the light falls inwards, from inside the border
+        ui.painter().add(shadow::inset(ui.ctx(), rect.shrink(1.0), 7.0, Vec2::ZERO, 14.0, -6.0, alpha(p.seal, 0.50)));
+        // 0 0 0 1px seal 55 %: a ring outside the border, and the border itself in the seal's colour
         ui.painter().rect_stroke(rect, 9, Stroke::new(1.0_f32, alpha(p.seal, 0.55)), StrokeKind::Outside);
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.0_f32, p.seal), StrokeKind::Inside);
-        // inset 0 0 14px -6px: a little of the light falls inwards
-        ui.painter().rect_stroke(rect.shrink(1.0), 7, Stroke::new(2.0_f32, alpha(p.seal, 0.10)), StrokeKind::Inside);
-        ui.painter().rect_stroke(rect.shrink(3.0), 5, Stroke::new(3.0_f32, alpha(p.seal, 0.04)), StrokeKind::Inside);
     } else {
         ui.painter().rect_stroke(rect, 8, Stroke::new(1.0_f32, mix(p.line, 0.6, p.surface2)), StrokeKind::Inside);
     }
@@ -841,7 +921,7 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
     if row.muted {
         let st = theme::line(ui, "muted", theme::mono(s.small), p.warn, 0.0);
         boxes::mark(".pstate", Rect::from_center_size(pos2(right - st.size().x / 2.0, rect.center().y), vec2(st.size().x, s.small * 1.6)));
-        ui.painter().galley(pos2(right - st.size().x, rect.center().y - st.size().y / 2.0), st.clone(), p.warn);
+        ui.painter().galley(pos2(right - st.size().x, mid(ui.ctx(), rect.center().y, s.small * 1.6, &st)), st.clone(), p.warn);
         right -= st.size().x;
     }
     right -= 10.0;
@@ -849,7 +929,7 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
     let you = if row.me { Some(theme::line(ui, " (you)", theme::sans(s.body), p.muted, 0.0)) } else { None };
     let you_w = you.as_ref().map(|g| g.size().x).unwrap_or(0.0);
     let g = clipped(ui, row.name, theme::sans(s.body), p.ink, 0.0, (right - x - you_w).max(20.0));
-    let y = rect.center().y - g.size().y / 2.0;
+    let y = mid16(ui.ctx(), rect.center().y, &g);
     let after = x + g.size().x;
     ui.painter().galley(pos2(x, y), g, p.ink);
     if let Some(you) = you {

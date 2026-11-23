@@ -91,7 +91,8 @@ pub fn sz(width: f32) -> Sz {
     Sz {
         body: (14.4 + 0.25 * vw).clamp(15.2, 16.8),
         small: (11.84 + 0.2 * vw).clamp(12.48, 13.76),
-        pad: (12.8 + 2.0 * vw).clamp(20.0, 28.0),
+        // clamp(1.25rem, .8rem + 2vw, 1.75rem), in the 64ths of a pixel a browser lays out in
+        pad: ((12.8 + 2.0 * vw).clamp(20.0, 28.0) * 64.0).floor() / 64.0,
         narrow: width <= 400.0,
     }
 }
@@ -169,14 +170,8 @@ pub fn fonts() -> FontDefinitions {
     let mut sans = vec!["carlito".to_owned()];
     let mut bold = vec!["carlito-bold".to_owned()];
     if let Some(dir) = std::env::var_os("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")) {
-        // the system's own file: its letters go where a browser on Windows sets them (see `browser_shift`)
-        let system = |bytes: Vec<u8>| {
-            let down = browser_shift(&bytes);
-            if down != 0.0 {
-                log::info!("Calibri: its letters {:.3} of their size lower, onto a browser's baseline", down);
-            }
-            FontData::from_owned(bytes).tweak(egui::FontTweak { y_offset_factor: down, ..Default::default() })
-        };
+        // the system's own file, with the heights a browser on Windows reads from it (see `as_a_browser_reads_it`)
+        let system = |bytes: Vec<u8>| FontData::from_owned(as_a_browser_reads_it(bytes));
         if let Ok(bytes) = std::fs::read(dir.join("calibri.ttf")) {
             add("calibri", system(bytes));
             sans.insert(0, "calibri".to_owned());
@@ -197,19 +192,19 @@ pub fn fonts() -> FontDefinitions {
     f
 }
 
-/// How far down a font's letters must move, as a share of the font size, to stand where a browser on
-/// Windows sets them in the same line box. 0 for the fonts that come with the app.
+/// A font file with the heights a browser on Windows takes for it written where the text layout here
+/// reads them, so that both set its letters on the same baseline in the same line box.
 ///
-/// A font file states its heights more than once. The text layout here reads the "hhea" table (or the
-/// "typo" numbers where the font asks for them); a browser on Windows takes the "win" numbers instead
-/// (or likewise the "typo" ones). Carlito's hhea and win numbers are the same, so on Linux the two
-/// agree, measured to the pixel. Calibri is said to carry the smaller typo numbers in its hhea table
-/// (ascent 0.75 of the size instead of 0.95): then its letters would sit a fifth of their size too high
-/// here. This works the difference out from the file itself, whatever it holds.
-fn browser_shift(font: &[u8]) -> f32 {
-    let u16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|v| u16::from_be_bytes([v[0], v[1]]) as f32);
-    let i16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|v| i16::from_be_bytes([v[0], v[1]]) as f32);
-    let table = |tag: &[u8; 4]| -> Option<&[u8]> {
+/// A font file states its heights more than once. The layout here reads the "hhea" table (or the "typo"
+/// numbers where the font asks for them); a browser on Windows takes the "win" numbers instead (or
+/// likewise the "typo" ones). Carlito's hhea and win numbers are the same, so the two agree, measured to
+/// the pixel. Calibri is said to carry the smaller typo numbers in its hhea table (ascent 0.75 of the size
+/// instead of 0.95, and a gap between lines): its letters would sit a fifth of their size too high here.
+/// So the win numbers are written into the copy's hhea table, and no gap. A file that asks for its typo
+/// numbers, or that cannot be read, is left as it is.
+fn as_a_browser_reads_it(mut font: Vec<u8>) -> Vec<u8> {
+    let u16_at = |b: &[u8], at: usize| b.get(at..at + 2).map(|v| u16::from_be_bytes([v[0], v[1]]));
+    let table = |font: &[u8], tag: &[u8; 4]| -> Option<(usize, usize)> {
         let count = u16_at(font, 4)? as usize;
         (0..count).find_map(|i| {
             let entry = font.get(12 + 16 * i..28 + 16 * i)?;
@@ -218,22 +213,29 @@ fn browser_shift(font: &[u8]) -> f32 {
             }
             let at = u32::from_be_bytes([entry[8], entry[9], entry[10], entry[11]]) as usize;
             let len = u32::from_be_bytes([entry[12], entry[13], entry[14], entry[15]]) as usize;
-            font.get(at..at.checked_add(len)?)
+            font.get(at..at.checked_add(len)?).map(|_| (at, len))
         })
     };
-    let shift = || -> Option<f32> {
-        let (head, hhea, os2) = (table(b"head")?, table(b"hhea")?, table(b"OS/2")?);
-        let size = u16_at(head, 18)?;
-        let (h_up, h_down, h_gap) = (i16_at(hhea, 4)?, -i16_at(hhea, 6)?, i16_at(hhea, 8)?);
-        let (t_up, t_down, t_gap) = (i16_at(os2, 68)?, -i16_at(os2, 70)?, i16_at(os2, 72)?);
-        let (w_up, w_down) = (u16_at(os2, 74)?, u16_at(os2, 76)?);
-        let typo = (u16_at(os2, 62)? as u32) & 0x80 != 0; // the font asks for its typo numbers
-        // the row and the baseline in it as the layout here has them, and the browser's letter box
-        let (row, up) = if typo || h_up == 0.0 { (t_up + t_down + t_gap, t_up) } else { (h_up + h_down + h_gap, h_up) };
-        let (b_up, b_down) = if typo { (t_up, t_down) } else { (w_up, w_down) };
-        (size > 0.0).then(|| ((row - (b_up + b_down)) / 2.0 + b_up - up) / size)
+    let heights = || -> Option<(usize, [i16; 3])> {
+        let (hhea, hhea_len) = table(&font, b"hhea")?;
+        let (os2, os2_len) = table(&font, b"OS/2")?;
+        if hhea_len < 10 || os2_len < 78 {
+            return None;
+        }
+        let typo = u16_at(&font, os2 + 62)? & 0x80 != 0; // the font asks for its typo numbers
+        let (up, down) = (u16_at(&font, os2 + 74)?, u16_at(&font, os2 + 76)?);
+        (!typo && up > 0 && up < 0x7fff && down < 0x7fff).then_some((hhea, [up as i16, -(down as i16), 0]))
     };
-    shift().filter(|s| s.abs() < 0.5).unwrap_or(0.0)
+    if let Some((hhea, numbers)) = heights() {
+        let was: Vec<i16> = (0..3).map(|i| i16::from_be_bytes([font[hhea + 4 + 2 * i], font[hhea + 5 + 2 * i]])).collect();
+        if was != numbers {
+            log::info!("the system's font: heights {was:?} read as a browser reads them, {numbers:?}");
+        }
+        for (i, v) in numbers.iter().enumerate() {
+            font[hhea + 4 + 2 * i..hhea + 6 + 2 * i].copy_from_slice(&v.to_be_bytes());
+        }
+    }
+    font
 }
 
 /// egui's own parts (the pop-up lists, the text cursor and selection) in the page's colours, for the
@@ -247,7 +249,7 @@ pub fn apply(ctx: &egui::Context) {
         v.window_stroke = egui::Stroke::new(1.0_f32, p.line);
         v.window_corner_radius = egui::CornerRadius::same(12);
         v.menu_corner_radius = egui::CornerRadius::same(12);
-        v.popup_shadow = egui::Shadow { offset: [0, 14], blur: 34, spread: 0, color: Color32::from_black_alpha(122) };
+        v.popup_shadow = egui::Shadow::NONE; // the lists paint the page's own two shadows (shadow::list)
         v.selection.bg_fill = alpha(p.seal, 0.35);
         v.selection.stroke = egui::Stroke::new(1.0_f32, p.ink);
         v.text_cursor.stroke = egui::Stroke::new(1.5_f32, p.ink);
@@ -265,14 +267,15 @@ pub fn apply(ctx: &egui::Context) {
 mod tests {
     use super::*;
 
-    /// The fonts that come with the app need no shift; a copy of Carlito with the heights Calibri is
-    /// said to have in its hhea table (0.75 up, 0.25 down, a gap of 0.22) needs its letters 0.202 lower.
+    /// The fonts that come with the app stay as they are; a copy of Carlito with the heights Calibri is
+    /// said to have in its hhea table (0.75 up, 0.25 down, a gap of 0.22) gets Carlito's own back.
     #[test]
     fn letters_on_the_browsers_baseline() {
         let carlito: &[u8] = include_bytes!("../../assets/fonts/Carlito-Regular.ttf");
-        assert_eq!(browser_shift(carlito), 0.0);
-        assert_eq!(browser_shift(include_bytes!("../../assets/fonts/Inconsolata-Regular.ttf")), 0.0);
-        assert_eq!(browser_shift(b"not a font"), 0.0);
+        assert_eq!(as_a_browser_reads_it(carlito.to_vec()), carlito);
+        let inconsolata: &[u8] = include_bytes!("../../assets/fonts/Inconsolata-Regular.ttf");
+        assert_eq!(as_a_browser_reads_it(inconsolata.to_vec()), inconsolata); // it asks for its typo numbers
+        assert_eq!(as_a_browser_reads_it(b"not a font".to_vec()), b"not a font");
         let mut like_calibri = carlito.to_vec();
         let count = u16::from_be_bytes([carlito[4], carlito[5]]) as usize;
         let hhea = (0..count).map(|i| &carlito[12 + 16 * i..28 + 16 * i]).find(|e| &e[..4] == b"hhea").expect("no hhea table");
@@ -280,7 +283,7 @@ mod tests {
         for (i, v) in [1536i16, -512, 452].iter().enumerate() {
             like_calibri[at + 4 + 2 * i..at + 6 + 2 * i].copy_from_slice(&v.to_be_bytes());
         }
-        let down = browser_shift(&like_calibri);
-        assert!((down - 414.0 / 2048.0).abs() < 1e-4, "{down}");
+        assert_ne!(like_calibri, carlito);
+        assert_eq!(as_a_browser_reads_it(like_calibri), carlito);
     }
 }

@@ -40,6 +40,7 @@ const boxes = (p, sels) => p.evaluate((sels) => {
   let p = await ctx.newPage();
   await p.goto(SITE, { waitUntil: 'networkidle' });
   const save = async (name) => {
+    await p.mouse.move(1, 1); await p.waitForTimeout(250);   // nothing under the pointer: no part in its hover colours
     fs.writeFileSync(`${OUT}/web-${name}.json`, JSON.stringify(await boxes(p, PARTS[name]), null, 1));
     await p.screenshot({ path: `${OUT}/web-${name}.png`, fullPage: true });
   };
