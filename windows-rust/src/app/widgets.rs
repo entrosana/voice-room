@@ -813,7 +813,7 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
 
     // from the right: the moderator's buttons, then "muted", then the name takes what is left
     let mut clicked = None;
-    let mut right = rect.max.x - 12.0;
+    let mut right = rect.max.x - 1.0 - 12.0; // the row's border, its padding
     let font = theme::mono(11.52);
     let mut pill = |ui: &mut Ui, label: &str, warn: bool, what: RowClick, right: &mut f32| {
         let color = if warn { p.warn } else { p.ink2 };
@@ -840,6 +840,7 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
     right -= 10.0; // the grid's gap before the buttons' column
     if row.muted {
         let st = theme::line(ui, "muted", theme::mono(s.small), p.warn, 0.0);
+        boxes::mark(".pstate", Rect::from_center_size(pos2(right - st.size().x / 2.0, rect.center().y), vec2(st.size().x, s.small * 1.6)));
         ui.painter().galley(pos2(right - st.size().x, rect.center().y - st.size().y / 2.0), st.clone(), p.warn);
         right -= st.size().x;
     }

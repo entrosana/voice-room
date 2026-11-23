@@ -122,7 +122,6 @@ pub struct App {
     logo: LogoLive,
     look: u64,
     was_in_room: bool,
-    copied: Option<Instant>,
     started: Instant,
     hooks: Hooks,
     shot_asked: bool,
@@ -179,7 +178,6 @@ impl App {
             logo: LogoLive::default(),
             look: 0,
             was_in_room: false,
-            copied: None,
             started: Instant::now(),
             hooks,
             shot_asked: false,
@@ -724,9 +722,9 @@ impl App {
                     let r = widgets::text(ui, theme::para(ui, note, theme::sans(s.small), p.muted, 0.0, ui.available_width(), 1.6));
                     boxes::mark("#roomNote", r.rect);
                 }
-                if let Some(link) = self.room(st).map(|r| r.link.clone()).filter(|l| !l.is_empty()) {
+                if let Some((link, name)) = self.room(st).map(|r| (r.link.clone(), r.name.clone())).filter(|(l, _)| !l.is_empty()) {
                     ui.add_space(8.8);
-                    self.copy_link(ui, p, s, &link);
+                    self.copy_link(ui, p, s, &link, &name, false);
                     ui.add_space(under_inline(s));
                 }
                 ui.add_space(17.6);
@@ -1026,12 +1024,14 @@ impl App {
         });
     }
 
-    fn copy_link(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, link: &str) {
-        let fresh = self.copied.map(|t| t.elapsed().as_secs_f32() < 2.0).unwrap_or(false);
-        if widgets::link(ui, p, s, if fresh { "Link copied" } else { "Copy link to this room" }).clicked() {
+    /// "Copy link to this room": the link goes to the clipboard and the card's message line says so, as
+    /// the page's does (under the Join button, or in the room).
+    fn copy_link(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, link: &str, room: &str, in_room: bool) {
+        if widgets::link(ui, p, s, "Copy link to this room").clicked() {
             ui.ctx().copy_text(link.to_string());
-            self.copied = Some(Instant::now());
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs(2));
+            let said = format!("Link to {room} copied.");
+            self.name_missing = false; // the line's newest word wins
+            self.send(if in_room { Cmd::RoomNote(said) } else { Cmd::JoinNote(said) });
         }
     }
 
@@ -1161,7 +1161,7 @@ impl App {
                 // the page's link is an inline block on a line of the card's own text size: that line's
                 // height, not the link's margin of -4 px, decides how far below the head it sits
                 ui.add_space(1.05 * (s.body - s.small));
-                self.copy_link(ui, p, s, &st.room_link);
+                self.copy_link(ui, p, s, &st.room_link, &st.room_name, true);
                 ui.add_space(14.0);
             }
             self.options(ui, p, s, st);
@@ -1247,6 +1247,15 @@ impl App {
                 msg(ui, p, s, &st.room_msg, true);
             } else {
                 msg(ui, p, s, &st.room_info, false);
+            }
+            // #micRetry: in the room without a microphone, one click looks for it again (no rejoin)
+            if st.mic_retry {
+                ui.add_space(10.0);
+                let r = widgets::small_ctl(ui, p, s, "Enable microphone", false);
+                boxes::mark("#micRetry", r.rect);
+                if r.clicked() {
+                    self.send(Cmd::MicRetry);
+                }
             }
         });
     }

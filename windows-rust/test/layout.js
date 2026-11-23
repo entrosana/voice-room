@@ -1,7 +1,8 @@
-// Where the page puts its parts, at the app's window size: the boxes of the join card, the room card, the open
-// Options, the individual login, the account card and the private room's card as the browser lays them out
-// (getBoundingClientRect), written as JSON for layoutcmp.py to lay beside the native window's own boxes
-// (VOICEROOM_BOXES). Bench only (test/bench), never the live site.
+// Where the page puts its parts, at the app's window size: the boxes of the join card (also with "Link to
+// ... copied." under the button), the room card (also joined without a microphone: the red line and
+// "Enable microphone"), the open Options, the individual login, the account card and the private room's card
+// as the browser lays them out (getBoundingClientRect), written as JSON for layoutcmp.py to lay beside the
+// native window's own boxes (VOICEROOM_BOXES). Bench only (test/bench), never the live site.
 //   OUT=dir [LOOK=dark|light] [W=470 H=880] node layout.js      writes web-<state>.json and web-<state>.png
 const { chromium } = require('playwright');
 const fs = require('fs');
@@ -16,6 +17,8 @@ const PARTS = {
   login: ['#login', '#login h2', '#loginForm > label:not(.check)', '#loginForm > input', '#loginForm .check', '#loginForm .primary', '#loginForm .occ', '#loginCancel'],
   account: ['#account', '#account h2', '#accountForm > label', '#accountForm > input', '#accountForm .occ', '#accountForm .primary', '#accountCancel'],
   private: ['#private', '#private h2', '#private > .occ', '#privForm > label:not(.check)', '#privForm > input', '#privForm .occ', '#privForm .check', '#privSave', '#privCancel'],
+  copied: ['#join', '#roomLinkBtn', '#joinBtn', '#joinMsg', '.getapp'],
+  nomic: ['#room', '.person', '.pstate', '#muteBtn', '#leaveBtn', '#roomMsg', '#micRetry'],
 };
 const boxes = (p, sels) => p.evaluate((sels) => {
   const out = [];
@@ -24,7 +27,7 @@ const boxes = (p, sels) => p.evaluate((sels) => {
     for (const e of document.querySelectorAll(sel)) {
       if (e.offsetParent === null && getComputedStyle(e).position !== 'fixed') continue;   // not shown
       const r = e.getBoundingClientRect();
-      out.push({ sel, i: i++, x: r.left, y: r.top + window.scrollY, w: r.width, h: r.height, text: (e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 40) });
+      out.push({ sel, i: i++, x: r.left, y: r.top + window.scrollY, w: r.width, h: r.height, text: (e.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 160) });
     }
   }
   return out;
@@ -33,14 +36,17 @@ const boxes = (p, sels) => p.evaluate((sels) => {
   fs.mkdirSync(OUT, { recursive: true });
   const b = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
   const ctx = await b.newContext({ viewport: { width: W, height: H }, colorScheme: process.env.LOOK === 'light' ? 'light' : 'dark' });
-  await ctx.grantPermissions(['microphone'], { origin: 'http://localhost:8790' });
-  const p = await ctx.newPage();
+  await ctx.grantPermissions(['microphone', 'clipboard-read', 'clipboard-write'], { origin: 'http://localhost:8790' });
+  let p = await ctx.newPage();
   await p.goto(SITE, { waitUntil: 'networkidle' });
   const save = async (name) => {
     fs.writeFileSync(`${OUT}/web-${name}.json`, JSON.stringify(await boxes(p, PARTS[name]), null, 1));
     await p.screenshot({ path: `${OUT}/web-${name}.png`, fullPage: true });
   };
   await save('join');
+  // "Copy link to this room": the line under the Join button says which room's link was copied
+  await p.click('#roomLinkBtn'); await p.waitForTimeout(400);
+  await save('copied');
   await p.fill('#name', 'Layout'); await p.fill('#password', 'mainpass'); await p.click('#joinBtn');
   await p.waitForFunction(() => document.getElementById('status').classList.contains('ok'), null, { timeout: 30000 });
   await p.waitForTimeout(1500);
@@ -64,5 +70,18 @@ const boxes = (p, sels) => p.evaluate((sels) => {
   await menu('Your private room'); await p.waitForSelector('#private:not([hidden])'); await p.waitForTimeout(800);
   await save('private');
   await b.close();
-  console.log('the page\'s boxes: ' + OUT + '/web-{join,room,options,login,account,private}.json');
+  // a computer without a microphone: the page lets you in to listen, says so and offers "Enable microphone"
+  const b2 = await chromium.launch({ headless: true, args: ['--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
+  const ctx2 = await b2.newContext({ viewport: { width: W, height: H }, colorScheme: process.env.LOOK === 'light' ? 'light' : 'dark' });
+  await ctx2.grantPermissions(['microphone'], { origin: 'http://localhost:8790' });
+  p = await ctx2.newPage();
+  await p.goto(SITE, { waitUntil: 'networkidle' });
+  await p.fill('#name', 'Layout'); await p.fill('#password', 'mainpass'); await p.click('#joinBtn');
+  await p.waitForFunction(() => document.getElementById('status').classList.contains('ok'), null, { timeout: 30000 });
+  await p.waitForSelector('#micRetry:not([hidden])', { timeout: 15000 });
+  await p.waitForTimeout(1000);
+  await save('nomic');
+  await p.click('#leaveBtn'); await p.waitForTimeout(500);
+  await b2.close();
+  console.log('the page\'s boxes: ' + OUT + '/web-{join,copied,room,options,login,account,private,nomic}.json');
 })().catch((e) => { console.log('ERR', e.message.split('\n')[0]); process.exit(1); });

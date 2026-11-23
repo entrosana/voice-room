@@ -40,9 +40,10 @@ const NAME_LOGIN: &str = "That name belongs to an individual login. Log in with 
 const NAME_USED: &str = "Someone already uses that name right now. Choose another one.";
 const NAME_ROOM: &str = "That name belongs to a room. Choose another one.";
 const ROOM_GONE: &str = "That room is closed or no longer exists.";
-const MIC_NOT_FOUND: &str = "No microphone found. Plug one in (or switch it on in your system settings), then join again.";
-const MIC_FAILED: &str = "The microphone could not start.";
+const MIC_NOT_FOUND: &str = "No microphone found. Plug one in (or switch it on in your system settings), then click Enable microphone.";
+const MIC_FAILED: &str = "The microphone could not start. Click Enable microphone to try again.";
 const MIC_BACK: &str = "That microphone didn't work, so you're still on the one before.";
+const MIC_LOST: &str = "That microphone didn't work. Choose another one.";
 const LEFT: &str = "You left the room.";
 const REMOVED: &str = "You were removed from the room.";
 const LOST: &str = "Connection lost.";
@@ -140,8 +141,11 @@ pub struct State {
     pub mic: Option<String>,
     /// The red line in the room: whose audio can't be decrypted, microphone trouble.
     pub room_msg: String,
-    /// The same line in its quiet colour: what the site answered to a mute or a removal.
+    /// The same line in its quiet colour: what the site answered to a mute or a removal, a copied link.
     pub room_info: String,
+    /// "Enable microphone" is offered under that line: you are in the room and hear the others, but no
+    /// microphone of yours is sent (none found, or it would not start).
+    pub mic_retry: bool,
     /// The bitrate the microphone is sent at right now, and whether that is the chosen quality's lower
     /// rate because the media server rates this connection weak (the page's "degraded").
     pub sending: u64,
@@ -208,6 +212,8 @@ pub enum Cmd {
     Leave,
     Mute(bool),
     Mic(Option<String>),
+    /// "Enable microphone": in a room without a microphone, look for one again.
+    MicRetry,
     NoiseSuppression(Ns),
     /// The volume slider, 0 to 100 (50: the others as they arrive).
     Volume(u32),
@@ -226,6 +232,10 @@ pub enum Cmd {
     ClearCardMsg,
     /// Another room was picked: what stood under the Join button is old.
     ClearJoinMsg,
+    /// The window's own word for the line under the Join button ("Link to ... copied.").
+    JoinNote(String),
+    /// The same for the line in the room.
+    RoomNote(String),
     /// "Tell me when someone joins", from the window's switch or the icon's menu.
     Notify(bool),
     /// The owner dashboard: read it.
@@ -246,6 +256,9 @@ pub struct Config {
     pub test_tone: bool,
     /// Pictures of the microphone list on a machine without microphones: made-up names (with the test tone only).
     pub fake_mics: Vec<String>,
+    /// Bench tests (with the test tone only): the first so many tries find no microphone, as on a computer
+    /// where one is plugged in after joining.
+    pub test_no_mic: u32,
     pub mic: Option<String>,
     pub noise_suppression: Ns,
     pub volume: u32,
@@ -502,9 +515,13 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     audio::set_volume(v);
                 }
                 Some(Cmd::Bitrate(b)) => prefs.bitrate = b,
-                Some(Cmd::Leave) | Some(Cmd::Mute(_)) | Some(Cmd::Moderate { .. }) => {}
+                Some(Cmd::Leave) | Some(Cmd::Mute(_)) | Some(Cmd::MicRetry) | Some(Cmd::RoomNote(_)) | Some(Cmd::Moderate { .. }) => {}
                 Some(Cmd::ClearCardMsg) => card(&st, "", false),
                 Some(Cmd::ClearJoinMsg) => set(&st, |s| s.join_msg.clear()),
+                Some(Cmd::JoinNote(text)) => set(&st, |s| {
+                    s.join_msg = text;
+                    s.join_err = false;
+                }),
                 Some(other) => {
                     account(&site, &st, other).await;
                     refresh(&site, &st).await;
@@ -884,29 +901,16 @@ fn list_mics(st: &Shared) {
     }
 }
 
-/// The sound devices for a room: the chosen microphone, echo cancellation and gain control on,
-/// noise suppression as chosen. WebRTC then captures and plays by itself.
-fn open_audio(st: &Shared, prefs: &Prefs) -> Result<PlatformAudio, String> {
-    let audio = PlatformAudio::new().map_err(|e| {
-        log::warn!("no sound devices: {e:?}");
-        MIC_NOT_FOUND.to_string()
-    })?;
-    let devices: Vec<_> = audio.recording_devices().collect();
-    if devices.is_empty() {
-        return Err(MIC_NOT_FOUND.to_string());
-    }
-    set(st, |s| s.mics = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect());
-    let chosen = st.lock().ok().and_then(|s| s.mic.clone());
-    if let Some(id) = chosen {
-        match devices.iter().find(|d| d.id.as_str() == id) {
-            Some(d) => {
-                if let Err(e) = audio.set_recording_device(&d.id) {
-                    log::warn!("microphone {}: {e:?}", d.name);
-                }
-            }
-            None => set(st, |s| s.mic = None), // it is gone: the system's default
+/// The sound devices for a room: echo cancellation and gain control on, noise suppression as chosen.
+/// WebRTC then captures and plays by itself. None: this computer has no sound device at all right now.
+fn open_audio(prefs: &Prefs) -> Option<PlatformAudio> {
+    let audio = match PlatformAudio::new() {
+        Ok(a) => a,
+        Err(e) => {
+            log::warn!("no sound devices: {e:?}");
+            return None;
         }
-    }
+    };
     let mut ap = AudioProcessingOptions::default();
     ap.echo_cancellation = true;
     ap.auto_gain_control = true;
@@ -922,7 +926,106 @@ fn open_audio(st: &Shared, prefs: &Prefs) -> Result<PlatformAudio, String> {
         audio.active_agc_type(),
         audio.active_ns_type()
     );
-    Ok(audio)
+    Some(audio)
+}
+
+/// The microphones as they are now, for the list in Options (looked at every few seconds in a room).
+fn relist_mics(audio: &PlatformAudio, st: &Shared) {
+    let mics: Vec<(String, String)> = audio.recording_devices().map(|d| (d.id.as_str().to_string(), d.name)).collect();
+    let changed = st.lock().map(|s| s.mics != mics).unwrap_or(false);
+    if changed {
+        log::info!("microphones now: {}", mics.iter().map(|m| m.1.as_str()).collect::<Vec<_>>().join(" | "));
+        set(st, |s| s.mics = mics);
+    }
+}
+
+/// The microphone a room records from: the chosen one, else the system's default. False: there is none.
+fn choose_mic(audio: &PlatformAudio, st: &Shared) -> bool {
+    let devices: Vec<_> = audio.recording_devices().collect();
+    set(st, |s| s.mics = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect());
+    if devices.is_empty() {
+        return false;
+    }
+    let chosen = st.lock().ok().and_then(|s| s.mic.clone());
+    if let Some(id) = chosen {
+        match devices.iter().find(|d| d.id.as_str() == id) {
+            Some(d) => {
+                if let Err(e) = audio.set_recording_device(&d.id) {
+                    log::warn!("microphone {}: {e:?}", d.name);
+                }
+            }
+            None => set(st, |s| s.mic = None), // it is gone: the system's default
+        }
+    }
+    true
+}
+
+/// Another microphone while it is being sent. The engine closes the old one before it opens the new one,
+/// so when the new one does not work the old one is opened again, as the page does: its two sentences
+/// say which of the two you are left with.
+fn switch_mic(audio: &PlatformAudio, to: Option<&str>, before: Option<&str>) -> Result<(), &'static str> {
+    let devices: Vec<_> = audio.recording_devices().collect();
+    let find = |id: Option<&str>| devices.iter().find(|d| Some(d.id.as_str()) == id || (id.is_none() && d.index == 0));
+    let was_on = audio.is_recording_initialized();
+    match find(to).map(|d| audio.switch_recording_device(&d.id)) {
+        Some(Ok(())) => return Ok(()),
+        other => log::warn!("microphone switch: {other:?}"),
+    }
+    // still recording: the old one was never closed (the new one was gone before anything was touched)
+    let back = (was_on && audio.is_recording_initialized())
+        || find(before).is_some_and(|d| audio.set_recording_device(&d.id).is_ok() && (!was_on || audio.start_recording().is_ok()));
+    Err(if back { MIC_BACK } else { MIC_LOST })
+}
+
+/// What a try at the microphone needs besides the room.
+struct MicNeeds<'a> {
+    cfg: &'a Config,
+    st: &'a Shared,
+    sound: &'a Arc<Sound>,
+    stop: &'a Arc<AtomicBool>,
+    red: bool,
+    e2ee: bool,
+}
+
+/// This room's microphone: found, opened and published. Or the page's sentence for why not; the room
+/// is heard all the same, and "Enable microphone" (or "Unmute") tries again without rejoining.
+async fn start_mic(
+    needs: &MicNeeds<'_>,
+    room: &Room,
+    audio: &mut Option<PlatformAudio>,
+    prefs: &Prefs,
+    tries: &mut u32,
+) -> Result<LocalAudioTrack, &'static str> {
+    *tries += 1;
+    let mut tone_source = None;
+    let track = if needs.cfg.test_tone {
+        if *tries <= needs.cfg.test_no_mic {
+            log::info!("test: no microphone found (try {})", *tries);
+            return Err(MIC_NOT_FOUND);
+        }
+        let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 200);
+        tone_source = Some(source.clone());
+        LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source))
+    } else {
+        if audio.is_none() {
+            *audio = open_audio(prefs); // a sound device may have come since (a headset plugged in)
+        }
+        let Some(a) = audio.as_ref() else { return Err(MIC_NOT_FOUND) };
+        if !choose_mic(a, needs.st) {
+            return Err(MIC_NOT_FOUND);
+        }
+        LocalAudioTrack::create_audio_track("microphone", a.rtc_source())
+    };
+    let options = engine::publish_options(needs.red, needs.e2ee, prefs.bitrate);
+    if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
+        log::warn!("publish: {e}");
+        return Err(MIC_FAILED);
+    }
+    if let Some(source) = tone_source {
+        tone(source, needs.stop.clone());
+    }
+    own_level(track.clone(), needs.sound.clone(), needs.stop.clone());
+    Ok(track)
 }
 
 /// What the site or the network said, in the page's words. None: the login no longer works.
@@ -1177,8 +1280,10 @@ fn link_rated(quality: ConnectionQuality, weak: &mut bool, recover_at: &mut Opti
     }
 }
 
+/// As the page's `!isMicrophoneEnabled`: their microphone is muted, or none is published at all (they
+/// are in the room without one).
 fn mic_muted(p: &RemoteParticipant) -> bool {
-    p.track_publications().values().any(|t| t.kind() == TrackKind::Audio && t.is_muted())
+    !p.track_publications().values().any(|t| t.source() == TrackSource::Microphone && !t.is_muted())
 }
 
 /// Who is in the room, for the window. Who is speaking is each person's own state as the sound engine
@@ -1260,6 +1365,7 @@ async fn in_room(
         s.join_err = false;
         s.room_msg.clear();
         s.room_info.clear();
+        s.mic_retry = false;
         s.people.clear();
         s.moderator = false;
         s.unmutable.clear();
@@ -1274,15 +1380,9 @@ async fn in_room(
         ctx.request_repaint();
     };
 
-    // The sound devices come before the join: a missing microphone stops here, before the site has counted a join.
-    let audio = if cfg.test_tone {
-        None
-    } else {
-        match open_audio(st, prefs) {
-            Ok(a) => Some(a),
-            Err(msg) => return fail(msg),
-        }
-    };
+    // The sound devices come before the join. Without a microphone the room is joined all the same, as on
+    // the page: you hear the others, and "Enable microphone" looks for one again.
+    let mut audio = if cfg.test_tone { None } else { open_audio(prefs) };
     let asker = who(st, &name);
     let prep = match engine::prepare(site, &info, &asker, &password, &cfg.device).await {
         Ok(p) => p,
@@ -1332,20 +1432,20 @@ async fn in_room(
     keep(cfg, site, st, watch);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let track = match &audio {
-        Some(a) => LocalAudioTrack::create_audio_track("microphone", a.rtc_source()),
-        None => {
-            let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 200);
-            tone(source.clone(), stop.clone());
-            LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source))
+    let needs = MicNeeds { cfg, st, sound, stop: &stop, red: j.red, e2ee: j.e2ee };
+    let mut mic_tries = 0;
+    // None: no microphone is sent (none found, or it would not start)
+    let mut track = match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
+        Ok(t) => Some(t),
+        Err(why) => {
+            log::warn!("in the room without a microphone: {why}");
+            set(st, |s| {
+                s.room_msg = why.to_string();
+                s.mic_retry = true;
+            });
+            None
         }
     };
-    let options = engine::publish_options(j.red, j.e2ee, prefs.bitrate);
-    if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
-        log::warn!("publish: {e}");
-        set(st, |s| s.room_msg = MIC_FAILED.to_string());
-    }
-    own_level(track.clone(), sound.clone(), stop.clone());
     // the rings: a look at everyone's sound 30 times a second, on a clock of its own, until this room is left
     levels::start(st.clone(), sound.clone(), levels.clone(), ctx.clone(), stop.clone());
 
@@ -1354,7 +1454,7 @@ async fn in_room(
         s.room_name = j.room_name.clone();
         s.room_link = info.link.clone();
         s.e2ee = j.e2ee;
-        s.muted = false;
+        s.muted = track.is_none();
         s.sending = prefs.bitrate;
         s.weak = false;
         s.joined_once |= !j.grant.is_empty();
@@ -1364,11 +1464,13 @@ async fn in_room(
             }
         }
     });
-    let mut muted = false;
+    // without a microphone you stand in the room as muted, as on the page
+    let mut muted = track.is_none();
     // the join and leave sounds; while one plays, the microphone sends silence (not a mute: nobody sees
     // one), so that the plop never reaches the others through this microphone
     let mut sfx = Sfx::new(prefs.volume);
     let mut sfx_tick = tokio::time::interval(Duration::from_secs(1));
+    let mut mics_tick = 0u32;
     let mut gate_until: Option<tokio::time::Instant> = None;
     let mut gated = false;
     // the decryption message clears 6 s after the last report (LiveKit repeats it while frames fail)
@@ -1432,21 +1534,49 @@ async fn in_room(
                     _ => {}
                 }
                 // the server may mute this microphone (the owner, or a private room's owner)
-                let server_muted = track.is_muted();
-                if server_muted != muted {
-                    muted = server_muted;
-                    set(st, |s| s.muted = muted);
+                if let Some(server_muted) = track.as_ref().map(|t| t.is_muted()) {
+                    if server_muted != muted {
+                        muted = server_muted;
+                        set(st, |s| s.muted = muted);
+                    }
                 }
                 show_people(&room, muted, st);
             }
             cmd = rx.recv() => match cmd {
                 None | Some(Cmd::Leave) => break LEFT,
-                Some(Cmd::Mute(m)) => {
+                Some(Cmd::Mute(m)) if track.is_some() => {
                     muted = m;
-                    if m { track.mute() } else { track.unmute() }
+                    if let Some(t) = &track {
+                        if m { t.mute() } else { t.unmute() }
+                    }
                     set(st, |s| s.muted = m);
                     show_people(&room, muted, st);
                 }
+                // no microphone yet: "Unmute" and "Enable microphone" both look for one again
+                Some(Cmd::Mute(false)) | Some(Cmd::MicRetry) if track.is_none() => {
+                    match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
+                        Ok(t) => {
+                            log::info!("the microphone is on now");
+                            track = Some(t);
+                            muted = false;
+                            set(st, |s| {
+                                s.muted = false;
+                                s.mic_retry = false;
+                                s.room_msg.clear();
+                            });
+                            send_at(st, prefs.bitrate, weak);
+                        }
+                        Err(why) => set(st, |s| {
+                            s.room_msg = why.to_string();
+                            s.mic_retry = true;
+                        }),
+                    }
+                    show_people(&room, muted, st);
+                }
+                Some(Cmd::RoomNote(text)) => set(st, |s| {
+                    s.room_msg.clear();
+                    s.room_info = text;
+                }),
                 Some(Cmd::NoiseSuppression(ns)) => {
                     prefs.noise_suppression = ns;
                     if let Some(a) = &audio {
@@ -1461,20 +1591,20 @@ async fn in_room(
                     sfx.volume = v;
                     audio::set_volume(v);
                 }
-                Some(Cmd::Mic(id)) => {
-                    if let Some(a) = &audio {
-                        let found = a.recording_devices().find(|d| Some(d.id.as_str()) == id.as_deref() || (id.is_none() && d.index == 0));
-                        match found.map(|d| a.switch_recording_device(&d.id)) {
-                            Some(Ok(())) => set(st, |s| { s.mic = id; s.room_msg.clear(); }),
-                            other => {
-                                log::warn!("microphone switch: {other:?}");
-                                set(st, |s| s.room_msg = MIC_BACK.to_string());
-                            }
+                Some(Cmd::Mic(id)) => match (&audio, &track) {
+                    (Some(a), Some(_)) => {
+                        let before = st.lock().ok().and_then(|s| s.mic.clone());
+                        match switch_mic(a, id.as_deref(), before.as_deref()) {
+                            Ok(()) => set(st, |s| {
+                                s.mic = id;
+                                s.room_msg.clear();
+                            }),
+                            Err(why) => set(st, |s| s.room_msg = why.to_string()),
                         }
-                    } else {
-                        set(st, |s| s.mic = id);
                     }
-                }
+                    // not sent yet: the choice is kept for "Enable microphone" (or it is the test tone)
+                    _ => set(st, |s| s.mic = id),
+                },
                 Some(Cmd::Bitrate(b)) => {
                     prefs.bitrate = b;
                     send_at(st, b, weak);
@@ -1519,19 +1649,29 @@ async fn in_room(
                 log::info!("test: the connection is rated {quality:?}");
                 link_rated(quality, &mut weak, &mut recover_at, st, prefs.bitrate);
             }
-            _ = sfx_tick.tick() => sfx.watch(&room).await,
+            _ = sfx_tick.tick() => {
+                sfx.watch(&room).await;
+                // a headset plugged in or out: the microphone list follows, as the page's does
+                mics_tick += 1;
+                if mics_tick % 3 == 0 {
+                    if let Some(a) = &audio {
+                        relist_mics(a, st);
+                    }
+                }
+            }
             _ = async { tokio::time::sleep_until(gate_until.unwrap()).await }, if gate_until.is_some() => {
                 gate_until = None;
                 // a mute pressed in between stays a mute
-                if std::mem::take(&mut gated) && !track.is_muted() {
-                    track.enable();
+                let was_gated = std::mem::take(&mut gated);
+                if let Some(t) = track.as_ref().filter(|t| was_gated && !t.is_muted()) {
+                    t.enable();
                 }
             }
         }
         if std::mem::take(&mut sfx.played) {
             // for the plop, the time it takes to come out and 0.3 s of room echo
-            if !gated && !track.is_muted() {
-                track.disable();
+            if let Some(t) = track.as_ref().filter(|t| !gated && !t.is_muted()) {
+                t.disable();
                 gated = true;
             }
             gate_until = Some(tokio::time::Instant::now() + sound::LENGTH + Duration::from_millis(100 + 300));
@@ -1557,6 +1697,7 @@ async fn in_room(
         s.people.clear();
         s.room_msg.clear();
         s.room_info.clear();
+        s.mic_retry = false;
         s.moderator = false;
         s.weak = false;
         s.join_msg = how.to_string();

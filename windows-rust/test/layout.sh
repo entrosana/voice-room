@@ -1,8 +1,8 @@
 #!/bin/bash
 # The layout check: the page's boxes (layout.js) against the native window's (VOICEROOM_BOXES) for the join
-# card, the room, the open Options, the individual login, the account card and the private room's card, at
-# the app's window size. Bench only. Needs the bench running
-# (test/bench/setup.sh), Node with Playwright and Xvfb.
+# card (also with a copied link's message), the room (also joined without a microphone), the open Options,
+# the individual login, the account card and the private room's card, at the app's window size. Bench only.
+# Needs the bench running (test/bench/setup.sh), Node with Playwright, Xvfb and xdotool.
 #   test/layout.sh [dark|light]      results in test/out/layout-<look>/, exit 1 when a part is over 1 px off
 set -uo pipefail
 H=$(cd "$(dirname "$0")" && pwd)
@@ -21,10 +21,30 @@ native() {   # native STATE [VAR=value ...]
     VOICEROOM_SHOT="$OUT/native-$state.png" "$@" \
     timeout 60 xvfb-run -a -s "-screen 0 1400x1300x24" "$BIN" > "$OUT/native-$state.log" 2>&1
 }
+# the same after one click on a part of the window (where an earlier state's file has it):
+# native_click STATE FROM_STATE PART [VAR=value ...]
+native_click() {
+  local state=$1 from=$2 part=$3; shift 3
+  local at
+  at=$(python3 -c "import json,sys; b=[x for x in json.load(open(sys.argv[1])) if x['name']==sys.argv[2]][0]; print(int(b['x']+b['w']/2), int(b['y']+b['h']/2))" "$OUT/native-$from.json" "$part") || return 1
+  # shellcheck disable=SC2086,SC2016
+  env -u WAYLAND_DISPLAY PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent \
+    VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$OUT/data-$state" VOICEROOM_TEST_TONE=1 VOICEROOM_MULTI=1 VOICEROOM_NO_TRAY=1 \
+    VOICEROOM_LIGHT=$([ "$look" = light ] && echo 1 || echo 0) VOICEROOM_BOXES="$OUT/native-$state.json" \
+    VOICEROOM_SHOT="$OUT/native-$state.png" "$@" \
+    timeout 60 xvfb-run -a -s "-screen 0 1400x1300x24" bash -c '
+      "$0" > "$1" 2>&1 &
+      for _ in $(seq 1 40); do w=$(xdotool search --name "Voice Room" 2>/dev/null | head -1); [ -n "$w" ] && break; sleep 0.25; done
+      sleep 2.5; eval "$(xdotool getwindowgeometry --shell "$w")"
+      xdotool mousemove $((X + $2)) $((Y + $3)); sleep 0.2; xdotool click 1
+      wait' "$BIN" "$OUT/native-$state.log" $at
+}
 native join VOICEROOM_SHOT_AT=4
+native_click copied join .linkbtn VOICEROOM_SHOT_AT=6
 native room VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_SHOT_AT=7
 native options VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_OPEN=options VOICEROOM_FAKE_MICS="Fake Default Audio Input|Fake Audio Input 1" VOICEROOM_SHOT_AT=7
 native login VOICEROOM_OPEN=login VOICEROOM_SHOT_AT=4
 native account VOICEROOM_LOGIN="Anna|annapw" VOICEROOM_OPEN=account VOICEROOM_SHOT_AT=5
 native private VOICEROOM_LOGIN="Anna|annapw" VOICEROOM_OPEN=private VOICEROOM_HEIGHT=1100 VOICEROOM_SHOT_AT=6
+native nomic VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_TEST_NO_MIC=9 VOICEROOM_SHOT_AT=7
 python3 "$H/layoutcmp.py" "$OUT"

@@ -28,6 +28,9 @@ MAP = {
     'private': [('#private', '.card', 0), ('#private h2', 'h2', 1), ('#private > .occ', '.occ', 1), ('#privForm > label:not(.check)', 'label', 1),
                 ('#privForm > input', 'input', 0), ('#privForm .occ', '.occ', 1), ('#privForm .check', '.check', 1), ('#privSave', '.primary', 0),
                 ('#privCancel', '.linkbtn', 1)],
+    'copied': [('#join', '#join', 0), ('#roomLinkBtn', '.linkbtn', 1), ('#joinBtn', '.primary', 0), ('#joinMsg', '.msg', 1), ('.getapp', '.getapp', 1)],
+    'nomic': [('#room', '#room', 0), ('.person', '.person', 0), ('.pstate', '.pstate', 1), ('#muteBtn', '.ctl', 0), ('#leaveBtn', '.ctl', 0),
+              ('#roomMsg', '.msg', 1), ('#micRetry', '#micRetry', 0)],
 }
 bad = 0
 for state, parts in MAP.items():
