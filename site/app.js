@@ -1919,6 +1919,7 @@
     lastDraw = t;
     for (const [id, r] of rows) draw(r, meters.get(id));
     drawLogo();
+    if (window.voiceBirds) window.voiceBirds.frame(rows, meters, t);   // birds.js: whoever whistles (2026-11-23)
   }
 
   function draw(r, m) {

@@ -293,5 +293,6 @@ $dl = function (string $file, string $label, string $ver): string {
 <script src="<?= $v('livekit-client.umd.js') ?>"></script>
 <script src="<?= $v('app.js') ?>"></script>
 <script src="<?= $v('opts.js') ?>"></script>
+<script src="<?= $v('birds.js') ?>"></script>
 </body>
 </html>

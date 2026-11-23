@@ -29,6 +29,7 @@ class Meter : AudioTrackSink {
     companion object {
         const val N = 256
         const val HALF = 20 // bars per side, mirrored left/right (app.js BARS / 2)
+        private const val AWAKE = 0.15f // bars below this: silence (birds.js AWAKE)
         private val WINDOW = FloatArray(N) { n ->
             (0.42 - 0.5 * cos(2 * PI * n / N) + 0.08 * cos(4 * PI * n / N)).toFloat()
         }
@@ -49,6 +50,9 @@ class Meter : AudioTrackSink {
     var avg = 0f
         private set
 
+    /** 2.15: hears whether this person whistles (Whistle.kt), from the same samples as the bars. */
+    internal val whistle = Whistle()
+
     override fun onData(
         audioData: ByteBuffer, bitsPerSample: Int, sampleRate: Int,
         numberOfChannels: Int, numberOfFrames: Int, absoluteCaptureTimestampMs: Long,
@@ -63,6 +67,8 @@ class Meter : AudioTrackSink {
             }
         }
         fed = true
+        // your own microphone under "Strong" noise suppression: its ear listens behind RNNoise instead
+        if (Whistle.sent !== whistle) whistle.feed(audioData, numberOfFrames, numberOfChannels, sampleRate)
     }
 
     /** About 30 times a second. Muted: the bars fall to rest. */
@@ -72,6 +78,7 @@ class Meter : AudioTrackSink {
             mag.fill(0f)
             avg = 0f
             fed = false
+            whistle.rest()
             return
         }
         if (fed) {
@@ -91,14 +98,17 @@ class Meter : AudioTrackSink {
             for (k in 0 until N / 2) mag[k] *= 0.7f // nothing new arrived: silence
         }
         var sum = 0f
+        var top = 0f
         for (k in 0 until HALF) {
             val db = 20f * log10(max(mag[BIN[k]], 1e-10f))
             val byte = ((db + 100f) / 70f).coerceIn(0f, 1f)
             val v = max(0f, (byte - 0.2f) / 0.8f)
             lvl[k] = max(v, lvl[k] * 0.84f)
             sum += lvl[k]
+            if (lvl[k] > top) top = lvl[k]
         }
         avg = sum / HALF
+        if (top > AWAKE) whistle.look() else whistle.rest() // silence is not worth a look
     }
 
     /** In-place radix-2 FFT. */
@@ -181,5 +191,6 @@ object Meters {
     fun clear() {
         for (t in taps.values) runCatching { t.track.removeSink(t.meter) }
         taps.clear()
+        Whistle.sent = null
     }
 }

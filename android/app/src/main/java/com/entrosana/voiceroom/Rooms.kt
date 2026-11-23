@@ -192,6 +192,24 @@ object Rooms {
         if (e.status != 409) throw e
         false to e.body.optString("message")
     }
+
+    /** As the owner (2.14): whom the owner muted, the only ones the owner may unmute, over every room the
+     *  owner may act in (owner.php GET, by the owner cookie this app holds). Empty once that cookie no longer counts. */
+    suspend fun ownerMutes(): Set<String> {
+        val a = Api.get(Site.OWNER).optJSONArray("muted")
+        return (0 until (a?.length() ?: 0)).mapNotNull { a?.optString(it)?.takeIf { s -> s.isNotEmpty() } }.toSet()
+    }
+
+    /** As the owner (2.14): mute, unmute or remove ("kick") someone in the room the owner is in, as the web
+     *  page does. owner.php checks the owner cookie each time and never acts on the owner account itself.
+     *  A refusal (409) is an answer too; other errors throw (403 "owner": the cookie no longer counts). */
+    suspend fun ownerModerate(room: String, action: String, identity: String): Pair<Boolean, String> = try {
+        val j = Api.post(Site.OWNER, JSONObject().put("action", action).put("identity", identity).put("room", room))
+        j.optBoolean("ok", true) to j.optString("message")
+    } catch (e: ApiError) {
+        if (e.status != 409) throw e
+        false to e.body.optString("message")
+    }
 }
 
 /**

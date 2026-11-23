@@ -14,6 +14,7 @@ import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableStringBuilder
 import android.text.Spanned
@@ -72,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topbar: View
     private lateinit var acctBtn: TextView
     private lateinit var logo: LogoView
+    private lateinit var birds: BirdsView
     private lateinit var joinCard: View
     private lateinit var asLine: TextView
     private lateinit var nameRow: View
@@ -171,11 +173,15 @@ class MainActivity : AppCompatActivity() {
         var muted: Boolean? = null
         var identity = ""
         var display = ""
-        var acting = "" // what the row's Mute / Remove show now (2.8, your own private room)
+        var acting = "" // what the row's Mute / Remove show now (2.8 your own private room, 2.14 the owner)
+        var nextBird = 0L // 2.15: when this row's whistle sends its next bird, 0 = not whistling
+        var birdDir = 1f // which way its flock flies (BirdsView.side)
+        var birdLane = 1 // and which of the flock's two lines the last bird took
     }
 
     // 2.8: in your own private room you mute and remove the others (join.php "moderate"); you may
-    // unmute only those you muted (join.php "mutes", asked again ~0.7 s after mutes, as the web page)
+    // unmute only those you muted (join.php "mutes", asked again ~0.7 s after mutes, as the web page).
+    // 2.14: signed in as the owner you do the same in every room you are in (owner.php).
     private var modMuted: Set<String> = emptySet()
     private var modAsk: Job? = null
 
@@ -288,6 +294,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        birds = BirdsView(this) // 2.15: over everything, for whoever whistles (flock())
+        addContentView(birds, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         edgeToEdge()
         prefs = Prefs(this)
         Login.load(prefs)
@@ -1044,18 +1052,23 @@ class MainActivity : AppCompatActivity() {
         if (pwRow.visibility == View.VISIBLE && Login.token != null) pwIn.requestFocus()
     }
 
-    /** In the room: its name, unless it is the main room; a private room also says it is encrypted. */
+    /** In the room: its name, the main room's too since 2.15 (owner 2026-11-20: «This view should name the
+     *  roomname above options»; until then the main room went unnamed); a private room also says it is encrypted. */
     private fun renderRoomHead() {
         val w = Voice.where.value
-        roomHead.visibility = if (w.id != RoomInfo.MAIN) View.VISIBLE else View.GONE
+        roomHead.visibility = if (w.name.isNotBlank() || w.e2ee) View.VISIBLE else View.GONE
         roomTitle.text = w.name
         roomSecure.visibility = if (w.e2ee) View.VISIBLE else View.GONE
         roomCopyBtn.visibility = if (w.link != null) View.VISIBLE else View.GONE
     }
 
-    // ------------------------------------------------ moderating your own private room (2.8)
+    // ------------------- moderating: your own private room (2.8), or every room as the owner (2.14)
 
-    private fun moderating() = Voice.where.value.mine && Login.token.let { it != null && it != OWNER } &&
+    /** The owner account mutes and removes in every room it is in, someone's private room too, as on the
+     *  web page (owner, 2026-11-18: «mute and rm function should be avaiable also in the owners app»). */
+    private fun asOwner() = Login.token == OWNER
+
+    private fun moderating() = (asOwner() || (Voice.where.value.mine && Login.token != null)) &&
         (Voice.phase.value == Voice.Phase.LIVE || Voice.phase.value == Voice.Phase.RECONNECTING)
 
     /** Whom you muted (the only ones you may unmute), asked again shortly after mutes and unmutes. */
@@ -1067,7 +1080,7 @@ class MainActivity : AppCompatActivity() {
             val login = Login.token ?: return@launch
             val room = Voice.where.value.id
             val got = try {
-                Rooms.mutes(login, room)
+                if (login == OWNER) Rooms.ownerMutes() else Rooms.mutes(login, room)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1077,22 +1090,31 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Mute, unmute or remove someone in your own private room; join.php's message under the room. */
+    /** Mute, unmute or remove someone: in your own private room (join.php), or as the owner in the room
+     *  you are in (owner.php, 2.14). The server's message goes under the room. */
     private fun moderate(r: Row, action: String) {
         val login = Login.token ?: return
         if (!moderating()) return
+        val owner = login == OWNER
         val room = Voice.where.value.id
         val identity = r.identity
         r.actMute.isEnabled = false
         r.actKick.isEnabled = false
         lifecycleScope.launch {
             try {
-                val (ok, message) = Rooms.moderate(login, room, action, identity)
+                val (ok, message) = if (owner) Rooms.ownerModerate(room, action, identity) else Rooms.moderate(login, room, action, identity)
                 Voice.roomMsg.value = message.ifEmpty { if (ok) null else T.DIDNT_WORK }?.let { Voice.Msg(it, !ok) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ApiError) {
-                Voice.roomMsg.value = Voice.Msg(if (e.status == 429) T.LIMITED else T.DIDNT_WORK, true)
+                Voice.roomMsg.value = Voice.Msg(
+                    when {
+                        e.status == 429 -> T.LIMITED
+                        owner && e.status == 403 && e.code == "owner" -> T.OWNER_ENDED // the owner cookie no longer counts
+                        else -> T.DIDNT_WORK
+                    },
+                    true,
+                )
             } catch (e: Exception) {
                 Voice.roomMsg.value = Voice.Msg(T.NETWORK, true)
             }
@@ -1485,7 +1507,7 @@ class MainActivity : AppCompatActivity() {
             Voice.Phase.JOINING -> setStatus(T.CONNECTING, false)
             Voice.Phase.LIVE -> {
                 setStatus(T.CONNECTED, true)
-                askMutesSoon(0) // your own private room: whom you muted (none yet, or from before a reconnect)
+                askMutesSoon(0) // your own private room, or as the owner: whom you muted (none yet, or from before a reconnect)
             }
             Voice.Phase.RECONNECTING -> setStatus(T.RECONNECTING, false)
         }
@@ -1520,6 +1542,8 @@ class MainActivity : AppCompatActivity() {
         val r = Voice.room ?: return
         Meters.sync(r)
         val lp = r.localParticipant
+        // 2.15: under "Strong" your own whistle is heard behind RNNoise, as the others get it (Whistle.sent)
+        Whistle.sent = if (prefs.ns == NoiseMode.STRONG) lp.identity?.value?.let { Meters.meter(it) }?.whistle else null
         val all = listOf<Participant>(lp) + r.remoteParticipants.values
         roomLvl.fill(0f)
         val seen = HashSet<String>()
@@ -1536,6 +1560,7 @@ class MainActivity : AppCompatActivity() {
                 for (k in 0 until Meter.HALF) if (m.lvl[k] > roomLvl[k]) roomLvl[k] = m.lvl[k]
             }
             bindRow(row, id, name, p === lp, muted, p.isSpeaking && !muted, m, p.attributes["person"] == "owner")
+            flock(row, m)
             if (people.getChildAt(i) !== row.view) {
                 (row.view.parent as? ViewGroup)?.removeView(row.view)
                 people.addView(row.view, i)
@@ -1593,7 +1618,8 @@ class MainActivity : AppCompatActivity() {
             r.state.text = if (muted) T.MUTED else ""
         }
         // 2.8: your own private room, the others' rows: Mute, Unmute (only whom you muted; someone who
-        // muted themselves stays in control), Remove. Never on your own row, never on the owner's (join.php refuses).
+        // muted themselves stays in control), Remove. 2.14: the same for the owner in every room. Never on
+        // your own row, never on the owner account's (join.php and owner.php refuse).
         val acting = when {
             me || isOwner || !moderating() -> ""
             !muted -> "mute"
@@ -1607,6 +1633,31 @@ class MainActivity : AppCompatActivity() {
             r.actMute.text = if (acting == "unmute") "Unmute" else "Mute"
         }
         r.ring.show(r.initials, muted, m)
+    }
+
+    /** 2.15, an Easter egg (the web page's birds.js): whoever whistles has little birds fly out of their
+     *  ring, two when the whistle starts, then one about every fifth of a second, as a flock in two lines.
+     *  Whistle.kt hears it, BirdsView.kt draws them; nothing in the app mentions it. */
+    private fun flock(r: Row, m: Meter?) {
+        val w = m?.whistle
+        if (w == null || !w.on) {
+            if (r.nextBird != 0L) DebugHooks.whistle(r.display, 0f, false)
+            r.nextBird = 0L
+            return
+        }
+        val now = SystemClock.uptimeMillis()
+        if (r.nextBird == 0L) {
+            DebugHooks.whistle(r.display, w.hz, true)
+            r.birdDir = birds.side(r.ring)
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, -1, 0)
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, 1, 90)
+            r.birdLane = 1
+            r.nextBird = now + BirdsView.GAP
+        } else if (now >= r.nextBird) {
+            r.birdLane = -r.birdLane
+            birds.fly(r.ring, r.identity, w.hz, r.birdDir, r.birdLane, 0)
+            r.nextBird = now + (BirdsView.GAP * (0.7 + 0.6 * Math.random())).toLong()
+        }
     }
 
     private fun clearRows() {

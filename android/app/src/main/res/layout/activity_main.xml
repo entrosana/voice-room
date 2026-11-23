@@ -685,7 +685,7 @@
             android:id="@+id/roomCard"
             style="@style/Card"
             android:visibility="gone">
-            <!-- 2.7: which room, unless it is the main room; a private room says it is encrypted -->
+            <!-- 2.7: which room (2.15: the main room too); a private room says it is encrypted -->
             <LinearLayout
                 android:id="@+id/roomHead"
                 android:layout_width="match_parent"

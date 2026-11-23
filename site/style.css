@@ -253,6 +253,21 @@ button svg { width: 18px; height: 18px; fill: currentColor; flex: none; }
 .avwrap { position: relative; width: 64px; height: 64px; display: grid; place-items: center; }
 .viz { position: absolute; inset: 0; width: 64px; height: 64px; pointer-events: none; }
 .people.viz-on .person.speaking .avatar { box-shadow: none; }
+/* birds.js: whoever whistles has little birds fly out of their ring (2026-11-23). Small filled
+   silhouettes, body and two wings that beat; where each one flies is set per bird in birds.js. */
+.flock { position: fixed; inset: 0; z-index: 20; overflow: hidden; pointer-events: none; }
+.bird {
+  position: absolute; left: 0; top: 0; width: 24px; height: 22.5px; margin: -11px 0 0 -12px;
+  overflow: visible; opacity: 0; fill: var(--seal);
+  will-change: transform, opacity;
+}
+.bird.pale { fill: var(--seal-2); }
+.bird .w {
+  transform-origin: 16px 15.4px;   /* the shoulders: up above the body, then down below it */
+  animation: flap var(--flap, .14s) ease-in-out var(--lag, 0s) infinite alternate;
+}
+.bird .far { animation-delay: calc(var(--lag, 0s) - .03s); }   /* the far wing a touch ahead */
+@keyframes flap { from { transform: scaleY(1); } to { transform: scaleY(-.8); } }
 .pname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 .you { color: var(--muted); }
 .pstate { font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); }

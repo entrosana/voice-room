@@ -32,6 +32,8 @@ object Site {
     val HOST: String = BASE.toHttpUrl().host
     val JOIN = "$BASE/join.php"
     val NOTIFY = "$BASE/notify.php"
+    /** The owner's in-room controls (2.14): GET = whom the owner muted, POST = mute, unmute, remove. */
+    val OWNER = "$BASE/owner.php"
 }
 
 /** English only. Same texts as the web page (app.js T), worded for an app where a browser differs. */
@@ -81,6 +83,7 @@ object T {
     const val NAME_ROOM = "That name belongs to a room. Choose another one."
     const val BAD_ROOM_NAME = "The name must be 1 to 32 characters."
     const val DIDNT_WORK = "That didn't work."
+    const val OWNER_ENDED = "Your owner sign-in has ended on this phone. Log out and log in again to mute or remove."
     const val PRIV_NOTE = "Private room, end-to-end encrypted: its password never leaves this device."
     const val ENC_NOTE = "End-to-end encrypted: its password never leaves this device."
     // what a room is, in the picker (the web page's badges)
@@ -320,12 +323,14 @@ object Api {
     private val json = "application/json".toMediaType()
 
     /** POST JSON, answer JSON. Not on the main thread: OkHttp's execute() blocks. */
-    suspend fun post(url: String, body: JSONObject): JSONObject = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "VoiceRoom-Android/" + BuildConfig.VERSION_NAME)
-            .post(body.toString().toRequestBody(json))
-            .build()
+    suspend fun post(url: String, body: JSONObject): JSONObject = call(request(url).post(body.toString().toRequestBody(json)).build())
+
+    /** GET, answer JSON (2.14: owner.php, whom the owner muted). */
+    suspend fun get(url: String): JSONObject = call(request(url).get().build())
+
+    private fun request(url: String) = Request.Builder().url(url).header("User-Agent", "VoiceRoom-Android/" + BuildConfig.VERSION_NAME)
+
+    private suspend fun call(req: Request): JSONObject = withContext(Dispatchers.IO) {
         http.newCall(req).execute().use { r ->
             val text = r.body?.string().orEmpty()
             val j = try { JSONObject(text) } catch (e: Exception) { JSONObject() }

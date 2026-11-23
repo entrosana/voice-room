@@ -10,7 +10,10 @@ import org.json.JSONObject
 /**
  * Debug builds only: join a test room with a given LiveKit URL and token (and optionally a notify
  * grant), skipping join.php. Also the switches of DebugHooks: --ez fake_voice true|false (a test
- * sound instead of the emulator's silent microphone), --ez selftest true (key derivation check) and
+ * sound instead of the emulator's silent microphone), --ez selftest true (key derivation check),
+ * --ei jank_ms 300 (keeps the main thread busy, 0 = off), --ez no_seal true|false (a private room's
+ * microphone seal off: the bench's control run), --ei seal_probe_ms N (the seal's probe: wait N ms more, -1 = off),
+ * --es simulate full_reconnect (the server rebuilds this connection, see DebugHooks.simulate) and
  * --ez clip true (logs what the clipboard holds: Android 10+ lets only the focused app read it).
  */
 class DebugJoinActivity : Activity() {
@@ -29,6 +32,10 @@ class DebugJoinActivity : Activity() {
         intent.getStringExtra("fake_sound")?.let { DebugHooks.setFakeSound(this, it) } // noise | mix | voice (2.9)
         intent.getStringExtra("ns")?.let { Prefs(this).ns = NoiseMode.of(it) } // off | standard | strong, before joining (2.9)
         if (intent.getBooleanExtra("selftest", false)) Thread { DebugHooks.selfTest() }.start()
+        if (intent.hasExtra("jank_ms")) DebugHooks.setJank(intent.getIntExtra("jank_ms", 0)) // a busy main thread (bench)
+        if (intent.hasExtra("no_seal")) DebugHooks.setSealOff(this, intent.getBooleanExtra("no_seal", false)) // control run (2.14)
+        if (intent.hasExtra("seal_probe_ms")) DebugHooks.setSealProbe(this, intent.getIntExtra("seal_probe_ms", 0)) // see DebugHooks.beforeUnseal
+        intent.getStringExtra("simulate")?.let { DebugHooks.simulate(it) } // full_reconnect | node_failure | migration | server_leave
         val url = intent.getStringExtra("lk_url")
         val token = intent.getStringExtra("lk_token")
         if (url != null && token != null && Voice.phase.value == Voice.Phase.IDLE) {

@@ -61,6 +61,8 @@ class RnnoiseProcessor : AudioProcessorInterface {
         if (handle == 0L) handle = Rnnoise.create()
         if (handle == 0L) return
         val done = Rnnoise.process(handle, buffer, channels, numFrames)
+        // 2.15: what goes out now is what the birds' ear listens to (Whistle.sent); 10 ms at a time
+        Whistle.sent?.feedFloats(buffer, numFrames, numFrames * 100)
         if (!reported) {
             reported = true
             Log.i("VoiceRoom", "rnnoise ${if (done == 1) "denoising" else "passing through"}: $numFrames frames x $channels ch, $numBands bands, $rate Hz")

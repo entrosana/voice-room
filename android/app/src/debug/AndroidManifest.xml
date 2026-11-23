@@ -5,9 +5,15 @@
     <application
         android:networkSecurityConfig="@xml/debug_network"
         tools:ignore="UnusedAttribute">
+        <!-- Its own task (taskAffinity), so "am start" runs it every time. In the app's task Android only
+             brought that task forward once the app was open ("Activity not started, intent has been
+             delivered to currently running top-most instance"), and a switch sent then never arrived:
+             the bench's busy-main-thread switch did nothing until 2026-11-18. -->
         <activity
             android:name=".DebugJoinActivity"
             android:exported="true"
+            android:taskAffinity="com.entrosana.voiceroom.debugswitch"
+            android:excludeFromRecents="true"
             android:theme="@style/Theme.VoiceRoom" />
     </application>
 </manifest>

@@ -40,12 +40,14 @@ import io.livekit.android.events.collect
 import io.livekit.android.room.Room
 import io.livekit.android.room.participant.AudioTrackPublishDefaults
 import io.livekit.android.room.participant.ConnectionQuality
+import io.livekit.android.room.participant.LocalParticipant
 import io.livekit.android.room.participant.Participant
 import io.livekit.android.room.track.AudioTrack
 import io.livekit.android.room.track.LocalAudioTrack
 import io.livekit.android.room.track.LocalAudioTrackOptions
 import io.livekit.android.room.track.RemoteAudioTrack
 import io.livekit.android.room.track.Track
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -74,6 +76,7 @@ class VoiceService : LifecycleService() {
         const val ACTION_NS = "com.entrosana.voiceroom.NS"
         const val ACTION_VOLUME = "com.entrosana.voiceroom.VOLUME"
         private const val EXTRA_DEVICE = "device"
+        private const val SEAL_DRAIN_MS = 120L // silence for this long, and the last sound has left the encoder (MicSeal)
 
         /** Enter the room with what join.php answered. */
         fun join(ctx: Context, j: JSONObject) {
@@ -107,6 +110,11 @@ class VoiceService : LifecycleService() {
     private var upgrade: Job? = null
     private var debugStats: Job? = null
     private val mic = Mutex() // one microphone change at a time
+
+    // A private room's microphone seal (2.14, MicSeal): no sound leaves this phone unencrypted.
+    private var seal: MicSeal? = null
+    private var sealJob: Job? = null
+    private var sealSeen: Any? = null
 
     // The plop when someone joins the room you are in, and the same plop backwards when someone leaves
     // (owner 2026-11-17: «create plopp sound for some one joining», «play it in reverse when someone
@@ -335,6 +343,27 @@ class VoiceService : LifecycleService() {
         room = r
         Voice.room = r
         events = lifecycleScope.launch { r.events.collect { onEvent(r, it) } }
+        // The seal's own listener, off the main thread, so a busy screen does not keep the microphone
+        // waiting. The SDK reports a microphone published after attaching its encryptor.
+        sealJob = seal?.let { s ->
+            lifecycleScope.launch(Dispatchers.Default) {
+                r.events.collect { ev ->
+                    when {
+                        ev is RoomEvent.TrackPublished && ev.participant === r.localParticipant &&
+                            ev.publication.source == Track.Source.MICROPHONE -> {
+                            // debug builds: the bench's probe; nothing in a release build
+                            DebugHooks.beforeUnseal(applicationContext, ev.publication.track as? LocalAudioTrack)
+                            s.confirm(ev.publication)
+                        }
+                        // Only silence while the connection is rebuilt: should the SDK have to publish the
+                        // microphone again, it switches the old encryptor off first (MicSeal, "At the end").
+                        ev is RoomEvent.Reconnecting -> s.retire()
+                        // Back with the same publication; a new one opens with its own report above.
+                        ev is RoomEvent.Reconnected -> s.resume()
+                    }
+                }
+            }
+        }
         lifecycleScope.launch { connect(r, url, token) }
     }
 
@@ -351,6 +380,10 @@ class VoiceService : LifecycleService() {
         // RNNoise sits in every room's audio processing; Strong just doesn't bypass it (applyNs)
         val proc = if (Rnnoise.loaded) RnnoiseProcessor() else null
         rnn = proc
+        // a private room: the microphone stays sealed until its frame encryption is on (MicSeal)
+        val s = if (key != null) MicSeal(DebugHooks.sealOff(this)).also { it.source = DebugHooks.micSource(this) } else null
+        seal = s
+        sealSeen = null
         val r = LiveKit.create(
             applicationContext,
             options = RoomOptions(audioTrackCaptureDefaults = captureOptions(ns)),
@@ -364,6 +397,8 @@ class VoiceService : LifecycleService() {
                     javaAudioDeviceModuleCustomizer = { b ->
                         b.setUseHardwareAcousticEchoCanceler(false)
                         b.setUseHardwareNoiseSuppressor(false)
+                        // runs after the SDK's own setup, so the seal is the one callback on the microphone
+                        if (s != null) b.setAudioBufferCallback(s)
                     },
                     audioProcessorOptions = proc?.let {
                         AudioProcessorOptions(capturePostProcessor = it, capturePostBypass = ns != NoiseMode.STRONG)
@@ -383,6 +418,7 @@ class VoiceService : LifecycleService() {
             AudioDevice.Earpiece::class.java,
         )
         if (key != null) r.e2eeOptions = E2EEOptions(keyProvider = sharedKey(key))
+        s?.current = { r.localParticipant.getTrackPublication(Track.Source.MICROPHONE) }
         return r
     }
 
@@ -393,7 +429,9 @@ class VoiceService : LifecycleService() {
      * no ratcheting (ratchetWindowSize 0), a key that fails never thrown away (failureTolerance -1),
      * the SDKs' salt "LKFrameEncryptionKey" and magic bytes "LK-ROCKS", and PBKDF2 from the key
      * string to the AES key. (livekit-android 2.28.1's defaults differ in ratchetWindowSize: 16.)
-     * Frames are dropped, never sent in the clear, while the encryption is not ready. Set on the
+     * An encryptor without its key drops frames. That is all discardFrameWhenCryptorNotReady covers
+     * in this WebRTC build: a microphone that has no encryptor yet, or whose encryptor is switched off,
+     * sends its frames unencrypted. MicSeal and unpublishMic close those two gaps (2.14). Set on the
      * room after LiveKit.create(): the key provider is native WebRTC code.
      */
     private fun sharedKey(key: String) = BaseKeyProvider(
@@ -441,9 +479,45 @@ class VoiceService : LifecycleService() {
         watch = lifecycleScope.launch {
             while (isActive && room === r) {
                 refresh(r)
+                sealWatch(r)
                 delay(1000)
             }
         }
+    }
+
+    /** Should the SDK's "published" report ever be missed, the microphone must not stay silent for good:
+     *  a publication still in the room a second later (two rounds of the watch; its encryptor is attached
+     *  in the same moment it appears) is confirmed here. */
+    private fun sealWatch(r: Room) {
+        val s = seal ?: return
+        val pub = r.localParticipant.getTrackPublication(Track.Source.MICROPHONE)
+        if (pub != null && pub === sealSeen && !s.isConfirmed(pub)) {
+            Log.w(TAG, "microphone seal: confirmed late, the published report did not arrive")
+            s.confirm(pub)
+        }
+        sealSeen = pub
+        // the same for a seal retired for a reconnect whose "reconnected" was missed
+        if (Voice.phase.value == Voice.Phase.LIVE && s.retiredFor() > 3000) {
+            Log.w(TAG, "microphone seal: was still retired, the room is connected")
+            s.resume()
+        }
+    }
+
+    /**
+     * Takes the microphone out of the room, to publish it again. In a private room with care: the SDK
+     * switches a microphone's encryptor off when it is unpublished, a switched-off encryptor hands frames
+     * on unencrypted, and the sender runs on until the connection is renegotiated (MicSeal, "At the
+     * end"). So first only silence, until the last sound has left encrypted; then the sender is stopped;
+     * then the unpublish. Caller holds [mic].
+     */
+    private suspend fun unpublishMic(lp: LocalParticipant, track: LocalAudioTrack) {
+        val s = seal
+        if (s != null && !s.off) {
+            s.retire()
+            delay(SEAL_DRAIN_MS)
+            if (!Sender.setActive(track, false)) Log.w(TAG, "microphone: its sender could not be stopped before unpublishing")
+        }
+        lp.unpublishTrack(track, true)
     }
 
     /** Tell the others we're here (notify.php checks with LiveKit that we really are). */
@@ -533,7 +607,7 @@ class VoiceService : LifecycleService() {
                 Voice.roomMsg.value = Voice.Msg(T.MIC_BUSY, true)
             } else {
                 setSenderBitrate(r)
-                (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this, it) }
+                if (seal == null) (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this, it) }
             }
             Voice.muted.value = !lp.isMicrophoneEnabled
         }
@@ -554,7 +628,7 @@ class VoiceService : LifecycleService() {
                 if (on && nsPending) {
                     // noise suppression changed while muted: unmute with a fresh microphone (applyNs)
                     nsPending = false
-                    (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { lp.unpublishTrack(it, true) }
+                    (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { unpublishMic(lp, it) }
                 }
                 try {
                     lp.setMicrophoneEnabled(on)
@@ -603,7 +677,7 @@ class VoiceService : LifecycleService() {
                     Log.i(TAG, "noise suppression ${ns.id}: WebRTC filter ${if (want.noiseSuppression) "on" else "off"} with the next microphone")
                     return@withLock
                 }
-                lp.unpublishTrack(track, true)
+                unpublishMic(lp, track)
                 lp.setMicrophoneEnabled(true)
                 var waited = 0
                 while (room === r && lp.getTrackPublication(Track.Source.MICROPHONE) == null && waited < 5000) {
@@ -611,7 +685,7 @@ class VoiceService : LifecycleService() {
                     waited += 250
                 }
                 setSenderBitrate(r)
-                (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this@VoiceService, it) }
+                if (seal == null) (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { DebugHooks.onMic(this@VoiceService, it) }
                 Log.i(TAG, "noise suppression ${ns.id}: WebRTC filter ${if (want.noiseSuppression) "on" else "off"}, microphone published again")
             }
             refresh(r)
@@ -646,7 +720,7 @@ class VoiceService : LifecycleService() {
         }
         Log.w(TAG, "live bitrate change failed, publishing the microphone again at $bps")
         val on = lp.isMicrophoneEnabled
-        lp.unpublishTrack(track, true)
+        unpublishMic(lp, track)
         if (on) lp.setMicrophoneEnabled(true)
     }
 
@@ -713,6 +787,11 @@ class VoiceService : LifecycleService() {
         room = null
         Voice.room = null
         active = false
+        seal?.close() // first: the recording thread must not wait on it while the room is taken apart
+        seal = null
+        sealSeen = null
+        sealJob?.cancel()
+        sealJob = null
         events?.cancel()
         watch?.cancel()
         upgrade?.cancel()

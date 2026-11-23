@@ -43,7 +43,74 @@ object DebugHooks {
     fun setFakeSound(ctx: Context, sound: String) = sp(ctx).edit().putBoolean("fakeVoice", true).putString("fakeSound", sound).apply()
 
     fun onMic(ctx: Context, track: LocalAudioTrack) {
-        if (!sp(ctx).getBoolean("fakeVoice", false)) return
+        track.setAudioBufferCallback(fake(ctx) ?: return)
+        Log.i(TAG, "fake voice on the microphone")
+    }
+
+    /** A private room's microphone goes through MicSeal (2.14), which takes the fake microphone as its
+     *  source: there from the first buffer, so the bench's listener without the key would hear any sound
+     *  that left unencrypted. (In other rooms onMic puts it on the track once that is published.) */
+    fun micSource(ctx: Context): AudioBufferCallback? = fake(ctx)?.also { Log.i(TAG, "fake voice behind the microphone seal") }
+
+    /** Bench control run: the seal lets everything through, as 2.13 did (the fake microphone stays on).
+     *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --ez no_seal true|false */
+    fun setSealOff(ctx: Context, off: Boolean) = sp(ctx).edit().putBoolean("sealOff", off).apply()
+
+    fun sealOff(ctx: Context): Boolean = sp(ctx).getBoolean("sealOff", false).also { if (it) Log.i(TAG, "microphone seal OFF (control run)") }
+
+    /** Bench probe (2.14): called when the SDK reports the microphone published (its encryptor is attached
+     *  by then), BEFORE the seal is told, so the seal is still closed while this reads how much the
+     *  microphone's sender has sent so far. Behind the seal that must be 0; with the seal off (control) it is
+     *  what went out before the encryptor was attached, plus what went out in the few ms the reading took.
+     *  --ei seal_probe_ms N: wait N ms more before reading (the sender is live all that time: sealed, the
+     *  count stays 0; unsealed, it grows by a packet every 20 ms). 0 is the default; -1 turns the probe off,
+     *  so the seal opens as early as in a release build.
+     *  What a sender sends before its encryptor is attached leaves unencrypted, to the media server at
+     *  least: a listener only gets what the server forwards once it is subscribed, so it sees less. */
+    suspend fun beforeUnseal(ctx: Context, track: LocalAudioTrack?) {
+        val t0 = SystemClock.elapsedRealtime()
+        val wait = sp(ctx).getInt("sealProbeMs", 0)
+        if (wait < 0) return
+        if (wait > 0) delay(wait.toLong())
+        val out = runCatching { track?.getRTCStats() }.getOrNull()?.let { first(it, "outbound-rtp") }
+        Log.i(
+            TAG,
+            "seal probe: the sender had sent %.0f packets, %.0f bytes, %d ms after the published report".format(
+                out?.let { num(it, "packetsSent") } ?: 0.0, out?.let { num(it, "bytesSent") } ?: 0.0, SystemClock.elapsedRealtime() - t0,
+            ),
+        )
+    }
+
+    fun setSealProbe(ctx: Context, ms: Int) = sp(ctx).edit().putInt("sealProbeMs", ms).apply()
+
+    /** Bench: asks the media server to do to this connection what it can do in real life (LiveKit's own
+     *  test switch): full_reconnect = it tells the app to rebuild the connection from scratch while the old
+     *  one still works, node_failure = its node is gone, migration, server_leave.
+     *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --es simulate full_reconnect */
+    fun simulate(what: String) {
+        val r = Voice.room
+        val s = when (what) {
+            "full_reconnect" -> Room.SimulateScenario.SERVER_LEAVE_FULL_RECONNECT
+            "node_failure" -> Room.SimulateScenario.NODE_FAILURE
+            "migration" -> Room.SimulateScenario.MIGRATION
+            "server_leave" -> Room.SimulateScenario.SERVER_LEAVE
+            else -> null
+        }
+        if (r == null || s == null) {
+            Log.i(TAG, "simulate $what: " + if (r == null) "not in a room" else "unknown")
+            return
+        }
+        Log.i(TAG, "simulate $what: asking the server")
+        runCatching { r.sendSimulateScenario(s) }.onFailure { Log.w(TAG, "simulate $what failed", it) }
+    }
+
+    /** 2.15, the birds: a line whenever someone's whistle starts and ends, for the bench to count. */
+    fun whistle(who: String, hz: Float, on: Boolean) {
+        Log.i(TAG, if (on) "whistle from $who at ${hz.toInt()} Hz" else "whistle from $who over")
+    }
+
+    private fun fake(ctx: Context): AudioBufferCallback? {
+        if (!sp(ctx).getBoolean("fakeVoice", false)) return null
         val sound = sp(ctx).getString("fakeSound", null) ?: "voice"
         // "file": real speech for the noise suppression test, 48 kHz 16-bit mono little-endian, pushed by
         // test/ns.sh to the app's own folder (/sdcard/Android/data/com.entrosana.voiceroom/files/fake.pcm)
@@ -51,8 +118,30 @@ object DebugHooks {
             val b = java.io.File(ctx.getExternalFilesDir(null), "fake.pcm").readBytes()
             ShortArray(b.size / 2) { ((b[2 * it].toInt() and 0xff) or (b[2 * it + 1].toInt() shl 8)).toShort() }
         }.getOrNull() else null
-        track.setAudioBufferCallback(FakeVoice(sound, pcm))
-        Log.i(TAG, "fake voice on the microphone")
+        return FakeVoice(sound, pcm)
+    }
+
+    /** Bench: keeps the app's main thread busy for [ms] out of every [ms] + 100 ms, like a slow phone in a
+     *  heavy moment, until the app is stopped (0 = off). The LiveKit SDK attaches the frame encryptor on the
+     *  thread that published the microphone, so this shows what a busy main thread does to that.
+     *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --ei jank_ms 300 */
+    @Volatile
+    private var jankMs = 0
+
+    fun setJank(ms: Int) {
+        val was = jankMs
+        jankMs = ms
+        Log.i(TAG, "main thread kept busy: $ms ms of every ${ms + 100}")
+        if (ms <= 0 || was > 0) return
+        val h = android.os.Handler(android.os.Looper.getMainLooper())
+        h.post(object : Runnable {
+            override fun run() {
+                val now = jankMs
+                if (now <= 0) return
+                SystemClock.sleep(now.toLong())
+                h.postDelayed(this, 100)
+            }
+        })
     }
 
     fun stats(scope: CoroutineScope, room: Room): Job = scope.launch {
