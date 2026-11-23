@@ -504,7 +504,7 @@ fn new_look(st: &State, lv: &Levels) {
 }
 
 fn h2(ui: &mut Ui, p: &Pal, text: &str) {
-    let r = widgets::text(ui, theme::line(ui, text, theme::sans(18.4), p.ink, -0.09));
+    let r = widgets::text(ui, theme::para(ui, text, theme::sans(18.4), p.ink, -0.09, f32::INFINITY, 1.6));
     boxes::mark("h2", r.rect);
     ui.add_space(10.0);
 }
@@ -524,6 +524,12 @@ fn msg(ui: &mut Ui, p: &Pal, s: &Sz, text: &str, err: bool) {
     ui.add_space(12.0);
     let r = widgets::text(ui, theme::para(ui, text, theme::sans(s.small), if err { p.warn } else { p.muted }, 0.0, ui.available_width(), 1.6));
     boxes::mark(".msg", r.rect);
+}
+
+/// What the page has under a link that is an inline block ("Copy link to this room"): it stands on a
+/// line of the card's own text size, which reaches a little further down than the smaller link.
+fn under_inline(s: &Sz) -> f32 {
+    0.55 * (s.body - s.small)
 }
 
 fn enter(r: &egui::Response, ui: &Ui) -> bool {
@@ -708,7 +714,7 @@ impl App {
                 ui.add_space(16.0);
             }
             if st.rooms.len() > 1 {
-                let r = widgets::text(ui, theme::line(ui, "Room", theme::sans(s.small), p.ink2, 0.0));
+                let r = widgets::text(ui, theme::para(ui, "Room", theme::sans(s.small), p.ink2, 0.0, f32::INFINITY, 1.6));
                 boxes::mark("#roomLbl", r.rect);
                 ui.add_space(5.6);
                 self.room_select(ui, p, s, st);
@@ -720,6 +726,7 @@ impl App {
                 if let Some(link) = self.room(st).map(|r| r.link.clone()).filter(|l| !l.is_empty()) {
                     ui.add_space(8.8);
                     self.copy_link(ui, p, s, &link);
+                    ui.add_space(under_inline(s));
                 }
                 ui.add_space(17.6);
             }
@@ -742,11 +749,11 @@ impl App {
             };
             msg(ui, p, s, &text, err);
             // where the page says "Get the app: Android · Windows": which app this is
-            ui.add_space(16.0);
+            ui.add_space(14.0);
             let g = theme::line(ui, &format!("native rust build {VERSION}"), theme::mono(s.small), p.muted, 0.04 * s.small);
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), s.small * 1.6), Sense::hover());
             boxes::mark(".getapp", rect);
-            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.min.y), g, p.muted);
+            ui.painter().galley(pos2(rect.center().x - g.size().x / 2.0, rect.center().y - g.size().y / 2.0), g, p.muted);
         });
         if go {
             self.join(st);
@@ -773,10 +780,10 @@ impl App {
             let first = "First time with a personal link? Paste it into the name above to choose your password. Want an individual login, or forgot your password? Contact ";
             let f = theme::sans(s.small);
             let g = theme::rich(ui, &[(first, f.clone(), p.muted, false), (MAIL, f.clone(), p.ink2, true), (".", f, p.muted, false)], ui.available_width(), 1.6);
-            let (rect, resp) = ui.allocate_exact_size(g.size(), Sense::click());
-            ui.painter().galley(rect.min, g.clone(), p.muted);
+            let (resp, origin) = widgets::text_click(ui, g.clone());
+            boxes::mark(".occ", resp.rect);
             let on_mail = |at: Pos2| {
-                let i = g.cursor_from_pos(at - rect.min).ccursor.index;
+                let i = g.cursor_from_pos(at - origin).ccursor.index;
                 let from = first.chars().count();
                 (from..from + MAIL.chars().count()).contains(&i)
             };
@@ -1003,7 +1010,7 @@ impl App {
             let label = theme::line(ui, "Tell me when someone joins", theme::mono(s.small), p.ink2, 0.04 * s.small);
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
-                boxes::mark(".notify-card .qlabel", r);
+                boxes::mark(".notify-card .qlabel", Rect::from_center_size(r.center(), vec2(label.size().x, s.small * 1.6)));
                 ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, p.ink2);
                 ui.add_space((ui.available_width() - 46.0).max(12.0));
                 if widgets::switch(ui, p, st.notify, true).clicked() {
@@ -1036,7 +1043,7 @@ impl App {
         let name_h = 16.0 * 1.3;
         let meta_h = if meta.is_some() { s.small * 1.3 + 1.0 } else { 0.0 };
         let under = s.narrow && !badges.is_empty();
-        let h = (name_h + meta_h + if under { 5.0 + bsize.y } else { 0.0 } + 16.0).max(52.0);
+        let h = (name_h + meta_h + if under { 5.0 + bsize.y } else { 0.0 } + s.body + 2.0).max(52.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         boxes::mark("#roomBtn", rect);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -1142,15 +1149,17 @@ impl App {
                 ui.add_space(-4.0);
                 let note = "End-to-end encrypted: only people with this room's password can hear it.";
                 let g = theme::para(ui, note, theme::sans(s.small), p.verify, 0.0, ui.available_width() - 0.85 * s.small - 0.5 * s.small, 1.6);
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::text_height(&g)), Sense::hover());
                 boxes::mark(".e2ee", r);
                 let side = 0.85 * s.small;
                 widgets::icon(ui, icons::lock(), Rect::from_min_size(pos2(r.min.x, r.min.y + (s.small * 1.6 - side) / 2.0), Vec2::splat(side)), p.verify);
-                ui.painter().galley(pos2(r.min.x + side + 0.5 * s.small, r.min.y), g, p.verify);
+                widgets::paint_text(ui.painter(), pos2(r.min.x + side + 0.5 * s.small, r.min.y), g);
                 ui.add_space(14.0);
             }
             if !st.room_link.is_empty() {
-                ui.add_space(-4.0);
+                // the page's link is an inline block on a line of the card's own text size: that line's
+                // height, not the link's margin of -4 px, decides how far below the head it sits
+                ui.add_space(1.05 * (s.body - s.small));
                 self.copy_link(ui, p, s, &st.room_link);
                 ui.add_space(14.0);
             }
@@ -1244,7 +1253,9 @@ impl App {
     /// .opts: your options, folded above the people.
     fn options(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic";
-        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
+        // its two lines, 0.5em of the card's text above and below, the border (3.25rem at least)
+        let h = (16.0 * 1.3 + 1.0 + s.small * 1.3 + s.body + 2.0).max(52.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
         boxes::mark(".opts-btn", rect);
         let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
         let round = if open { CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 } } else { CornerRadius::same(10) };
@@ -1279,7 +1290,8 @@ impl App {
             .fill(p.surface2)
             .stroke(Stroke::new(1.0_f32, p.seal))
             .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
-            .inner_margin(egui::Margin { left: 16, right: 16, top: 2, bottom: 16 })
+            // 2 px above its first row; one of them is the frame's own line, which the page's body does not have at its top
+            .inner_margin(egui::Margin { left: 16, right: 16, top: 1, bottom: 16 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let label = |ui: &mut Ui, t: &str| theme::line(ui, t, theme::mono(s.small), p.ink2, 0.04 * s.small);
@@ -1291,7 +1303,7 @@ impl App {
                 // your microphone
                 if !st.mics.is_empty() {
                     ui.add_space(14.0);
-                    let g = label(ui, "Your microphone");
+                    let g = theme::para(ui, "Your microphone", theme::mono(s.small), p.ink2, 0.04 * s.small, f32::INFINITY, 1.6);
                     let r = widgets::text(ui, g);
                     boxes::mark(".qlabel", r.rect);
                     ui.add_space(8.0);
@@ -1334,8 +1346,10 @@ impl App {
                 let num_w = theme::line(ui, "100%", theme::mono(s.small), p.ink2, 0.0).size().x.max(4.5 * 0.5 * s.small);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(g.size().x, 26.0), Sense::hover());
-                    boxes::mark(".qlabel", r);
-                    ui.painter().galley(pos2(r.min.x, r.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                    // the page's label carries a margin below itself: its line stands at the row's top
+                    let line = Rect::from_min_size(r.min, vec2(g.size().x, s.small * 1.6));
+                    boxes::mark(".qlabel", line);
+                    ui.painter().galley(pos2(line.min.x, line.center().y - g.size().y / 2.0), g, Color32::WHITE);
                     ui.add_space(12.0);
                     let width = (ui.available_width() - 12.0 - num_w).max(60.0);
                     let mut v = self.settings.volume;
@@ -1346,7 +1360,7 @@ impl App {
                     }
                     ui.add_space(12.0);
                     let (r, _) = ui.allocate_exact_size(vec2(num_w, 26.0), Sense::hover());
-                    boxes::mark(".vnum", r);
+                    boxes::mark(".vnum", Rect::from_center_size(r.center(), vec2(num_w, s.small * 1.6)));
                     ui.painter().galley(pos2(r.max.x - num.size().x, r.center().y - num.size().y / 2.0), num, p.ink2);
                 });
             });
@@ -1428,13 +1442,13 @@ fn st_quality(st: &State, chosen: usize) -> usize {
 /// control under the label, as the page's flex row wraps.
 fn label_and_segments(ui: &mut Ui, p: &Pal, s: &Sz, label: std::sync::Arc<egui::Galley>, names: &[&str], selected: usize, enabled: &[bool]) -> Option<usize> {
     let pad_x = 0.95 * s.small;
-    let seg_w: f32 = names.iter().map(|n| theme::line(ui, n, theme::mono(s.small), p.ink2, 0.04 * s.small).size().x + 2.0 * pad_x).sum::<f32>() + 8.0;
+    let seg_w: f32 = names.iter().map(|n| theme::line(ui, n, theme::mono(s.small), p.ink2, 0.04 * s.small).size().x + 0.04 * s.small + 2.0 * pad_x).sum::<f32>() + 8.0;
     if label.size().x + 12.0 + seg_w <= ui.available_width() {
         let mut out = None;
         ui.horizontal(|ui| {
-            let h = (s.small * 1.6 + 0.8 * s.small).round() + 8.0;
+            let h = s.small * 1.6 + 0.8 * s.small + 8.0;
             let (r, _) = ui.allocate_exact_size(vec2(label.size().x, h), Sense::hover());
-            boxes::mark(".qlabel", r);
+            boxes::mark(".qlabel", Rect::from_center_size(r.center(), vec2(label.size().x, s.small * 1.6)));
             ui.painter().galley(pos2(r.min.x, r.center().y - label.size().y / 2.0), label, Color32::WHITE);
             ui.add_space(ui.available_width() - seg_w);
             out = widgets::segmented(ui, p, s, names, selected, enabled);
@@ -1516,11 +1530,11 @@ fn credit(ui: &mut Ui, p: &Pal) {
     if resp.clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab("https://entrosana.com"));
     }
-    ui.add_space(14.0);
+    ui.add_space(10.0);
     let g = theme::line(ui, "Security and data", theme::mono(12.48), p.muted, 0.06 * 12.48);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 4.0), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 12.48 * 1.6), Sense::click());
     boxes::mark(".seclink", r);
-    let link = Rect::from_min_size(pos2(r.center().x - g.size().x / 2.0, r.min.y), g.size());
+    let link = Rect::from_center_size(r.center(), g.size());
     let hot = resp.hover_pos().map(|pos| link.expand(4.0).contains(pos)).unwrap_or(false);
     let color = if hot { p.ink2 } else { p.muted };
     let g = theme::line(ui, "Security and data", theme::mono(12.48), color, 0.06 * 12.48);

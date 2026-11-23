@@ -94,12 +94,67 @@ pub fn chevron(ui: &Ui, center: Pos2, color: Color32, open: bool) {
     image.paint_at(ui, rect);
 }
 
-/// Draws a laid-out text at the cursor and takes its space.
+/// A text's line height as CSS has it and its font's own row height, both in points.
+fn lines_of(galley: &Galley) -> (f32, f32) {
+    let first = galley.rows.first().and_then(|r| r.glyphs.first());
+    first.map(|g| (g.line_height, g.font_height)).unwrap_or((galley.size().y, galley.size().y))
+}
+
+/// How high the box is that CSS gives a laid-out text: its lines times its line-height, to the
+/// fraction (the layout itself rounds every line to whole pixels).
+pub fn text_height(galley: &Galley) -> f32 {
+    galley.rows.len().max(1) as f32 * lines_of(galley).0
+}
+
+/// Paints a laid-out text into the box that starts at `at`, as a browser sets a line: the letters in
+/// the middle of their line (the layout puts them at its top), and under the parts marked as links
+/// (theme::rich) a line 3 px below the letters' baseline (the page's text-underline-offset).
+pub fn paint_text(painter: &egui::Painter, at: Pos2, galley: Arc<Galley>) {
+    let (line, natural) = lines_of(&galley);
+    let at = pos2(at.x, at.y + (line - natural) / 2.0);
+    for row in &galley.rows {
+        let mut run: Option<(f32, f32, f32, Color32)> = None; // from x, to x, the baseline, the colour
+        for g in &row.glyphs {
+            let mark = galley.job.sections[g.section_index as usize].format.underline;
+            if mark.color == Color32::TRANSPARENT {
+                continue;
+            }
+            let (from, to) = (g.pos.x, g.pos.x + g.advance_width);
+            run = Some(match run {
+                Some((a, b, y, c)) if (from - b).abs() < 0.5 => (a, to, y, c),
+                Some((a, b, y, c)) => {
+                    painter.hline(at.x + a..=at.x + b, at.y + y + 3.5, Stroke::new(1.0_f32, c));
+                    (from, to, g.pos.y, mark.color)
+                }
+                None => (from, to, g.pos.y, mark.color),
+            });
+        }
+        if let Some((a, b, y, c)) = run {
+            painter.hline(at.x + a..=at.x + b, at.y + y + 3.5, Stroke::new(1.0_f32, c));
+        }
+    }
+    painter.galley(at, galley, Color32::WHITE);
+}
+
+/// Draws a laid-out text at the cursor in the box CSS gives it (see `text_height`, `paint_text`).
 pub fn text(ui: &mut Ui, galley: Arc<Galley>) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    ui.painter().galley(rect.min, galley, Color32::WHITE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, text_height(&galley)), Sense::hover());
+    paint_text(ui.painter(), rect.min, galley);
     resp
 }
+
+/// The same for a text with a link in it: its box, whether it was clicked, and where the laid-out text
+/// itself begins (for asking it which letter is under the pointer).
+pub fn text_click(ui: &mut Ui, galley: Arc<Galley>) -> (Response, Pos2) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x, text_height(&galley)), Sense::click());
+    let (line, natural) = lines_of(&galley);
+    paint_text(ui.painter(), rect.min, galley);
+    (resp, pos2(rect.min.x, rect.min.y + (line - natural) / 2.0))
+}
+
+/// The pills' height (.primary, .ctl): the label's line (0.95rem at 1.6), 0.85em above and below, the
+/// border, as the browser adds them up.
+const PILL: f32 = 52.125;
 
 /// .card
 pub fn card<R>(ui: &mut Ui, p: &Pal, s: &Sz, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -126,12 +181,12 @@ pub fn card_named<R>(ui: &mut Ui, p: &Pal, s: &Sz, name: &str, add: impl FnOnce(
 pub fn primary(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, label: &str, enabled: bool) -> Response {
     let size = 15.2;
     let g = theme::line(ui, label, theme::mono_semi(size), p.seal_ink, 0.04 * size);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), if enabled { Sense::click() } else { Sense::hover() });
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), PILL), if enabled { Sense::click() } else { Sense::hover() });
     boxes::mark(".primary", rect);
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::PointingHand) } else { resp };
     if ui.is_rect_visible(rect) {
         let fill = if !enabled { mix(p.seal, 0.6, p.surface) } else if resp.hovered() { p.seal2 } else { p.seal };
-        let round = CornerRadius::same(25);
+        let round = CornerRadius::same(27);
         ui.painter().add(Shadow { offset: [0, 6], blur: 18, spread: 0, color: alpha(p.seal, 0.28) }.as_shape(rect.shrink2(vec2(12.0, 8.0)), round));
         let rect = if resp.is_pointer_button_down_on() { rect.translate(vec2(0.0, 1.0)) } else { rect };
         ui.painter().rect_filled(rect, round, fill);
@@ -160,11 +215,11 @@ pub fn ctl(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, label: 
     let size = 15.2;
     let color = if kind == Ctl::Plain { p.ink } else { p.warn };
     let g = theme::line(ui, label, theme::mono(size), color, 0.04 * size);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 50.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, PILL), Sense::click());
     boxes::mark(".ctl", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     if ui.is_rect_visible(rect) {
-        let round = CornerRadius::same(25);
+        let round = CornerRadius::same(27);
         let rect = if resp.is_pointer_button_down_on() { rect.translate(vec2(0.0, 1.0)) } else { rect };
         let border = match kind {
             Ctl::Off => p.warn,
@@ -200,8 +255,9 @@ pub fn link_block(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, warn: bool) -> Resp
 
 fn link_at(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, centered: bool, warn: bool) -> Response {
     // underlined text that wraps where the card ends (a long one must not widen what holds it)
-    let lay = |ui: &Ui, color: Color32| theme::rich(ui, &[(label, theme::sans(s.small), color, true)], ui.available_width(), 1.45);
-    let size = lay(ui, p.muted).size() + vec2(0.0, 2.0);
+    let lay = |ui: &Ui, color: Color32| theme::rich(ui, &[(label, theme::sans(s.small), color, true)], ui.available_width(), 1.6);
+    let first = lay(ui, p.muted);
+    let size = vec2(first.size().x, text_height(&first));
     let (rect, resp) = if centered {
         let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y), Sense::hover());
         let rect = Rect::from_min_size(pos2(row.center().x - size.x / 2.0, row.min.y), size);
@@ -213,7 +269,7 @@ fn link_at(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, centered: bool, warn: bool
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     let color = if warn { p.warn } else if resp.hovered() { p.ink2 } else { p.muted };
     let g = lay(ui, color);
-    ui.painter().galley(rect.min, g, color);
+    paint_text(ui.painter(), rect.min, g);
     resp
 }
 
@@ -228,60 +284,67 @@ pub fn field_with(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut String,
     let l = text(ui, theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width(), 1.6));
     boxes::mark("label", l.rect);
     ui.add_space(5.6);
-    let out = Frame::new()
-        .fill(p.surface2)
-        .stroke(Stroke::new(1.0_f32, p.control))
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .id_salt(label)
-                    .password(password)
-                    .frame(false)
-                    .margin(Margin::ZERO)
-                    .char_limit(limit)
-                    .desired_width(f32::INFINITY)
-                    .font(theme::sans(16.0))
-                    .hint_text(egui::RichText::new(hint).font(theme::sans(16.0)).color(p.muted))
-                    .text_color(p.ink),
-            )
-        });
-    boxes::mark("input", out.response.rect);
-    if out.inner.has_focus() {
-        ui.painter().rect_stroke(out.response.rect.expand(1.0), 5, Stroke::new(2.0_f32, p.seal), StrokeKind::Outside);
+    // the page's input: 16 px text, 0.62em above and below, 0.75em beside, a 1 px border: 40.81 px high
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), INPUT), Sense::hover());
+    boxes::mark("input", rect);
+    ui.painter().rect_filled(rect, 4, p.surface2);
+    ui.painter().rect_stroke(rect, 4, Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
+    let row = ui.fonts(|f| f.row_height(&theme::sans(16.0)));
+    let inner = Rect::from_min_max(pos2(rect.min.x + 13.0, rect.center().y - row / 2.0), pos2(rect.max.x - 13.0, rect.center().y + row / 2.0));
+    let mut within = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let edit = within.add(
+        egui::TextEdit::singleline(value)
+            .id_salt(label)
+            .password(password)
+            .frame(false)
+            .margin(Margin::ZERO)
+            .char_limit(limit)
+            .desired_width(inner.width())
+            .font(theme::sans(16.0))
+            .hint_text(egui::RichText::new(hint).font(theme::sans(16.0)).color(p.muted))
+            .text_color(p.ink),
+    );
+    if edit.has_focus() {
+        ui.painter().rect_stroke(rect.expand(1.0), 5, Stroke::new(2.0_f32, p.seal), StrokeKind::Outside);
     }
     ui.add_space(below);
-    out.inner
+    edit
 }
+
+/// The page's input box (see `field_with`).
+const INPUT: f32 = 40.81;
 
 /// input.link: a link to read, select and copy, never to change.
 pub fn link_field(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &str) {
     if !label.is_empty() {
-        text(ui, theme::line(ui, label, theme::sans(s.small), p.ink2, 0.0));
+        text(ui, theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width(), 1.6));
         ui.add_space(5.6);
     }
     let mut shown: &str = value;
-    Frame::new().fill(p.surface2).stroke(Stroke::new(1.0_f32, p.control)).corner_radius(4).inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut shown)
-                .id_salt(("link", label))
-                .frame(false)
-                .margin(Margin::ZERO)
-                .desired_width(f32::INFINITY)
-                .font(theme::mono(14.0))
-                .text_color(p.seal2),
-        )
-    });
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), INPUT), Sense::hover());
+    ui.painter().rect_filled(rect, 4, p.surface2);
+    ui.painter().rect_stroke(rect, 4, Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
+    let row = ui.fonts(|f| f.row_height(&theme::mono(14.0)));
+    let inner = Rect::from_min_max(pos2(rect.min.x + 13.0, rect.center().y - row / 2.0), pos2(rect.max.x - 13.0, rect.center().y + row / 2.0));
+    let mut within = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    within.add(
+        egui::TextEdit::singleline(&mut shown)
+            .id_salt(("link", label))
+            .frame(false)
+            .margin(Margin::ZERO)
+            .desired_width(inner.width())
+            .font(theme::mono(14.0))
+            .text_color(p.seal2),
+    );
     ui.add_space(17.6);
 }
 
 /// .check: a tick box with its label; a click anywhere on it flips it.
 pub fn checkbox(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut bool) -> Response {
-    ui.add_space(4.0);
+    // (the page's 4 px above it never show: they fall into the larger margin of the field or note above)
     let (side, gap) = (13.0, 0.6 * s.small);
     let g = theme::para(ui, label, theme::sans(s.small), p.ink2, 0.0, ui.available_width() - side - gap, 1.6);
-    let h = g.size().y.max(side + 0.3 * s.small);
+    let h = text_height(&g).max(side + 0.3 * s.small);
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     boxes::mark(".check", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);
@@ -297,7 +360,7 @@ pub fn checkbox(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, value: &mut bool) -> 
         ui.painter().rect_filled(b, 2, p.surface2);
         ui.painter().rect_stroke(b, 2, Stroke::new(1.0_f32, if resp.hovered() { p.muted } else { p.control }), StrokeKind::Inside);
     }
-    ui.painter().galley(pos2(b.max.x + gap, rect.min.y), g, p.ink2);
+    paint_text(ui.painter(), pos2(b.max.x + gap, rect.min.y), g);
     ui.add_space(16.0);
     resp
 }
@@ -419,9 +482,10 @@ impl Badge {
 /// .seg: the segmented pills ("Saver | Standard | High"). Returns the segment clicked.
 pub fn segmented(ui: &mut Ui, p: &Pal, s: &Sz, labels: &[&str], selected: usize, enabled: &[bool]) -> Option<usize> {
     let pad_x = 0.95 * s.small;
-    let seg_h = (s.small * 1.6 + 0.8 * s.small).round();
+    let seg_h = s.small * 1.6 + 0.8 * s.small;
     let plain: Vec<_> = labels.iter().map(|l| theme::line(ui, l, theme::mono(s.small), p.ink2, 0.04 * s.small)).collect();
-    let widths: Vec<f32> = plain.iter().map(|g| g.size().x + 2.0 * pad_x).collect();
+    // CSS letter-spacing also follows a word's last letter
+    let widths: Vec<f32> = plain.iter().map(|g| g.size().x + 0.04 * s.small + 2.0 * pad_x).collect();
     let (outer, _) = ui.allocate_exact_size(vec2(widths.iter().sum::<f32>() + 8.0, seg_h + 8.0), Sense::hover());
     boxes::mark(".seg", outer);
     ui.painter().rect_stroke(outer, CornerRadius::same(255), Stroke::new(1.0_f32, p.control), StrokeKind::Inside);
@@ -479,7 +543,8 @@ pub fn slider(ui: &mut Ui, p: &Pal, value: &mut u32, width: f32, enabled: bool) 
 /// .picker: a pill that shows the chosen entry and opens a list below. Returns the entry clicked.
 pub fn picker(ui: &mut Ui, p: &Pal, s: &Sz, id: &str, entries: &[String], selected: usize, force_open: bool) -> Option<usize> {
     let shown = entries.get(selected).map(String::as_str).unwrap_or("");
-    let h = (s.small * 1.6 + s.small).round();
+    // the page's select: its text's own height (no line-height), 0.5em above and below, the border
+    let h = ui.fonts(|f| f.row_height(&theme::mono(s.small))).round() + s.small + 2.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
     boxes::mark(".picker", rect);
     let resp = resp.on_hover_cursor(CursorIcon::PointingHand);

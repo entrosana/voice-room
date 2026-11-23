@@ -117,10 +117,10 @@ fn badge(ui: &mut Ui, p: &Pal, at: Pos2, text: &str, on: bool) {
 
 /// .h2 with a badge behind it.
 fn h2_badge(ui: &mut Ui, p: &Pal, text: &str, word: &str) {
-    let g = theme::line(ui, text, theme::sans(18.4), p.ink, -0.09);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y), Sense::hover());
+    let g = theme::para(ui, text, theme::sans(18.4), p.ink, -0.09, f32::INFINITY, 1.6);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), widgets::text_height(&g)), Sense::hover());
     let after = rect.min.x + g.size().x + 0.5 * 11.52;
-    ui.painter().galley(rect.min, g, p.ink);
+    widgets::paint_text(ui.painter(), rect.min, g);
     badge(ui, p, pos2(after, rect.center().y), word, false);
     ui.add_space(10.0);
 }
@@ -497,10 +497,9 @@ impl App {
                 let f = theme::sans(sz.small);
                 let (before, link) = ("Free plan, CHF 0. Exact figures: ", "LiveKit dashboard");
                 let g = theme::rich(ui, &[(before, f.clone(), p.muted, false), (link, f.clone(), p.ink2, true), (".", f, p.muted, false)], ui.available_width(), 1.6);
-                let (rect, resp) = ui.allocate_exact_size(g.size(), Sense::click());
-                ui.painter().galley(rect.min, g.clone(), p.muted);
+                let (resp, origin) = widgets::text_click(ui, g.clone());
                 let on_link = |at: Pos2| {
-                    let i = g.cursor_from_pos(at - rect.min).ccursor.index;
+                    let i = g.cursor_from_pos(at - origin).ccursor.index;
                     (before.chars().count()..before.chars().count() + link.chars().count()).contains(&i)
                 };
                 if resp.hover_pos().map(on_link).unwrap_or(false) {
