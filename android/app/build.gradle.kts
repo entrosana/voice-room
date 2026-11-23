@@ -18,10 +18,17 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 19         // 1 browser wrapper, 2+ native; same key, so each installs over the last
-        versionName = "2.17-test"
+        // One-tap test version, not published; the name was agreed with the owner (2026-11-23). An update test
+        // needs two builds, an older and a newer one: -Pvcode=N+1 -Pvname=2.18-onetap2 make the second.
+        versionName = (project.findProperty("vname") as String?) ?: "2.18-onetap1"
         // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
         // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
         buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")
+        // Where on that site the updater looks (Updater.BASE): download/ is what is published. A test build can be
+        // given a folder of its own (-Pupdates=download/onetap/), so that what lies there is offered to it alone.
+        val updates = (project.findProperty("updates") as String?) ?: "download/"
+        require(Regex("^([A-Za-z0-9_-]+/)+$").matches(updates)) { "-Pupdates: folders on the site, ending in /" }
+        buildConfigField("String", "UPDATES", "\"$updates\"")
         // Phones: 64- and 32-bit ARM. WebRTC is ~12 MB per CPU type, so the
         // emulator ones are left out unless asked for (-Pabis=x86_64 for a test build).
         ndk {
