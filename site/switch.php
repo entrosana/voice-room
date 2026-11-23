@@ -624,7 +624,6 @@ if ($app) {
 
   <section class="card card-gap">
     <h2 class="h2">Rooms</h2>
-    <p class="occ">Everyone picks a room before joining. A room with a password needs it, from individual logins too; you never need one. A room without a password is open: anyone who opens the page can join it, under any name. Closing a room disconnects everyone in it and hides it until you open it again. Each room has a link with its name that opens the page with that room chosen; after a rename the old link still works. A room with a password can also be end-to-end encrypted: then its password never reaches this server and nobody can listen without it, you included, though you can still mute and remove people there.</p>
     <ul class="plist rooms">
       <li>
         <span class="pn"><?= $e(ROOM_MAIN_NAME) ?><small>room password (general login) · individual logins need none · <?= $e($nIn($inRoom('main'))) ?></small></span>
@@ -689,7 +688,6 @@ if ($app) {
         <input id="mpw" name="password" type="password" autocomplete="new-password" required>
         <label for="mpw2">The same again</label>
         <input id="mpw2" name="password2" type="password" autocomplete="new-password" required>
-        <p class="occ">The general login uses it. Whoever is in a room stays. Afterwards the vault copy (<code>voice-room password</code>) is out of date.</p>
         <button class="ctl small" type="submit">Set main room password</button>
       </form>
     </details>
@@ -697,7 +695,6 @@ if ($app) {
 
   <section class="card card-gap">
     <h2 class="h2">Private rooms</h2>
-    <p class="occ">Every individual login can have one private room. With a password it is end-to-end encrypted: the password never reaches this server, so nobody can listen in without it, not you, not Metanet, not LiveKit. Without a password it is open: anyone with its link can join, and it is not encrypted. You see whose room it is and how many are in it, not who. You can delete one (everyone in it is disconnected; its owner can make a new one), but not enter a locked one without its password.</p>
     <?php if ($privRooms): ?>
     <ul class="plist">
       <?php foreach ($privRooms as $r): ?>
@@ -764,7 +761,6 @@ if ($app) {
 
   <section class="card card-gap">
     <h2 class="h2">Individual logins</h2>
-    <p class="occ">An individual login starts with a personal link, an invitation for one person. With it they choose their own password, once. After that they log in with their name and that password on any device, with no time limit, until you revoke them. They can change their name and password themselves. Revoking one person changes nothing for the others.</p>
     <?php if ($newLink !== ''): ?>
     <p class="msg"><?= $relinked ? 'New link for' : 'Personal link for' ?> <strong><?= $e($newName) ?></strong><?= $relinked ? ': their old password and logins no longer work' : '' ?>. Copy it now, it is shown only this once, and send it to them. It works once: whoever saves a password with it gets the login.</p>
     <input class="link" type="text" readonly value="<?= $e($newLink) ?>" aria-label="Personal link for <?= $e($newName) ?>">
@@ -824,7 +820,8 @@ if ($app) {
       <?php if ($pmsg !== ''): ?><p class="msg<?= $perr ? ' err' : '' ?>" role="alert"><?= $e($pmsg) ?></p><?php endif; ?>
     </form>
     <?php $guests = recent_guests(30); ?>
-    <h3 class="h3">General login (room password), last 30 days</h3>
+    <details class="redit">
+    <summary>General login (room password), last 30 days<?= $guests ? ' · ' . count($guests) : '' ?></summary>
     <?php if ($guests): ?>
     <ul class="plist">
       <?php foreach ($guests as $gname => $g): ?>
@@ -834,10 +831,10 @@ if ($app) {
       </li>
       <?php endforeach; ?>
     </ul>
-    <p class="unote"><?= $spent['since'] ? 'Time spent is counted once a minute since ' . $e($when((int)$spent['since'])) . '; visits before that show “not measured”.' : 'Time spent is counted once a minute from now on; earlier visits show “not measured”.' ?> To shut out everyone on the general login: change the room password (<code>voice-room passwd</code>).</p>
     <?php else: ?>
     <p class="occ">Nobody.</p>
     <?php endif; ?>
+    </details>
   </section>
 
   <section class="card card-gap">
@@ -859,7 +856,6 @@ if ($app) {
       <input id="acn" name="newpw" type="password" autocomplete="new-password">
       <label for="acn2">The same new password again</label>
       <input id="acn2" name="newpw2" type="password" autocomplete="new-password">
-      <p class="occ">Once a username is set, signing in with the password asks for it too (empty: the password alone). Username and password also work under Individual login on the room page: one login for both. A new password signs you out on your other devices; your owner link keeps working.</p>
       <button class="primary" type="submit">Save</button>
       <?php if ($amsg !== ''): ?><p class="msg err" role="alert"><?= $e($amsg) ?></p><?php endif; ?>
     </form>
