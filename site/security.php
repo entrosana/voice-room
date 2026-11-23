@@ -22,6 +22,10 @@
 // offer with size and SHA-256 (download/version.json from android/publish.sh, download/windows.json
 // from windows/publish.sh). The APK's signing certificate is fixed: a new key would stop every
 // installed app from updating, so its fingerprint is written here.
+// The native Windows app (windows-rust/, offered beside the WebView2 app from 2026-11-23, owner: «as a second
+// windows link beside it»): its section and the lines about it show only while download/windows-native.json
+// (from windows-rust/publish.sh) names a version, as the room page's link does. Its statements were checked
+// on 2026-11-23 against the 0.5.0 source (GitHub branch sygnif-agent/loving-cannon-jp5qxu, 74cbbef).
 declare(strict_types=1);
 
 header('Content-Type: text/html; charset=utf-8');
@@ -56,6 +60,9 @@ $apk = $json('version.json');   // {versionCode, versionName, apk, sha256, size}
 $exe = $json('windows.json');   // {version, exe, sha256, size}
 $apkName = (string)($apk['versionName'] ?? '');
 $exeName = (string)($exe['version'] ?? '');
+$nat = $json('windows-native.json');   // {version, exe, sha256, size}: the native Windows app
+$natName = preg_match('/^[0-9]+(\.[0-9]+){0,3}$/', (string)($nat['version'] ?? '')) ? (string)$nat['version'] : '';
+$native = $natName !== '';   // on offer: the room page shows its link under the same test
 // Android 2.7+: no Firebase registration before notifications are on
 $lazyFcm = $apkName !== '' && version_compare($apkName, '2.7', '>=');
 // Android 2.14+: the microphone is held back until its frame encryption is on, and its last sound leaves
@@ -115,6 +122,10 @@ $toc = [
     ],
     'operations' => [['checks', 'Checks and alerts'], ['report', 'Found a problem?'], ['history', 'Page history']],
 ];
+if ($native) {
+    $toc['apps'][] = ['native', 'Windows native app (EXE)', [['native-download', 'Download'], ['native-what', 'What it does'],
+        ['native-tray', 'Tray and notifications'], ['native-data', 'On the computer'], ['native-updates', 'Updates'], ['native-verify', 'Check it yourself']]];
+}
 $where = [];   // anchor id => its page
 foreach ($toc as $pg => $list) {
     foreach ($list as $sec) {
@@ -376,7 +387,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <ul class="plain">
           <li><strong>In the browser.</strong> Web Push. The message is encrypted for your device (RFC 8291) and signed by this server (VAPID). Your browser's push service (Google, Mozilla, Apple or Microsoft) delivers it without being able to read it, but it sees that and when a message goes to your device.</li>
           <li><strong>Android app.</strong> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”, and the room's name for rooms other than the main one) in readable form.</li>
-          <li><strong>Windows app.</strong> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
+          <li><strong>Windows app<?= $native ? 's' : '' ?>.</strong> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
           <li><strong>Which joins.</strong> Joins to the main room and the owner's rooms, listed or not, go to everyone who has notifications on (with the room's name, except for the main room). A join to a private room goes only to that room's owner, and to nobody else. That note carries the joiner's name, which on Android passes through Google like every other note.</li>
           <li><strong>Also in the room.</strong> Since 17&nbsp;November&nbsp;2026 the people already in that room get the note too; only the joiner's own devices don't. The room page plays its own sound for it (a short plop when someone joins, the same plop backwards when someone leaves or drops out), so in the browser the note comes without a sound. The Android app from 2.10 and the Windows app from 2.5 show it without a sound too; older versions of the Android app show it with their usual sound. While the plop plays, and for its echo (about half a second in all), your microphone sends silence, so the plop never reaches the others through it: on the web page and in the Windows app since 17&nbsp;November&nbsp;2026, in the Android app from 2.13.</li>
           <li><strong>Turning them on</strong> needs a join from that device within the last 30 days.</li>
@@ -511,6 +522,39 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <pre class="cmd"><code>Get-FileHash .\VoiceRoom.exe -Algorithm SHA256</code></pre>
         <div class="callout limit"><span class="label">Same server</span>The hash is published on this same server: it shows that your copy is the one offered here and undamaged, not that this server is honest.</div>
       </section>
+<?php if ($native): ?>
+
+      <section id="native" aria-labelledby="native-h">
+        <h2 id="native-h">Windows native app (EXE) <a class="anchor" href="<?= $to('native') ?>" aria-label="Link to this section">#</a></h2>
+        <p>A second Windows app, offered beside the one above. It is a program of its own with no browser engine in it: it draws its window itself and talks to this site and to the media server directly, with LiveKit's library and WebRTC built in. The two apps can be used side by side.</p>
+
+        <h3 id="native-download">Download <a class="anchor" href="<?= $to('native-download') ?>" aria-label="Link to this section">#</a></h3>
+        <dl class="kv">
+          <dt>Version</dt><dd><?= $e($natName) . ' ' . $live ?></dd>
+          <dt>File</dt><dd><a href="/download/VoiceRoomNative.exe">VoiceRoomNative.exe</a><?= $mb($nat['size'] ?? null) !== '' ? ', ' . $mb($nat['size']) : '' ?></dd>
+          <dt>SHA-256</dt><dd><?= $sha($nat['sha256'] ?? null) !== '' ? '<code class="hash">' . $sha($nat['sha256']) . '</code>' : $unknown ?></dd>
+          <dt>Needs</dt><dd>Windows 10 or 11, 64-bit</dd>
+        </dl>
+        <p>From this site only. It is not code-signed, which is why Windows SmartScreen warns on the first start (More info, then Run anyway); a PC with Smart App Control switched on does not start it at all. There is no installer and it needs no administrator rights: it runs from where you saved it, as your user.</p>
+
+        <h3 id="native-what">What it does <a class="anchor" href="<?= $to('native-what') ?>" aria-label="Link to this section">#</a></h3>
+        <p>It talks to voice.entrosana.com (joining, rooms, login, the owner's dashboard) and to the media server this site names, and to nothing else. It uses the microphone and the loudspeakers; nothing in it asks for a camera or the screen. Its links (this page, entrosana.com, the mail address, and in the owner's dashboard LiveKit's console) open in your default browser or mail program. In end-to-end encrypted rooms it encrypts and decrypts on your computer, as the page and the Android app do.</p>
+
+        <h3 id="native-tray">Tray and notifications <a class="anchor" href="<?= $to('native-tray') ?>" aria-label="Link to this section">#</a></h3>
+        <p>As with the Windows app above, closing the window keeps it in the notification area, after leaving the room if you are in it. From there it shows a Windows notification when someone joins. It hears of joins through the same direct, encrypted stream from this server (TLS on port 50443); while that stream is down it asks the server every 30 seconds instead. Once a minute it asks who is in the room, for the icon's tooltip. Both use the proof of your last join. A click on the icon opens its menu: Open Voice Room, Notify me when someone joins, Start with Windows, Quit Voice Room.</p>
+
+        <h3 id="native-data">On the computer <a class="anchor" href="<?= $to('native-data') ?>" aria-label="Link to this section">#</a></h3>
+        <p>Everything it keeps is under <code>%LOCALAPPDATA%\VoiceRoomNative</code>: <code>settings.json</code> (device ID, name, room, microphone, noise suppression, volume and sound quality) and <code>account.json</code> (your login with “Remember me”, the owner's sign-in if you signed in as owner in the app, the proof of your last join and the notification switch). Never a password. It also writes a log, <code>voiceroom-native-log.txt</code>, beside the program where that folder can be written, otherwise in that folder: what the app did (sound devices, rooms joined, errors), with no password, login, cookie or proof of a join in it. It grows by a few lines per call and isn't trimmed yet. “Start with Windows” is off until you tick it; it then adds an entry named <code>VoiceRoomNative</code> under your user's Run key in the registry.</p>
+
+        <h3 id="native-updates">Updates <a class="anchor" href="<?= $to('native-updates') ?>" aria-label="Link to this section">#</a></h3>
+        <p>It doesn't update itself yet: a newer version is downloaded here and put in place of the old one. Its version, size and SHA-256 are in <code>download/windows-native.json</code> on this server.</p>
+
+        <h3 id="native-verify">Check it yourself <a class="anchor" href="<?= $to('native-verify') ?>" aria-label="Link to this section">#</a></h3>
+        <p>In PowerShell, in the folder with the file. The hash it prints, in capitals, must match the SHA-256 under <a href="<?= $to('native-download') ?>">Download</a>.</p>
+        <pre class="cmd"><code>Get-FileHash .\VoiceRoomNative.exe -Algorithm SHA256</code></pre>
+        <div class="callout limit"><span class="label">Same server</span>The hash is published on this same server: it shows that your copy is the one offered here and undamaged, not that this server is honest.</div>
+      </section>
+<?php endif; ?>
 <?php elseif ($p === 'operations'): ?>
       <section id="checks" aria-labelledby="checks-h">
         <h2 id="checks-h">Checks and alerts <a class="anchor" href="<?= $to('checks') ?>" aria-label="Link to this section">#</a></h2>
@@ -529,6 +573,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <section id="history" aria-labelledby="history-h">
         <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+<?php if ($native): ?>
+          <dt>23 Nov 2026</dt><dd>Windows native app 0.5.0: a second Windows app, offered beside the first (Windows native app, Join notifications).</dd>
+<?php endif; ?>
 <?php if ($dashApp): ?>
           <dt>23 Nov 2026</dt><dd>Android app 2.17.1: the owner dashboard opens inside the app (Android app).</dd>
 <?php endif; ?>
