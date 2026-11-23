@@ -10,50 +10,69 @@ Nothing of this is built or deployed yet. It comes after the Rust app 0.5.0.
 
 | | Version file on the site | Looks for an update | Then |
 |---|---|---|---|
-| Android app | `download/version.json` (version, file, size, SHA-256), written by `android/publish.sh` right after the APK is up | by itself when it comes to the front, at most every 30 minutes, never in a room; and when the version line is tapped | a card "Voice Room X is available" with Update; the settings page for the one-time permission, then "tap Update again"; download with a percentage; SHA-256 checked; Android's own "Update?" question |
+| Android app (2.16 and later) | `download/version.json` (version, file, size, SHA-256), written by `android/publish.sh` right after the APK is up | by itself when it is opened outside a room, at most every 30 minutes; and when the version line is tapped | a card "Voice Room X is available" with Update. **Update opens the download in the phone's browser; opening the download lets Android install it**, as on the first install. Nothing is downloaded or installed by the app itself |
 | Windows app (WebView2, 2.5.1) | `download/windows.json`, written by `windows/publish.sh` | only when asked: tray menu, or the page's "Get the app" line | download, size and SHA-256 checked, the EXE swapped, restart. Not signed: the site's security page says this catches a broken download, not a taken-over server |
 | Windows app (Rust, 0.5.0) | none | no | nothing yet |
 
 So the version files exist and are live: **the plan needs no new file on the site** and no deploy of its own.
 Publishing a new app version stays a deploy, as now.
 
-One finding on the way: the Android app on GitHub is 2.13 and has no birds; the owner's phone shows birds, so
-it runs a newer build from e14's uncommitted work. The Android steps below have to be made there.
+**Why the Android app no longer installs its own update** (checked again on 2026-11-23, after `main` had moved):
+until 2.15 it did what the raw plan describes (download in the app, SHA-256, Android's installer, the one-time
+"install unknown apps" permission). Google Play Protect blocked 2.15 on the owner's phone as "Harmful app".
+The trigger was not found: 2.13 and 2.14 had the same permission and installed. So 2.16 took out everything
+that can look like a dropper, among it the permission to install apps (`android/.../Updater.kt` says so), and
+passed Google's scan. Live today is 2.17.1 (the Android session's word; on GitHub `main` has 2.17-test, the
+rest is committed on e14 and not pushed).
 
-## Android: what changes
+## Android: the raw plan against today's app
 
-1. **Version file:** stays as it is.
-2. **Notice:** as it is.
-3. **Permission, once:** the card says what Android will ask and has the button to the right settings page (it
-   has). New: back in the app the update goes on by itself, no second tap. And the request is written down
-   (which version, when; good for ten minutes), because Android 11 ends the app when that switch is turned
-   (10 and 12 and later do not): at the next start it goes on by itself, unless you are in a room by then.
-4. **Download:** a progress bar; the size is checked as well as the SHA-256; a damaged download is deleted and
-   said so.
-5. **Taps:** on Android 12 and later your tap in the app can be the only one. Android allows that when the app
-   updates itself, has the one-time permission, declares one more permission in its manifest
-   (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, granted without asking) and is built for a recent enough Android:
-   today's build (target 34) qualifies up to Android 16; for Android 17 the app has to be built for 35, or
-   Android asks again. Older phones, and every case where Android decides otherwise, get Android's own "Update?"
-   question as today: one tap more, nothing breaks.
-6. **After the install** Android closes the app, because it replaces it while it runs. Whether it can come back
-   by itself is for the phone test; if not, a notification "Voice Room was updated" that opens it.
-7. **When something fails** the old version stays and the card says why and what to do: not allowed (the button
-   again), no connection or broken off (Try again), damaged download, not enough room, refused by Android (its
-   own reason: another signing key, an older version, or from 2027 "developer not verified", see 8).
-8. **Google's developer verification** (new, and not in the raw plan's reach to solve in code): from 2027 a
-   certified Android phone installs and updates an app from outside the store only if its developer is
-   registered with Google and the app's name and signing key are registered there. Otherwise the update fails
-   unless the phone's owner has gone through Google's "advanced flow" once (developer options, restart, a day's
-   wait). Today this is enforced in four countries and only for app stores; APKs from a website are announced
-   for the months after January 2027, no date per country. Two ways to register: a free "limited distribution"
-   account (no ID, up to 50 phones, each one enrolled by a link and a confirmation on the phone), or the full
-   one (25 dollars, photo ID, proof of address). For a room of friends the free one may do. Only the owner can
-   register. The app should know this failure and say what it is.
+Steps 3 to 5 of the raw plan (the permission inside the app, the download inside the app, one tap on Android
+12 and later) need exactly the permission that 2.16 took out. So there are two ways, and they exclude each
+other:
 
-Why no signature of our own on Android: Android itself takes an update only if it carries the same signing key
-as the installed app and is not older. A taken-over server can therefore not push anything; the SHA-256 is
-there to catch a broken download early.
+**A. The browser installs it (what is live).** Update, the browser downloads, you open the download, Android
+asks "Update?", done: three to four taps. Nothing in the app that Play Protect can read as a dropper. What
+can still be made easier here, with the next Android build:
+- the notice says the steps before you tap ("it downloads in your browser; open the download; Update");
+- back in the app with the old version still there, it reminds you: "Open the download to finish";
+- when something fails, the notice says why (no browser, no connection), as it does.
+
+**B. The app installs it (the raw plan).** After the one-time permission, one tap on Android 12 and later,
+a progress bar, the checksum checked. What that takes:
+- the permission to install apps again, and one more (`UPDATE_PACKAGES_WITHOUT_USER_ACTION`, granted without
+  asking). Android then skips its own question when the app updates itself and is built for a recent enough
+  Android: today's build (target 34) qualifies up to Android 16; for Android 17 it must be built for 35;
+- back from the settings page the update goes on by itself; the request is written down (which version,
+  when; good for ten minutes), because Android 11 ends the app when that switch is turned (10 and 12 and
+  later do not);
+- the size checked as well as the SHA-256; a damaged download deleted and said so;
+- after the install Android closes the app, because it replaces it while it runs; whether it can come back
+  by itself is for the phone test, else a notification "Voice Room was updated" that opens it.
+The risk: Play Protect again. If it blocks a version, nobody can install or update until another one
+passes: the opposite of uncomplicated.
+
+**Recommended:** stay with A now, and try B only as a test, in this order: register with Google first (see
+below; needed from 2027 anyway, and a registered developer is the likeliest way for an app that installs its
+own updates to be accepted, though nobody has promised that); then build B as a test version that is not
+published, and look at Play Protect's verdict on the emulator with Google Play and on his phone, as e14 did for
+2.16; then decide. Reason: the cause of 2.15's block is not known. 2.13 and 2.14 passed with the same
+permission, so B may pass too, but a block costs more than three taps save.
+
+Either way:
+- **When something fails** the old version stays and the notice says why and what to do.
+- **Android itself** takes an update only if it carries the same signing key as the installed app and is not
+  older. A taken-over server can therefore not push anything; the SHA-256 in the version file is there to
+  catch a broken download (way B).
+- **Google's developer verification** (new, and nothing code can solve): from 2027 a certified Android phone
+  installs and updates an app from outside the store only if its developer is registered with Google and the
+  app's name and signing key are registered there. Otherwise the update fails unless the phone's owner has
+  gone through Google's "advanced flow" once (developer options, restart, a day's wait). Today this is
+  enforced in four countries and only for app stores; APKs from a website are announced for the months after
+  January 2027, no date per country. Two ways to register: a free "limited distribution" account (no ID, up
+  to 50 phones, each one enrolled by a link and a confirmation on the phone), or the full one (25 dollars,
+  photo ID, proof of address). For a room of friends the free one may do. Only the owner can register. This
+  holds for way A as for way B: the browser's install is an install too.
 
 ## Windows: what changes
 
@@ -97,22 +116,25 @@ is a different job: say which.
 
 ## Needed from the owner
 
-1. His word for each publish, as now. Nothing else on the site changes.
-2. A signing key for Windows: made on e14, the private half in `pass` and used by `publish.sh` there, never on
+1. Android: A or B (above). A needs nothing but his word for the next publish.
+2. His word for each publish, as now. Nothing else on the site changes.
+3. A signing key for Windows: made on e14, the private half in `pass` and used by `publish.sh` there, never on
    the server; the public half goes into the source.
-3. A test on his phone and on his laptop: neither can be tested from a cloud session or on e14.
-4. Google's registration for the Android app, before the announced months of 2027 reach his users' country:
+4. A test on his phone and on his laptop: neither can be tested from a cloud session or on e14.
+5. Google's registration for the Android app, before the announced months of 2027 reach his users' country:
    which of the two accounts, and doing it (it is his identity).
-5. A decision: how Windows users get from the WebView2 app to the Rust app. Its version is 0.5.0, the WebView2
+6. A decision: how Windows users get from the WebView2 app to the Rust app. Its version is 0.5.0, the WebView2
    app's 2.5.1, and that app only takes a higher number from `windows.json`. Either the Rust app takes over the
    numbering (3.0) and that file, and the old app updates itself into the new one; or the two stay side by side
    with a file each until he says so.
 
 ## Order
 
-1. Android, on e14 (steps 3 to 7; small, the updater is there).
-2. The Rust app's updater (new; testable on the bench with a version file of its own and a test key).
-3. The change-over from the WebView2 app.
+1. The Rust app's updater (new; testable on the bench with a version file of its own and a test key). It is
+   the larger gain: today's Windows app neither looks by itself nor can tell a forged update from a real one.
+2. Android, way A's wording, with the next Android build on e14.
+3. Google's registration; then, if he wants one tap, way B as a test version.
+4. The change-over from the WebView2 app.
 
 ## Checked on the web (2026-11-23)
 

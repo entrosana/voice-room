@@ -26,7 +26,8 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
 ## Where things stand
 
 - **Code:** version 0.5.0, in this folder. Written in a cloud session on 2026-11-23 on top of `native-rust`
-  (b40cd80), as commits on the session's branch `sygnif-agent/loving-cannon-jp5qxu`; they reach GitHub when the
+  (b40cd80; `main` has moved on since, to f842140 on GitHub and further on e14: Android 2.14 to 2.17.1, the
+  page's birds, `site/switch.php`; nothing of that touches `windows-rust/`), as commits on the session's branch `sygnif-agent/loving-cannon-jp5qxu`; they reach GitHub when the
   owner says push. Nothing of it is deployed anywhere, and no live room was joined.
 - **What the owner has:** still 0.4.0: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
   `cf2e4e7ebce3e34393ad3d71b0bdb0a0931ccc67c798cdca7e5e68b194c7a22d`, EXE inside
@@ -144,17 +145,18 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 ## Also open, and what the owner queued (2026-11-23)
 
 1. **Updates from inside the apps** (next; nothing of it is in 0.5.0): his raw plan, refined, is `UPDATES.md`
-   at the repository's top. In short: Android has most of it already (`android/.../Updater.kt`); what changes
-   there is the permission step going on by itself, one tap on Android 12 and later, clearer failures. Windows:
-   the updater goes into the Rust app, with a signed version file. No new file on the site. Found on the way:
-   from 2027 Google wants the developer of an app from outside the store registered, or updates fail on
-   certified phones: only the owner can register. And: «also make sure the updates will be synced
-   automatically» (read as: the apps look by themselves, the publish scripts write the version files).
+   at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
+   update, because Play Protect blocked 2.15, which installed it itself; the raw plan's "one tap" needs that
+   permission back, so the plan sets the two ways side by side and recommends the order (stay, register with
+   Google, then test). Windows: the updater goes into the Rust app, with a signed version file. From 2027
+   Google wants the developer of an app from outside the store registered, or updates fail on certified
+   phones: only the owner can register. And: «also make sure the updates will be synced automatically» (read
+   as: the apps look by themselves, the publish scripts write the version files).
 2. **Android app, after that:** «it zoomes out when i open options. that shouldnt be. keep original view».
-   Not found from here: the Android app on GitHub (2.13) has no code that scales the screen, and it is not the
-   build on his phone (that one has birds; it is e14's uncommitted work). The web page does not overflow
-   sideways at phone widths with Options open (360, 393 and 320 px, also with long microphone names), which
-   would make a browser zoom out. To be looked at on e14, with his word on what exactly he sees.
+   Found once `main` had the code (2.16, `android/.../FitLayout.kt`): the page is drawn smaller whenever its
+   column is taller than the screen, and open Options make it taller. The fix (the page's size is chosen as if
+   Options were folded; open, the page scrolls) is written against `main` on a branch of its own, not built:
+   building and the emulator are e14's.
 3. His answer on the window frame: Windows' title bar in the app's dark colour (Windows 11), or a frame the app
    draws itself.
 4. Whether to commit the live `site/switch.php` on `main`.
