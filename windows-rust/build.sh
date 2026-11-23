@@ -4,7 +4,8 @@
 #   ./build.sh linux      target/release/voiceroom (the app) and voiceroom-cli (the console test tool)
 #   ./build.sh windows    dist/VoiceRoomNative.exe and dist/voiceroom-cli.exe (each one file, nothing beside it)
 #
-# Needs the user-level toolchain in ~/rust-toolchain (set up 2026-11-18):
+# On e14 it uses the user-level toolchain in ~/rust-toolchain (set up 2026-11-18); on another machine set up
+# the same with tools/setup-toolchain.sh first, or have the tools on PATH:
 #   rustup + Rust stable with target x86_64-pc-windows-msvc     (RUSTUP_HOME/CARGO_HOME inside it)
 #   LLVM 21 (clang, clang-cl, lld-link, llvm-lib): Ubuntu 24.04 packages from apt.llvm.org, unpacked, not installed.
 #       LiveKit's webrtc-sys needs clang 21 or later on Linux (it compiles against Chromium's own libc++).
@@ -14,7 +15,7 @@
 # The WebRTC library itself comes prebuilt from LiveKit (webrtc-sys downloads it on the first build).
 set -euo pipefail
 cd "$(dirname "$0")"
-. "$HOME/rust-toolchain/env.sh"
+if [ -f "$HOME/rust-toolchain/env.sh" ]; then . "$HOME/rust-toolchain/env.sh"; fi   # e14; elsewhere: tools/setup-toolchain.sh
 what=${1:-both}
 if [ "$what" = linux ] || [ "$what" = both ]; then
   nice -n 10 cargo build --release

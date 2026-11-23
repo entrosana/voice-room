@@ -1,9 +1,11 @@
 # Drives the native app's real window on a virtual display (clicks, typing, pictures), against the bench.
 # Source it; then: start [VAR=value...], click X Y, typ "text", key Return, snap name, stop.
-S=/tmp/claude-1000/-home-g2thek-sygnif/1a39dc60-80e9-4730-8a06-47bd8995ea61/scratchpad
-D=$S/drive
+# Pictures and logs go to $OUT (default test/out). BIN: the Linux build; the Windows EXE runs under Wine
+# with $WINE_X (e14: ~/rust-toolchain/bin/wine-vr-x, Wine without a sound driver). Needs Xvfb, xdotool, ImageMagick.
+H=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+D=${OUT:-$H/out}; mkdir -p "$D"
 export DISPLAY=:97
-BIN=${BIN:-/home/g2thek/voice-metanet/windows-rust/target/debug/voiceroom}
+BIN=${BIN:-$H/../target/debug/voiceroom}
 xvfb() { [ -S /tmp/.X11-unix/X97 ] || { (Xvfb :97 -screen 0 1400x1100x24 -nolisten tcp >"$D/xvfb.log" 2>&1 & echo $! > "$D/xvfb.pid"); sleep 1.5; }; }
 start() {   # start DATA_DIR [VAR=value ...]
   xvfb
@@ -25,13 +27,13 @@ key() { xdotool key "$1"; sleep ${2:-0.5}; }
 snap() { import -window $WID "$D/$1.png" 2>/dev/null; echo "snap $1"; }
 stop() { kill $(cat "$1/pid") 2>/dev/null; sleep 0.5; }
 # the Windows program under Wine on the same virtual display (no sound driver): startw DATA_NAME [VAR=value ...]
-WEXE=/home/g2thek/voice-metanet/windows-rust/target/x86_64-pc-windows-msvc/release/voiceroom.exe
+WEXE=${WEXE:-$H/../target/x86_64-pc-windows-msvc/release/voiceroom.exe}
 startw() {
   xvfb
   local data=$1; shift
   mkdir -p "$D/$data"
   (cd "$D" && env VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$data" VOICEROOM_TEST_TONE=1 "$@" \
-    "$HOME/rust-toolchain/bin/wine-vr-x" "$WEXE" > "$D/$data/app.log" 2>&1 &
+    "${WINE_X:-$HOME/rust-toolchain/bin/wine-vr-x}" "$WEXE" > "$D/$data/app.log" 2>&1 &
     echo $! > "$D/$data/pid")
   for i in $(seq 1 80); do WID=$(xdotool search --name "Voice Room 0" 2>/dev/null | head -1); [ -n "$WID" ] && break; sleep 0.5; done
   sleep 2

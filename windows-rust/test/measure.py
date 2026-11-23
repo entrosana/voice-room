@@ -2,7 +2,8 @@
 # and estimate how much cyan lies over the row's ground: the low values are the haze between bars, the high ones the bars.
 import sys, math
 from PIL import Image
-S='/tmp/claude-1000/-home-g2thek-sygnif/1a39dc60-80e9-4730-8a06-47bd8995ea61/scratchpad/ringcmp/'
+import os
+S = (os.environ.get('OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')) + '/'   # the pictures' folder
 def centers(im, x0, x1):
     w,h=im.size; px=im.load(); rows={}
     for y in range(h):

@@ -5,6 +5,23 @@ with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.
 to replace the WebView2 Windows app later. Full history and test results: `RESULT.md`. Changes to LiveKit's
 glue code: `VENDOR.md`. The site's side of the owner dashboard: `server/README.md`.
 
+## If you are a cloud session (not on e14)
+
+You have this branch: the code, the tests, the bench scripts, the docs, and the owner's findings quoted below.
+You do **not** have what lives on e14, the owner's Linux machine: its toolchain (`~/rust-toolchain`), its docker
+bench and the recorded speech `reactivity.js` used, Wine with the sound driver off, Nextcloud (where the owner's
+packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the password vault.
+
+- Set up the tools with `tools/setup-toolchain.sh` (Linux build and tests) or `tools/setup-toolchain.sh windows`
+  (Windows cross build: its first run downloads Microsoft's C runtime and SDK, i.e. accepts Microsoft's licence:
+  ask the owner first). The first build also downloads LiveKit's prebuilt WebRTC from GitHub.
+- You can: write both fixes below, build for Linux, run `cargo test --bin voiceroom` (the sound tests run through
+  WebRTC's own processing without any sound device), and commit to `native-rust`. Push when the owner says so.
+- You cannot from here, and must not try: deploy or touch the live site, or join a live room. The bench needs
+  docker and Chrome (Playwright); if the container has neither, leave the bench runs, the Wine checks, the
+  Windows package and its upload to a session on e14, and say so in your report.
+- The window can be tested without a screen: `xvfb-run` (installed by the setup script) and `test/drive.sh`.
+
 ## Where things stand
 
 - **Code:** this folder, on branch `native-rust` of github.com/entrosana/voice-room (pushed 2026-11-23, based
@@ -90,11 +107,12 @@ package, Nextcloud, and ask him for the new log.
 
 ## Build
 
-    source ~/rust-toolchain/env.sh        # Rust 1.100 + windows-msvc target, LLVM 21, cargo-xwin, all user-level
+    tools/setup-toolchain.sh windows      # once, on a machine that is not e14
+    source ~/rust-toolchain/env.sh        # Rust 1.100 + windows-msvc target, LLVM 21, cargo-xwin
     ./build.sh                            # Linux and Windows release builds into dist/ (+ SHA256SUMS.txt)
     cargo test --bin voiceroom            # unit tests (10)
     cargo xwin test --release --target x86_64-pc-windows-msvc --bin voiceroom --no-run
-    ~/rust-toolchain/bin/wine-vr target/x86_64-pc-windows-msvc/release/build/voiceroom/*/out/voiceroom-*.exe
+    ~/rust-toolchain/bin/wine-vr target/x86_64-pc-windows-msvc/release/build/voiceroom/*/out/voiceroom-*.exe   # e14's Wine
 
 The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is compiled from here
 (`[patch.crates-io]` in `Cargo.toml`).
@@ -102,13 +120,14 @@ The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is comp
 ## Test (the bench only, never the live rooms)
 
 - `test/bench/`: the bench's scripts (a throwaway LiveKit dev server in docker `vr-rooms` plus the site's real PHP
-  under `php -S` on :8790). `setup.sh` (once), `python3 test/bench/make-tones.py`, then before each test run
-  `RB=$PWD/test/bench test/prep.sh` (resets the fixture: main password `mainpass`, owner Boss / `ownerpass`,
+  under `php -S` on :8790; needs docker, PHP 8 and Chrome via Playwright). `test/bench/setup.sh` (once),
+  `python3 test/bench/make-tones.py`, then before each test run `test/prep.sh` (resets the fixture: main password `mainpass`, owner Boss / `ownerpass`,
   logins Anna / `annapw` and Ben / `benpw`, rooms Games `gamespw` and Lounge). `sync.sh` copies the site from
-  `~/voice-metanet` and the LiveKit browser SDK from `~/sygnif/livekit/web/`.
-- The session's own bench, with the recorded speech `talk.wav` that `reactivity.js` used (30 s, 48 kHz mono),
-  is `/tmp/claude-1000/-home-g2thek-sygnif/1a39dc60-80e9-4730-8a06-47bd8995ea61/scratchpad/` (`rooms-bench/`,
-  `react/`): a scratch folder, gone after a reboot.
+  this repository and the LiveKit browser SDK 2.22.2 (e14's copy, else fetched once from jsdelivr).
+- The recorded speech `reactivity.js` used (`talk.wav`, 30 s, 48 kHz mono) is not in git: it is in a scratch folder
+  on e14 that a reboot clears. Any speech recording works (`TALK=file.wav`).
+- The scripts write their pictures and logs to `test/out/` (or `$OUT`); `NODE_PATH` must point at a
+  `node_modules` with Playwright.
 - Scripts: `rusttest.js` (console tool, 28 checks, incl. encryption both ways), `leakscan.js` + `sinescan.py`
   (no clean audio without the key), `drive.sh` (clicks and types in the real window on a virtual display, also the
   EXE under Wine), `reactivity.js` + `compare.py` (ring movement against the web app), `calib.html`,
@@ -127,7 +146,8 @@ The first build downloads LiveKit's prebuilt WebRTC; `vendor/webrtc-sys` is comp
   automated test clients in live rooms. Never sign in as owner on the live site for a check (it alerts his phone).
 - e14's sound server carries the SYGNIF call audio: never play or record test audio through sound devices on
   e14. Tests use the test tone; Wine runs without a sound driver (`~/rust-toolchain/bin/wine-vr*`).
-- Commit or push only when he asks. `~/voice-metanet` is shared with another session (uncommitted Android work,
+- From a cloud session: never deploy, never touch the live site, never join a live room.
+- Commit or push only when he asks. On e14, `~/voice-metanet` is shared with another session (uncommitted Android work,
   `site/security.php`): never `git add -A` there, never switch its branch; commit from a worktree, as this
   branch was.
 - Secrets only in `pass`. Single-file deploys: rsync to a temporary name, compare md5, `php -l`, then `mv`;

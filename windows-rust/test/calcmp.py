@@ -2,7 +2,8 @@
 # distance from the centre (mean over the whole circle), and the mean difference of the two pictures.
 import sys, math
 from PIL import Image, ImageChops
-S='/tmp/claude-1000/-home-g2thek-sygnif/1a39dc60-80e9-4730-8a06-47bd8995ea61/scratchpad/ringcmp/'
+import os
+S = (os.environ.get('OUT') or os.path.join(os.path.dirname(os.path.abspath(__file__)), 'out')) + '/'   # the pictures' folder
 def cyan(px, x, y): return max(0.0, (px[x, y][1] - 35) / (212 - 35))
 for sc in (1, 2):
     w = Image.open(S + f'calib-web-{sc}x.png').convert('RGB'); n = Image.open(S + f'calib-native-{sc}x.png').convert('RGB')

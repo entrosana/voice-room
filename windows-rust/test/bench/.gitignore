@@ -6,3 +6,4 @@
 /fixture.json
 /fixture.err
 *.wav
+/livekit-client.umd.js
