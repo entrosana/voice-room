@@ -580,7 +580,7 @@ a.acct-btn { text-decoration: none; }   /* the owner page's "Back to the room" p
 .install .ctl:not([hidden]) { margin-top: 16px; }
 .install .hint { text-align: center; }
 .getapp { margin: 14px 0 0; font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); letter-spacing: .03em; text-align: center; }
-.getapp a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; }
+.getapp a { color: var(--ink-2); text-decoration: underline; text-underline-offset: 3px; white-space: nowrap; }
 .getapp a:hover { color: var(--seal); }
 .install:empty, .install:not(:has(:not([hidden]))) { display: none; }
 

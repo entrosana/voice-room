@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>rogue2</title>
+<script src="livekit-client.umd.js"></script>
+<script>
+// Bench only: joins a LiveKit room with a token minted outside join.php and a WRONG E2EE key, and talks
+// (fake microphone), so the room page's people get frames they can't decrypt.
+window.go = async (url, token, key) => {
+  const LK = window.LivekitClient;
+  const e2ee = { keyProvider: new LK.ExternalE2EEKeyProvider(), worker: new Worker('livekit-client.e2ee.worker.js') };
+  const r = new LK.Room({ e2ee });
+  await e2ee.keyProvider.setKey(key);
+  await r.setE2EEEnabled(true);
+  await r.connect(url, token);
+  await r.localParticipant.setMicrophoneEnabled(true);
+  window.room = r;
+  return true;
+};
+</script>

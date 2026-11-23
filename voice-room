@@ -26,7 +26,8 @@
 #   voice-room log [n]           last n join attempts / switches
 #   voice-room logs              tail of the Metanet LiveKit / TLS front / watchdog logs
 #   voice-room restart [sfu|front]
-#   voice-room deploy            push page, PHP, control script, front and config
+#   voice-room deploy [--dry] [--force]  guarded push of page, PHP, control script, front and config: refused
+#                                while people are in a room (--force); --dry uploads, compares and checks only
 #   voice-room init              (re)write config.php + backends.php from the vault
 #                                (does not change which server is active)
 #   voice-room url               the link to hand out
@@ -154,12 +155,55 @@ case "$cmd" in
     } | ssh -o ConnectTimeout=15 metanet 'umask 077; cat > ~/voice-data/backends.php.new && mv -f ~/voice-data/backends.php.new ~/voice-data/backends.php && echo "backends.php written"'
     m 'php ~/voice-data/admin.php backend' ;;
   deploy)
+    # Guarded (gap analysis 2026-11-23, TR-2): refused while people are in a room (unless --force); the live
+    # copies kept in archive/pre-deploy-<time>/ first; every file uploaded to ~/tmp/deploy, compared there (md5)
+    # and its PHP checked (php -l, the 8.5 Metanet has, else the default) BEFORE anything is replaced; then all
+    # moved into place in one go. --dry stops before the move and removes the uploads.
     cd "$HERE"
-    m 'mkdir -p ~/voice-data ~/livekit ~/tmp && chmod 700 ~/voice-data'
-    rsync -rlt --chmod=F644,D755 site/.htaccess site/plopp-join.wav site/plopp-leave.wav site/index.php site/join.php site/notify.php site/owner.php site/owner.js site/switch.php site/security.php site/security.css site/app.js site/opts.js site/birds.js site/style.css site/favicon.svg site/robots.txt site/inconsolata-latin.woff2 site/livekit-client.e2ee.worker.js site/rnnoise-worklet.js site/rnnoise-worker.js site/rnnoise.wasm site/rnnoise_simd.wasm metanet:voice.entrosana.com/
-    rsync -rlt --chmod=F600 data/lib.php data/admin.php data/fcm.php metanet:voice-data/   # fcm.php: lib.php requires it
-    rsync -rlt --chmod=F755 voice-ctl metanet:livekit/
-    rsync -rlt --chmod=F644 wss-front.mjs livekit.yaml metanet:livekit/
+    force=0; dry=0
+    for a in "$@"; do case "$a" in --force) force=1 ;; --dry) dry=1 ;; *) echo "unknown: $a" >&2; exit 2 ;; esac; done
+    if [ "$force" = 0 ] && [ "$dry" = 0 ]; then
+      w="$("$0" who 2>&1)"
+      printf '%s\n' "$w" | grep -qE ': empty$' \
+        || { printf '%s\n' "$w"; echo "people are in a room: deploy later, or: voice-room deploy --force" >&2; exit 1; }
+    fi
+    # what goes where: "mode local-path remote-dir"
+    DEPLOY=()
+    for f in .htaccess plopp-join.wav plopp-leave.wav index.php join.php notify.php owner.php owner.js switch.php \
+             security.php security.css app.js opts.js birds.js style.css favicon.svg robots.txt inconsolata-latin.woff2 \
+             livekit-client.e2ee.worker.js rnnoise-worklet.js rnnoise-worker.js rnnoise.wasm rnnoise_simd.wasm \
+             sw.js manifest.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png; do
+      [ -f "site/$f" ] && DEPLOY+=("644 site/$f voice.entrosana.com")
+    done
+    for f in lib.php admin.php fcm.php; do DEPLOY+=("600 data/$f voice-data"); done   # fcm.php: lib.php requires it
+    DEPLOY+=("755 voice-ctl livekit" "644 wss-front.mjs livekit" "644 livekit.yaml livekit")
+    m 'mkdir -p ~/voice-data ~/livekit ~/tmp/deploy && chmod 700 ~/voice-data ~/tmp/deploy && rm -f ~/tmp/deploy/*'
+    # 1. the live copies, before anything changes
+    A="$HERE/archive/pre-deploy-$(date +%Y%m%d-%H%M%S)"
+    for d in "${DEPLOY[@]}"; do
+      read -r mode src dir <<<"$d"; mkdir -p "$A/$dir"
+      rsync -t "metanet:$dir/$(basename "$src")" "$A/$dir/" 2>/dev/null || true
+    done
+    echo "live copies kept in $A"
+    # 2. upload, under flat names <dir>__<file>
+    for d in "${DEPLOY[@]}"; do
+      read -r mode src dir <<<"$d"
+      rsync -t --chmod=F"$mode" "$src" "metanet:tmp/deploy/${dir}__$(basename "$src")" \
+        || { echo "upload failed: $src: nothing replaced" >&2; m 'rm -rf ~/tmp/deploy'; exit 1; }
+    done
+    # 3. compared and checked there, before anything is replaced
+    here="$(for d in "${DEPLOY[@]}"; do read -r mode src dir <<<"$d"; printf '%s  %s\n' "$(md5sum < "$src" | cut -d' ' -f1)" "${dir}__$(basename "$src")"; done | sort -k2)"
+    there="$(m 'cd ~/tmp/deploy && md5sum -- *' | sort -k2)"
+    [ "$here" = "$there" ] \
+      || { diff <(printf '%s\n' "$here") <(printf '%s\n' "$there") >&2; echo "the uploads differ from the files here: nothing replaced" >&2; m 'rm -rf ~/tmp/deploy'; exit 1; }
+    m 'PHP=/opt/plesk/php/tuxcare-php-8.5/bin/php; [ -x "$PHP" ] || PHP=php; bad=0
+       for f in ~/tmp/deploy/*.php; do "$PHP" -l "$f" >/dev/null 2>&1 || { echo "PHP LINT FAILED: $f"; bad=1; }; done; exit $bad' \
+      || { echo "a PHP file fails php -l: nothing replaced" >&2; m 'rm -rf ~/tmp/deploy'; exit 1; }
+    echo "uploads compared (md5) and checked (php -l): $(printf '%s\n' "$here" | grep -c .) files"
+    if [ "$dry" = 1 ]; then m 'rm -rf ~/tmp/deploy'; echo "dry run: nothing replaced"; exit 0; fi
+    # 4. all into place in one go
+    m 'cd ~/tmp/deploy && for f in *; do mv -f -- "$f" ~/"${f%%__*}/${f#*__}" || exit 1; done && rmdir ~/tmp/deploy' \
+      || { echo "MOVING INTO PLACE FAILED PART-WAY. The live copies of before are in $A: put each back with rsync -t $A/<dir>/<file> metanet:<dir>/" >&2; exit 1; }
     # The 590 KB SDK: e14's uplink is ~17 KB/s, so let Metanet fetch the same
     # version itself and only fall back to uploading if the bytes differ.
     want="$(sha256sum "$SDK_SRC" | cut -d' ' -f1)"
@@ -168,8 +212,7 @@ case "$cmd" in
       m "curl -fsSL -m 60 -o ~/tmp/lk-sdk.js https://cdn.jsdelivr.net/npm/livekit-client@$SDK_VER/dist/livekit-client.umd.js && [ \"\$(sha256sum ~/tmp/lk-sdk.js | cut -d' ' -f1)\" = $want ] && chmod 644 ~/tmp/lk-sdk.js && mv -f ~/tmp/lk-sdk.js ~/voice.entrosana.com/livekit-client.umd.js && echo 'SDK fetched on Metanet (hash matches e14)'" \
         || { echo "SDK hash differs from CDN copy, uploading from e14"; rsync -t --chmod=F644 "$SDK_SRC" metanet:voice.entrosana.com/livekit-client.umd.js; }
     fi
-    m 'for f in ~/voice.entrosana.com/index.php ~/voice.entrosana.com/join.php ~/voice.entrosana.com/switch.php ~/voice.entrosana.com/security.php ~/voice-data/lib.php ~/voice-data/admin.php ~/voice-data/fcm.php; do php -l "$f" >/dev/null || echo "PHP LINT FAILED: $f"; done
-       rm -f ~/voice.entrosana.com/index.html; ~/livekit/voice-ctl status' || true
+    m 'rm -f ~/voice.entrosana.com/index.html; ~/livekit/voice-ctl status' || true
     # nothing secret may be reachable after a deploy (SECURITY-HARDENING.md item 2): fail loudly if it is
     "$HERE/voice-guard" check || { echo "DEPLOYED, BUT THE SECURITY CHECK FAILED: see above, fix before anything else" >&2; exit 1; }
     echo "deployed. Changes to livekit.yaml or wss-front.mjs need: voice-room restart sfu|front" ;;

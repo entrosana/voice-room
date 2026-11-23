@@ -19,12 +19,13 @@ import kotlin.math.sin
  * mentions it.
  *
  * The rule, the same as on the web page. A whistle is nearly one pure tone: the loudest frequency of the
- * sound lies between 650 and 4500 Hz, and at least 90 % of the sound's energy sits within 190 Hz of it.
- * A voice does not look like that for long, its energy is spread over its harmonics. Six such looks in a
- * row (0.2 s, MainActivity looks about 30 times a second) are a whistle; a flute or a high, pure sung
+ * sound lies between 650 and 4500 Hz, and at least 92 % of the sound's energy sits within 190 Hz of it.
+ * A voice does not look like that for long, its energy is spread over its harmonics. Three such looks in
+ * a row (0.07 s, MainActivity looks about 30 times a second) are a whistle; a flute or a high, pure sung
  * note passes as one too. Measured on e14 (2026-11-23) with 20 recordings of people whistling and 38
- * minutes of seven people reading aloud: every whistle found, no reading mistaken for one (its longest
- * run was 2 of the 6 looks needed).
+ * minutes of seven people reading aloud, each also through Opus: every whistle found, no reading mistaken
+ * for one (never more than 1 look in a row of the 3 needed). Until 2.17 it took six looks at 90 % and
+ * -55 dB (owner, 2026-11-23: «it works but it could be more reactive still»).
  *
  * A look is the spectrum of the last 21 ms (1024 samples at 48 kHz, Blackman window), as the web page's
  * analyser gives it. Samples arrive on WebRTC's audio threads ([feed], [feedFloats]); [look] runs on the
@@ -37,9 +38,9 @@ internal class Whistle {
         private const val B_LO = 150f // the sound it is weighed against
         private const val B_HI = 8000f
         private const val LOBE = 190f // this far around the tone still counts as the tone (Hz)
-        private const val PURE = 0.9 // the tone's share of the energy
-        private const val LOUD = -55.0 // and its level in dB (a full-scale tone is about -11): a faint tone far away is no whistle
-        private const val ON = 6 // looks in a row to start
+        private const val PURE = 0.92 // the tone's share of the energy
+        private const val LOUD = -62.0 // and its level in dB (a full-scale tone is about -11): a faint tone far away is no whistle
+        private const val ON = 3 // looks in a row to start
         private const val OFF = 5 // and to stop
         private const val RING = 1024
 

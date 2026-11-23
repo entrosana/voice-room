@@ -1,0 +1,90 @@
+#!/bin/bash
+# voice-backup: a nightly encrypted copy of what lives only on Metanet (gap analysis 2026-11-23, DATA-1:
+# "no backup of the live data"). Run by the e14 user timer voice-backup.timer (e14/), daily 04:15, before the
+# off-site backup (sygnif-e14-backup, 04:45) takes the newest copy out of the house.
+#
+# What: the same as the manual restore point of 2026-11-11 (~/backups/voice-room/README.txt), without the
+# downloads and binaries that git and ~/backups/voice-room/android-* hold anyway:
+#   voice-data/            logins (people.json), password and owner hashes, secrets, notifications (subs.json),
+#                          rooms.json, config, backends, state/ (joins.log, usage, feed, rate limits)
+#   voice.entrosana.com/   the site as served, without download/*.apk and *.exe
+#   livekit/               keys.yaml, livekit.yaml, voice-ctl, wss-front.mjs, tls/ (not bin/, dl/)
+# How: one tar on Metanet to stdout (read-only there), encrypted on e14 with gpg AES256, symmetric, passphrase =
+# the e14 off-site backup passphrase (pass sygnif/host/E14_BACKUP_PASSPHRASE; escrow copy in Proton Pass).
+# Checked after writing: it decrypts, it lists, and every top-level file of voice-data matches Metanet (md5).
+# Kept: ~/backups/voice-room/nightly/, 30 days. The newest also as ~/backups/voice-room/voice-room-latest/voice-room-latest.tgz.gpg
+# (the only file the off-site backup uploads: e14's uplink is slow).
+# A failure reaches the owner by Telegram (notify-gi); success is silent.
+#
+# Restore: see ~/backups/voice-room/README.txt (gpg -d <file> | ssh metanet 'tar -xzf - -C ~ voice-data' ...),
+# only on the owner's word, and after a fresh backup.
+#   voice-backup            take one now
+#   voice-backup --list     show what the newest copy holds (decrypts it to a pipe, writes nothing)
+set -euo pipefail
+
+BASE="$HOME/backups/voice-room"
+DIR="$BASE/nightly"
+OFF="$BASE/voice-room-latest"
+KEEP_DAYS=30
+mkdir -p "$DIR" "$OFF"
+chmod 700 "$BASE" "$DIR" "$OFF"
+umask 077
+
+fail() {
+  echo "voice-backup: $*" >&2
+  notify-gi "✗ Voice Room: das nächtliche Backup ist fehlgeschlagen: $*" >/dev/null 2>&1 || true
+  rm -f "${tmp:-}"
+  exit 1
+}
+
+pw="$(pass show sygnif/host/E14_BACKUP_PASSPHRASE 2>/dev/null | head -1)" || true
+[ -n "$pw" ] || fail "no passphrase from pass (sygnif/host/E14_BACKUP_PASSPHRASE)"
+decrypt() { gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 -d "$1" 3<<<"$pw"; }
+
+if [ "${1:-}" = --list ]; then
+  newest="$(ls -1t "$DIR"/voice-room-*.tgz.gpg 2>/dev/null | head -1)"
+  [ -n "$newest" ] || { echo "no copy yet in $DIR" >&2; exit 1; }
+  echo "$newest"
+  decrypt "$newest" | tar -tzv
+  exit 0
+fi
+
+ts="$(date +%Y%m%d-%H%M)"
+out="$DIR/voice-room-$ts.tgz.gpg"
+tmp="$out.part"
+
+# 1. the copy: tar on Metanet, encryption here; nothing on Metanet is written
+start="$(date +%s)"
+ssh -o BatchMode=yes -o ConnectTimeout=20 metanet \
+  'tar czf - -C ~ --exclude="voice.entrosana.com/download/*.apk" --exclude="voice.entrosana.com/download/*.exe" --exclude="voice-data/state/*.exe" --exclude=livekit/bin --exclude=livekit/dl voice-data voice.entrosana.com livekit' \
+  | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$tmp" 3<<<"$pw" \
+  || fail "the copy or its encryption failed"
+[ -s "$tmp" ] || fail "the copy is empty"
+
+# 2. the check: it decrypts, lists, and voice-data's top-level files are Metanet's (md5)
+here="$(decrypt "$tmp" | python3 -I -c '
+import hashlib, sys, tarfile
+with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as t:
+    for m in t:
+        parts = m.name.split("/")
+        if m.isfile() and len(parts) == 2 and parts[0] == "voice-data":
+            print(hashlib.md5(t.extractfile(m).read()).hexdigest(), m.name)
+' | sort -k2)" || fail "the copy does not decrypt or list"
+# Metanet's side: md5, modification time, name. A file written after the copy began (a login, a notification)
+# is left out of the comparison: the copy holds it as it was a moment earlier.
+there="$(ssh -o BatchMode=yes -o ConnectTimeout=20 metanet \
+  'cd ~ && for f in voice-data/*; do [ -f "$f" ] && printf "%s %s %s\n" "$(md5sum < "$f" | cut -d" " -f1)" "$(stat -c %Y "$f")" "$f"; done')" \
+  || fail "could not read the md5 sums on Metanet"
+n="$(printf '%s\n' "$here" | grep -c . || true)"
+[ "$n" -ge 10 ] || fail "only $n voice-data files in the copy"
+stable="$(printf '%s\n' "$there" | awk -v s="$start" '$2 < s { print $1, $3 }' | sort -k2)"
+changed="$(printf '%s\n' "$there" | awk -v s="$start" '$2 >= s { print $3 }' | tr '\n' ' ')"
+mismatch="$(join -1 2 -2 2 -o 1.1,2.1,0 <(printf '%s\n' "$here") <(printf '%s\n' "$stable") | awk '$1 != $2 { print $3 }' | tr '\n' ' ')"
+missing="$(join -1 2 -2 2 -v 2 <(printf '%s\n' "$here") <(printf '%s\n' "$stable") | awk '{ print $1 }' | tr '\n' ' ')"
+[ -z "$mismatch$missing" ] || fail "voice-data in the copy differs from Metanet's: ${mismatch}${missing:+missing: $missing}"
+[ -z "$changed" ] || echo "voice-backup: written during the copy, so not compared: $changed"
+
+mv -f "$tmp" "$out"
+cp -f "$out" "$OFF/voice-room-latest.tgz.gpg"
+find "$DIR" -name 'voice-room-*.tgz.gpg' -mtime +"$KEEP_DAYS" -delete
+echo "voice-backup: $out ($(stat -c %s "$out") bytes, $n voice-data files checked against Metanet)"

@@ -1,0 +1,32 @@
+#!/bin/bash
+# Bench for the rooms work: throwaway LiveKit dev server (docker, keys devkey/secret) + the real
+# PHP code under php -S on localhost:8790 with its own voice-data. Never the live room.
+set -euo pipefail
+B=$(cd "$(dirname "$0")" && pwd)
+PORT=${PORT:-8790}; CT=${CT:-vr-rooms}   # a second bench: PORT=8791 CT=vr-rooms-android ./setup.sh (in its own copy of this folder)
+docker rm -f "$CT" >/dev/null 2>&1 || true
+docker run -d --rm --name "$CT" livekit/livekit-server:latest --dev --bind 0.0.0.0 >/dev/null
+sleep 2
+ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$CT")
+rm -rf "$B/voice-data" "$B/www"; mkdir -p "$B/voice-data/state" "$B/www"
+"$B/sync.sh" >/dev/null
+cat > "$B/voice-data/config.php" <<PHP
+<?php
+return ['room' => 'voice-room', 'origin' => 'http://localhost:$PORT', 'ws_url' => 'ws://$ip:7880', 'api_key' => 'devkey', 'api_secret' => 'secret'];
+PHP
+cat > "$B/voice-data/backends.php" <<PHP
+<?php
+return ['cloud' => ['ws_url' => 'ws://$ip:7880', 'twirp' => 'http://$ip:7880/twirp/livekit.RoomService/', 'api_key' => 'devkey', 'api_secret' => 'secret', 'red' => true]];
+PHP
+echo cloud > "$B/voice-data/backend"
+openssl ecparam -genkey -name prime256v1 -noout -out "$B/voice-data/vapid.pem" 2>/dev/null
+head -c 32 /dev/urandom > "$B/voice-data/owner.secret"
+php -r 'echo password_hash("mainpass", PASSWORD_BCRYPT), "\n";' > "$B/voice-data/password.hash"
+php -r 'echo password_hash(base64_encode(hash("sha256", "ownerpass", true)), PASSWORD_DEFAULT), "\n";' > "$B/voice-data/owner.hash"
+echo Boss > "$B/voice-data/owner.user"
+chmod 700 "$B/voice-data"
+[ -f "$B/php.pid" ] && kill "$(cat "$B/php.pid")" 2>/dev/null || true
+(cd "$B/www" && exec setsid php -S 127.0.0.1:$PORT router.php > "$B/php.log" 2>&1 < /dev/null) &
+echo $! > "$B/php.pid"
+sleep 1
+echo "livekit ws://$ip:7880 · site http://localhost:$PORT (emulator: http://10.0.2.2:$PORT)"

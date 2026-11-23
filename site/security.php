@@ -17,11 +17,30 @@
 // put live on 2026-11-12 (rooms listed or not, end-to-end encrypted owner rooms, the owner account
 // can't be muted or removed), checked against the deployed lib.php, join.php and switch.php.
 //
+// Re-checked on 2026-11-23 (GAP-ANALYSIS-2026-11-23.md, DOC-1): the statements about the code and the stored
+// data, against git main 6352226 (data/lib.php, data/admin.php, data/fcm.php, site/join.php, site/notify.php,
+// site/switch.php, site/owner.php, site/index.php, site/app.js, wss-front.mjs, voice-ctl, voice-guard, android/),
+// whose files on the server have the same md5 (site/, data/ and the front unchanged on main up to 2ce3634;
+// android/ there is 2.17.2, a layout fix only), and against the files the server keeps (~/voice-data and its
+// state/, ~/.sygnif/logs: names, sizes, bcrypt costs, no contents). Corrected then: the 19 statements that
+// GAP-ANALYSIS-2026-11-12.md found untrue, files missing under "What is stored", the Android 2.17.1+ dashboard's
+// cookie after logging out (still so in 2.17.2), how long wrong tries are kept, and the backup (voice-backup and
+// e14/voice-backup.timer, git 221b0a8, nightly from 2026-11-23). TLS and the published APK and EXE were not
+// re-checked in that pass.
+//
 // No scripts (the CSP has no script-src). Read on every request: which media server is active
 // (voice-data/backend, read the way voice_backend() in lib.php reads it) and the app versions on
 // offer with size and SHA-256 (download/version.json from android/publish.sh, download/windows.json
 // from windows/publish.sh). The APK's signing certificate is fixed: a new key would stop every
 // installed app from updating, so its fingerprint is written here.
+// The native Windows app (windows-rust/, offered beside the WebView2 app from 2026-11-23, owner: «as a second
+// windows link beside it»): its section and the lines about it show only while download/windows-native.json
+// (from windows-rust/publish.sh) names a version, as the room page's link does. Its statements were checked
+// on 2026-11-23 against the 0.5.0 source (GitHub branch sygnif-agent/loving-cannon-jp5qxu, 74cbbef), and again
+// the same day against the 0.5.5 source (branch native-rust, 5f51da0; download/windows-native.json names 0.5.5):
+// they still hold. 0.5.5 opens room links (it asks the site for the chosen room by its link, as the page does),
+// which changes nothing about what it sends or keeps. Since 0.5.2 it records the microphone in Windows' raw mode where the device offers it
+// (vendor/webrtc-sys/src/voiceroom_raw_mic.cpp), which changes nothing about what it sends or keeps.
 declare(strict_types=1);
 
 header('Content-Type: text/html; charset=utf-8');
@@ -56,6 +75,9 @@ $apk = $json('version.json');   // {versionCode, versionName, apk, sha256, size}
 $exe = $json('windows.json');   // {version, exe, sha256, size}
 $apkName = (string)($apk['versionName'] ?? '');
 $exeName = (string)($exe['version'] ?? '');
+$nat = $json('windows-native.json');   // {version, exe, sha256, size}: the native Windows app
+$natName = preg_match('/^[0-9]+(\.[0-9]+){0,3}$/', (string)($nat['version'] ?? '')) ? (string)$nat['version'] : '';
+$native = $natName !== '';   // on offer: the room page shows its link under the same test
 // Android 2.7+: no Firebase registration before notifications are on
 $lazyFcm = $apkName !== '' && version_compare($apkName, '2.7', '>=');
 // Android 2.14+: the microphone is held back until its frame encryption is on, and its last sound leaves
@@ -71,6 +93,13 @@ $sealed = $apkName !== '' && version_compare($apkName, '2.14', '>=');
 // security apps to open their Autostart pages (it opens its own settings page), and LiveKit's screen-sharing service
 // is left out of it too.
 $lean = $apkName !== '' && version_compare($apkName, '2.16', '>=');
+// Android 2.17+ (2026-11-23): with noise suppression Off the microphone is recorded with Android's speech-recognition
+// source instead of the call source, so the phone's own call processing (which on a Sony Xperia's loudspeaker took
+// out a whistle) is not applied; WebRTC's echo cancellation stays on (VoiceService.createRoom).
+$rawOff = $apkName !== '' && version_compare($apkName, '2.17', '>=');
+// Android 2.17.1+ (2026-11-23): the owner dashboard (/owner) opens inside the app, in Android's own WebView, signed in
+// with the owner sign-in the app already holds (OwnerDashboardActivity); until 2.17 it opened in the browser.
+$dashApp = $apkName !== '' && version_compare($apkName, '2.17.1', '>=');
 // apksigner verify --print-certs on the published 2.7 (2026-11-12): CN=Voice Room, O=entrosana, C=CH, RSA 3072
 const APK_CERT_SHA256 = 'df7f15e8b5bdcdec6f4295dfd88b755f4c8eeef5db65e031e4e5367d7113bfc7';
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
@@ -108,6 +137,10 @@ $toc = [
     ],
     'operations' => [['checks', 'Checks and alerts'], ['report', 'Found a problem?'], ['history', 'Page history']],
 ];
+if ($native) {
+    $toc['apps'][] = ['native', 'Windows native app (EXE)', [['native-download', 'Download'], ['native-what', 'What it does'],
+        ['native-tray', 'Tray and notifications'], ['native-data', 'On the computer'], ['native-updates', 'Updates'], ['native-verify', 'Check it yourself']]];
+}
 $where = [];   // anchor id => its page
 foreach ($toc as $pg => $list) {
     foreach ($list as $sec) {
@@ -197,7 +230,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <p class="eyebrow">Security and data</p>
       <h1><?= $e($pages[$p][0]) ?></h1>
       <p class="lead"><?= $e($pages[$p][1]) ?></p>
-      <p class="meta">Checked against the code and the running system on 12&nbsp;November&nbsp;2026. Values marked <?= $live ?> are read from the server each time this page loads.</p>
+      <p class="meta">Checked against the code and the running system on 12&nbsp;November&nbsp;2026. Re-checked on 23&nbsp;November&nbsp;2026 against the code that runs on the server (git 6352226, the same files) and the data it keeps<?= $native ? ', and the native Windows app against its 0.5.5 source' : '' ?>; the connections (TLS) and the published app files were not checked again then. Values marked <?= $live ?> are read from the server each time this page loads.</p>
       <nav class="onpage" aria-label="On this page">
         <p class="onpage-title">On this page</p>
         <ol>
@@ -217,7 +250,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
               <li>Every connection is encrypted: TLS 1.2 or 1.3 for the site, DTLS-SRTP for the audio.</li>
               <li>Nothing is recorded. Voice Room has no recording function and stores no audio.</li>
               <li>No trackers, ads, analytics or code from other sites.</li>
-              <li>Passwords are kept only as hashes. Guessing is cut off after 8 wrong tries in 15 minutes, and owner sign-in with the password pauses after 20 wrong tries in a day.</li>
+              <li>Passwords are kept only as hashes. Wrong tries are counted per address: after 8 in 15 minutes that address is blocked for up to 15 minutes. Owner sign-in with the password also pauses after 20 wrong tries in a day, from all addresses together.</li>
               <li>Private rooms with a password, and owner rooms made end-to-end encrypted, can't be heard without their password: not by the owner, not by the servers.</li>
             </ul>
           </div>
@@ -226,8 +259,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
             <ul class="points no">
               <li>The main room is not end-to-end encrypted, and neither are the owner's rooms unless the owner makes them so: whoever runs the audio server could technically listen there.</li>
               <li>The general login uses shared passwords, one per room. A name typed there only has to be free; it is not proof of who someone is.</li>
-              <li>A room the owner leaves without a password is open: anyone who finds the page can join it, under any name. A private room without a password is open to anyone with its link, or to everyone when its owner lists it, and is not encrypted.</li>
-              <li>Every join and login attempt is logged with time, IP address and name (for private rooms without the name). The IP address is removed from the log after 14 days.</li>
+              <li>A room the owner leaves without a password is open: anyone who finds the page can join it, under any name. A private room without a password is open to anyone with its link, or to everyone when its owner lists it, and is not encrypted. Every join, to an open room too, comes with a proof that shows, for up to 90 days, who is in the main room and who joined the main room and the owner's rooms, and that can switch on join notifications within 30 days: see <a href="<?= $to('presence') ?>">Who sees who is in a room</a>.</li>
+              <li>Wrong passwords are counted per address (wrong owner passwords also all together). There is no count per room or per login, so someone using many addresses is not stopped from guessing a room's or a login's password.</li>
+              <li>Every join and login attempt is logged with time, IP address and name. For private rooms the name is left out, except when the site owner mutes, unmutes or removes someone there, or a join note is skipped. The IP address is removed from the log after 14 days.</li>
               <li>The page and the apps come from this server, so even in a private room you trust the code as it is delivered.</li>
               <li>In an end-to-end encrypted room, the Android app up to version 2.13 could send a moment of your microphone unencrypted. <?= $sealed ? 'Version 2.14 closes that' : 'A corrected version is on its way' ?>: see <a href="<?= $to('private') ?>">Private rooms</a>.</li>
               <li>A small private service: no security team, no independent audit.</li>
@@ -254,7 +288,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
 
         <h3 id="audio">Your voice <a class="anchor" href="<?= $to('audio') ?>" aria-label="Link to this section">#</a></h3>
         <p>Your device opens an encrypted connection (WebSocket over TLS) to the media server and sends your audio with DTLS-SRTP, the encryption WebRTC requires. It can't be switched off.</p>
-        <p><strong>Noise suppression runs on your own device.</strong> Standard is the built-in filter of your browser or of the Android app; Strong is RNNoise, an open-source filter that the page runs in your browser, and the Android app (from 2.9) on the phone, before anything is encrypted or sent. Off sends your microphone as it is. Your choice and the volume setting stay on this device.</p>
+        <p><strong>Noise suppression runs on your own device.</strong> Standard is the built-in filter of your browser or of the Android app; Strong is RNNoise, an open-source filter that the page runs in your browser, and the Android app (from 2.9) on the phone, before anything is encrypted or sent. Off sends your microphone as it is<?= $rawOff ? '; from version 2.17 the Android app then also records it without the phone\'s own call processing (Android\'s speech-recognition setting); only the app\'s own echo cancellation stays on' : '' ?>. Your choice and the volume setting stay on this device.</p>
 
         <h3 id="server-rooms">Main room and the owner's rooms <a class="anchor" href="<?= $to('server-rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>In the main room and in the owner's rooms that are not end-to-end encrypted, the media server receives each voice, decrypts it and encrypts it again for every listener. That is how a server-based voice room works.</p>
@@ -262,10 +296,10 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
 
         <h3 id="private">Private rooms <a class="anchor" href="<?= $to('private') ?>" aria-label="Link to this section">#</a></h3>
         <p>Each individual login can have one private room.</p>
-        <p><strong>With a password: end-to-end encrypted.</strong> Your device turns the password into two separate values (PBKDF2-SHA-256 with 310,000 rounds and a random salt, then HMAC): a proof for this server, which keeps only a SHA-256 hash of it, and the key that LiveKit's end-to-end encryption (AES-GCM) applies to every audio frame before it leaves your device. The password and the key are never sent. The servers only pass encrypted frames along. Tested on 11&nbsp;November&nbsp;2026 with this code on a test server: a client connected with the server's own keys but without the password got no usable audio. On 18&nbsp;November&nbsp;2026 the web page was tested for the moments when a microphone starts or restarts: joining, muting, changing noise suppression or sound quality, reconnecting and, in Chromium, switching to another microphone. In Chromium (the engine of Chrome, Edge and the Windows app) and in Firefox it sent nothing unencrypted in 25 joins: not by its own record of every audio frame, and not as received by a listener with the server's keys but without the password. Safari could not be tested. If someone's audio can't be decrypted, for example because the room's password changed while they were in it, the room page names them, and the message goes away by itself once their audio decrypts again.</p>
+        <p><strong>With a password: end-to-end encrypted.</strong> Your device turns the password into two separate values (PBKDF2-SHA-256 with a random salt, then HMAC): a proof for this server, which keeps only a SHA-256 hash of it, and the key that LiveKit's end-to-end encryption (AES-GCM) applies to every audio frame before it leaves your device. A new password gets 310,000 rounds, the number this server hands to the pages and apps; the server itself accepts anything from 100,000 to 2,000,000 when a password is set. When joining, the Android app<?= $native ? ' and the native Windows app accept' : ' accepts' ?> only that range, while the web page (and so the Windows app built on it) uses whatever number the server sends. The key is never sent. The password normally isn't either, but two cases can send it to this server (not to LiveKit): a tap on Join before the page's script has loaded, on a slow connection, makes the browser send the form as it is, with the name and password in the page's address (and so in the browser's history and the web server's log); and if the owner has just made a room with a password end-to-end encrypted while your page still shows the older room list, the page sends the typed password as for a room with a plain password, and the server refuses the join. The servers only pass encrypted frames along. Tested on 11&nbsp;November&nbsp;2026 with this code on a test server: a client connected with the server's own keys but without the password got no usable audio. On 18&nbsp;November&nbsp;2026 the web page was tested for the moments when a microphone starts or restarts: joining, muting, changing noise suppression or sound quality, reconnecting and, in Chromium, switching to another microphone. In Chromium (the engine of Chrome, Edge and the Windows app) and in Firefox it sent nothing unencrypted in 25 joins: not by its own record of every audio frame, and not as received by a listener with the server's keys but without the password. Safari could not be tested. If someone's audio can't be decrypted, for example because the room's password changed while they were in it, the room page names them, and the message goes away by itself once their audio decrypts again.</p>
         <p><strong>Without a password: open.</strong> Its owner can also leave it without a password. Then anyone with its link can join, and when its owner lists it, anyone who picks it in the room list. It is not end-to-end encrypted, so it is like the owner's open rooms. The page asks before making a room open.</p>
         <p><strong>Your own room, your rules.</strong> The owner of a private room can mute and remove people in it while they are in it (they can unmute themselves; only someone muted by the room's owner can be unmuted by them). They can also give it a name of their own: it shows in the room list when the room is listed and in the room's link, next to its random part. The site owner can mute and remove people in a private room too, but only while the owner's account is in it; to get into one with a password, the owner needs that password like everyone else. Nobody can mute or remove the owner's account.</p>
-        <div class="callout limit"><span class="label">Limits of private rooms</span>The page and the apps come from this server: a changed page could capture the password as you type it, so you still trust the code as delivered. Whoever holds the encrypted audio or the stored hash could try guesses offline, so a short or common password can be found; choose a long one. The servers still see who connects to a private room and when (names, IP addresses), only not what is said. A new password disconnects everyone in the room.</div>
+        <div class="callout limit"><span class="label">Limits of private rooms</span>The page and the apps come from this server: a changed page could capture the password as you type it, so you still trust the code as delivered. Whoever holds the encrypted audio or the stored hash could try guesses offline, so a short or common password can be found; choose a long one. The servers still see who connects to a private room and when (names, IP addresses), and who is talking when (the talking light on the room page comes from the media server), only not what is said. A new password disconnects everyone in the room.</div>
         <div class="callout limit"><span class="label">Android app up to 2.13</span>Up to version 2.13 the Android app could send a moment of your microphone unencrypted in an end-to-end encrypted room (a private room with a password or an encrypted owner room), when it started or restarted sending: on joining, after changing noise suppression, after a reconnect. In our tests that was up to about 0.4 seconds at the start and 0.06 seconds at the end. Whoever runs the media server could have heard that moment. Found on 18&nbsp;November&nbsp;2026 on a test server, with a listener that had the server's keys but not the password. <?php if ($sealed): ?>Fixed in version 2.14: it sends nothing from the microphone until the encryption is on, and lets the last sound out encrypted before it stops; in the same tests the listener then got nothing unencrypted from the app. One case remains that the app cannot prevent: if the media service rebuilds the connection by itself while you are speaking, a single audio frame (0.02 seconds) that was already on its way can leave unencrypted. Please update: the app offers the new version itself (<a href="<?= $to('android-updates') ?>">Updates</a>).<?php else: ?>The version on offer here still has this gap; a corrected one is on its way.<?php endif; ?></div>
 
         <h3 id="encrypted-owner-rooms">Encrypted owner rooms <a class="anchor" href="<?= $to('encrypted-owner-rooms') ?>" aria-label="Link to this section">#</a></h3>
@@ -280,49 +314,51 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
 
       <section id="presence" aria-labelledby="presence-h">
         <h2 id="presence-h">Who sees who is in a room <a class="anchor" href="<?= $to('presence') ?>" aria-label="Link to this section">#</a></h2>
-        <p><strong>Listed or not.</strong> The owner's rooms are listed in the room list unless the owner unlists one; a private room is unlisted unless its owner lists it. An unlisted room is found only through its link, which carries a random part so the room can't be found by guessing its name. Its name still counts as taken, so a guest who tries that exact name learns that it exists.</p>
+        <p><strong>Listed or not.</strong> The owner's rooms are listed in the room list unless the owner unlists one; a private room is unlisted unless its owner lists it. An unlisted room is left out of the room list and is meant to be found through its link, which carries a random part so the room can't be found by guessing its name. That doesn't keep it hidden from everyone: joins to an owner's unlisted room are announced to everyone who has join notifications on, with the room's name (in the browser also with its link), and the list of latest joins, which any proof of a join can read (last row below), names it too. A room that was listed before keeps its random ID, which every visitor's room list received, and that ID still opens it. Its name still counts as taken, so a guest who tries that exact name learns that it exists.</p>
         <table class="tbl">
           <thead><tr><th scope="col">Where</th><th scope="col">Who sees it</th><th scope="col">What they see</th></tr></thead>
           <tbody>
-            <tr><td>In a room</td><td data-label="Who sees it">Everyone in that room</td><td data-label="What they see">The names of everyone in it, who is talking and who is muted.</td></tr>
+            <tr><td>In a room</td><td data-label="Who sees it">Everyone in that room</td><td data-label="What they see">The names of everyone in it, who is talking and who is muted. Their devices also receive, without showing it, each one's device ID and, for individual logins and the owner, their login ID.</td></tr>
             <tr><td>The room list</td><td data-label="Who sees it">Everyone who opens the page</td><td data-label="What they see">The main room and every listed room that isn't closed. An unlisted room only after opening its link.</td></tr>
             <tr><td>The room list, logged in</td><td data-label="Who sees it">Individual logins and the owner</td><td data-label="What they see">Also how many are in each room; for a private room only its own owner sees that.</td></tr>
+            <tr><td>Trying a name</td><td data-label="Who sees it">Anyone who can join a room (an open room needs no password)</td><td data-label="What they see">Whether someone of that name is in any room right now, a private room too: a guest's name that someone is using is refused.</td></tr>
             <tr><td>The owner page</td><td data-label="Who sees it">The owner</td><td data-label="What they see">The names in the main room and the owner's rooms; for private rooms only how many are in them.</td></tr>
             <tr><td>Join notifications</td><td data-label="Who sees it">Whoever switched them on</td><td data-label="What they see">Who joined, see <a href="<?= $to('notes') ?>">Join notifications</a>.</td></tr>
-            <tr><td>A device that joined</td><td data-label="Who sees it">That device, for 90 days</td><td data-label="What they see">Who is in the main room right now, and the latest joins in the main room and the owner's rooms. The Windows app's tray uses this.</td></tr>
+            <tr><td>A proof of a join</td><td data-label="Who sees it">Whoever holds it, for up to 90 days</td><td data-label="What they see">Who is in the main room right now, and the latest joins in the main room and the owner's rooms, unlisted ones too. <?= $native ? 'The trays of both Windows apps use' : 'The Windows app\'s tray uses' ?> this.</td></tr>
           </tbody>
         </table>
-        <p>The last row works with a signed proof of your last join that the page or app keeps. For a guest it stops working when the main room's password changes, for an individual login when the login is revoked.</p>
+        <p>The last row works with a signed proof of your last join that the page or app keeps. Every join gets one, a guest's join to an open room without a password too. It isn't tied to the device: whoever has a copy of it can use it, on any device. For a guest it stops working when the main room's password changes, for an individual login when the login is revoked; the owner's works for its 90 days, also after “Sign out on all devices”. Join notifications that a guest switched on with it keep coming after the main room's password changes, until they are switched off or the push service reports the device gone.</p>
       </section>
 <?php elseif ($p === 'access'): ?>
       <section id="in" aria-labelledby="in-h">
         <h2 id="in-h">Getting in <a class="anchor" href="<?= $to('in') ?>" aria-label="Link to this section">#</a></h2>
 
         <h3 id="general-login">General login <a class="anchor" href="<?= $to('general-login') ?>" aria-label="Link to this section">#</a></h3>
-        <p>One shared password per room: the main room's, or a room's own password. Anyone who has it can join that room under a name of their choice, as long as no individual login or room has that name and nobody else uses it right now. Beyond that names are not checked: a guest is not necessarily who their name says. If a password gets out, others can join until the owner changes it.</p>
+        <p>One shared password per room: the main room's, or a room's own password. Anyone who has it can join that room under a name of their choice, as long as no individual login or room has that name and nobody else uses it right now. That last check trusts the device ID, which everyone in a room with you receives: with your device ID, someone can join under your name while you are in a room. Beyond that names are not checked: a guest is not necessarily who their name says. If a password gets out, others can join until the owner changes it.</p>
 
         <h3 id="individual-login">Individual login <a class="anchor" href="<?= $to('individual-login') ?>" aria-label="Link to this section">#</a></h3>
-        <p>The owner gives you a personal link. It works once, to choose your own password; after that you log in with your name and password. Names are unique, also against the owner's username and every room's name, and no guest can use one. There is no minimum length or other password rule, so the strength is up to you.</p>
+        <p>The owner gives you a personal link. It works once, to choose your own password; after that you log in with your name and password. Names are unique, also against the owner's username and every room's name, and no guest can use one. Only the same letters count as the same name, whatever their case: a name spelled with look-alike letters from another alphabet (a Cyrillic “і” for an “i”, say) is a different name, so a guest can take one that looks like yours. There is no minimum length or other password rule, so the strength is up to you.</p>
 
         <h3 id="rooms">Rooms <a class="anchor" href="<?= $to('rooms') ?>" aria-label="Link to this section">#</a></h3>
         <p>Besides the main room, the owner can open rooms. A room with its own password needs that password from everyone but the owner; an end-to-end encrypted one needs it from the owner too; a room without one is open, and anyone who finds it can join it under any name. A private room with a password needs it from everyone, the owner included, and this server only ever sees the proof made from it; one without a password is open.</p>
 
         <h3 id="sessions">Staying logged in <a class="anchor" href="<?= $to('sessions') ?>" aria-label="Link to this section">#</a></h3>
-        <p>Each login is a random device token with no expiry, kept on the server only as a hash; a person keeps at most 20, and the one used least recently goes first. With “Remember me” it stays in this browser's storage, otherwise it ends when you close the tab or app. Anyone who can use this device and browser can use it too. Log out ends it on the server, and a new password logs out your other devices.</p>
+        <p>Each login is a random device token with no expiry, kept on the server only as a hash; a person keeps at most 20, and the one used least recently goes first. With “Remember me” it stays in this browser's storage; otherwise the browser forgets it when you close the tab or app, but on the server it stays valid like the others. Anyone who can use this device and browser can use it too. Log out asks the server to end it, but the page and the apps don't check the answer: if that request doesn't get through, the token stays valid on the server, only this device no longer has it. Logging out also leaves join notifications on and keeps the proof of your last join (<a href="<?= $to('stored') ?>">What is stored</a>). A new password logs out your other devices.</p>
 
         <h3 id="owner-signin">Owner sign-in <a class="anchor" href="<?= $to('owner-signin') ?>" aria-label="Link to this section">#</a></h3>
-        <p>A separate owner password, or the owner link. Only the owner gets a cookie: signed, sent over HTTPS only, hidden from scripts (HttpOnly) and not sent with requests from other sites (SameSite=Strict). Without “Remember me” it lasts 12 hours; with it, it has no time limit. “Sign out on all devices” on the owner page ends every owner sign-in at once, and a new owner password signs out the other devices.</p>
-        <p>Every owner sign-in is reported to the owner by Telegram within about 5 minutes, with its time and IP address, so a sign-in by someone else would be noticed.</p>
+        <p>A separate owner password, or the owner link. Only the owner gets a cookie: signed, sent over HTTPS only, hidden from scripts (HttpOnly) and not sent with requests from other sites (SameSite=Strict). Without “Remember me” it ends when the browser closes, after 12 hours at the latest; with it, it has no time limit. “Sign out on all devices” on the owner page ends every owner sign-in at once, and a new owner password signs out the other devices.</p>
+        <p>Owner sign-ins are reported to the owner by Telegram within about 5 minutes, with time and IP address, so a sign-in by someone else would normally be noticed. The report is read from the join log, and it can miss one: the daily removal of old IP addresses makes that log shorter, and lines written soon after can then be skipped.</p>
       </section>
 
       <section id="guessing" aria-labelledby="guessing-h">
         <h2 id="guessing-h">Guessing and lockouts <a class="anchor" href="<?= $to('guessing') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
-          <li><strong>Per address.</strong> After 8 wrong passwords within 15 minutes, that address is blocked for up to 15 minutes. This covers the room passwords, individual logins and the owner's sign-in. IPv6 addresses count by network (/64).</li>
+          <li><strong>Per address.</strong> After 8 wrong passwords within 15 minutes, that address is blocked for up to 15 minutes. This covers the room passwords, individual logins and owner sign-in on the room page; the owner page counts its own 8 per address, apart from these. IPv6 addresses count by network (/64), on the owner page by the full address; the site has no IPv6 address today.</li>
           <li><strong>Owner password, all addresses together.</strong> After 20 wrong owner passwords within 24 hours, from wherever they come, signing in as owner with the password pauses until the owner reopens it, with the owner link or on the owner page. The owner gets a Telegram message when it pauses.</li>
-          <li><strong>Names give nothing away.</strong> A wrong name takes as long to answer as a wrong password, so the answer doesn't tell whether a name exists.</li>
+          <li><strong>Names.</strong> A wrong name gets the same answer as a wrong password. It comes faster, though (a wrong name is checked against a stand-in that is quicker to check than the stored passwords), so the time an answer takes can tell whether a login name exists.</li>
         </ul>
         <div class="callout limit"><span class="label">Shared addresses</span>Several people behind one address (an office, a VPN, a mobile network) share the 8 tries: one person's typos, or someone trying on purpose, can lock the others out for up to 15 minutes.</div>
+        <div class="callout limit"><span class="label">Per address only</span>Apart from the owner password, nothing counts wrong tries per room or per login: someone trying from many addresses is not stopped, so a short room or login password can be guessed. And tries sent at the same moment are all let in before any of them is counted, so a burst can go past 8.</div>
       </section>
 
       <section id="hashing" aria-labelledby="hashing-h">
@@ -335,7 +371,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <ul class="points plain">
           <li>See who is in the main room and in the owner's rooms, mute anyone there and remove anyone there. In someone's private room the owner can do the same, but only while the owner's account is in it (getting into one with a password takes that password, as for everyone).</li>
           <li>Switch someone's microphone back on only after muting it, and only while that mute stands. If you muted yourself, only you can unmute.</li>
-          <li>Read the join log (time, IP address and name of every join and login attempt; for private rooms time and IP address only; IP addresses only for the last 14 days), see when each person was last in, how long people spent in the rooms, and who has notifications on.</li>
+          <li>Read the join log (time, IP address and name of every join and login attempt; for private rooms time and IP address only, except the owner's own mutes and removals there and skipped join notes, which carry the person's name; IP addresses only for the last 14 days), see when each person was last in, how long people spent in the rooms, and who has notifications on.</li>
           <li>Create, rename, close and delete rooms and set their passwords, make them end-to-end encrypted, list or unlist them, change the main room password, create and revoke individual logins, and choose the media server.</li>
           <li>See that a private room exists, whose it is and how many are in it, and delete it (everyone in it is disconnected). Not enter or hear one that has a password without that password; one without a password is open to anyone, the owner too.</li>
         </ul>
@@ -348,18 +384,21 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <table class="tbl stored">
           <thead><tr><th scope="col">Data</th><th scope="col">What exactly</th><th scope="col">Kept</th></tr></thead>
           <tbody>
-            <tr><td>Join log</td><td data-label="What exactly">Time, IP address and name of every join and login attempt, successful or not, plus the owner's actions. For private rooms only the time, the IP address and the room, no name.</td><td data-label="Kept">IP addresses: 14 days, then removed from the log (checked once a day). Names and times: no fixed date; the log is rotated by size, so the latest 1 to 2&nbsp;MB stay.</td></tr>
+            <tr><td>Join log</td><td data-label="What exactly">Time, IP address and name of every join and login attempt, successful or not, plus the owner's actions. For private rooms only the time, the IP address and the room, no name, with two exceptions that carry the person's name: the site owner muting, unmuting or removing someone in a private room (since 17&nbsp;November&nbsp;2026), and a join note that is skipped because the joiner or the room can't be found any more.</td><td data-label="Kept">IP addresses: 14 days, then removed from the log (checked once a day). Names and times: no fixed date; the log is rotated by size, so the latest 1 to 2&nbsp;MB stay.</td></tr>
             <tr><td>Individual logins</td><td data-label="What exactly">Your name, your password hash, hashes of your device logins, and when you were last in.</td><td data-label="Kept">While you have the login. If the owner revokes it, your name and dates stay on record, without the password hash or logins.</td></tr>
             <tr><td>Rooms</td><td data-label="What exactly">Each room's name, its password hash if it has one, whether it is closed and whether it is listed. For a private room also whose it is. For an end-to-end encrypted room a random salt, the number of rounds and the SHA-256 hash of its proof; no password, no key.</td><td data-label="Kept">Until the room is deleted. A private room also goes when its owner's login is revoked.</td></tr>
             <tr><td>Time in the rooms</td><td data-label="What exactly">Per month, each name and its minutes in the main room and the owner's rooms, counted once a minute. Private rooms count toward the monthly total without names.</td><td data-label="Kept">Monthly files, not deleted automatically.</td></tr>
-            <tr><td>Notifications</td><td data-label="What exactly">Your browser's push address and keys, or the Android app's Firebase token, with your device ID. Also the names and times of the last 50 joins (main room and the owner's rooms).</td><td data-label="Kept">Until you switch notifications off or the push service reports the device gone. Joins: the last 50.</td></tr>
-            <tr><td>Wrong passwords</td><td data-label="What exactly">A hash of your address, with the times of the failed tries.</td><td data-label="Kept">15 minutes.</td></tr>
-            <tr><td>Wrong owner passwords</td><td data-label="What exactly">Only the times, counted for all addresses together. When owner sign-in pauses, the join log notes the address of the last try.</td><td data-label="Kept">24 hours.</td></tr>
-            <tr><td>Web server log</td><td data-label="What exactly">IP address, time, page and browser of every request, as on any web host.</td><td data-label="Kept">Under Metanet's standard log rotation.</td></tr>
-            <tr><td>Media server</td><td data-label="What exactly">LiveKit Cloud<?= $cloud ? ' (in use now)' : ' (when in use)' ?> sees your IP address, your name and connection data, and keeps its records under <?= $lkPolicy ?>. Voice Room's own server<?= $cloud ? ' (when in use)' : ' (in use now)' ?> writes a technical log with names and connection details.</td><td data-label="Kept">LiveKit: per its policy. Own server: rotated at 20&nbsp;MB.</td></tr>
-            <tr><td>Backup</td><td data-label="What exactly">One encrypted copy (AES-256) of the data above, made by hand on 11&nbsp;November&nbsp;2026 as a restore point, on the owner's own computer in Switzerland and its nightly disk copy. Its join log holds the IP addresses of the 14 days before.</td><td data-label="Kept">Until the owner deletes it. The IP addresses in it are not removed after 14 days.</td></tr>
-            <tr><td>On your device</td><td data-label="What exactly">A random device ID, your name, the room you chose last, microphone choice and quality, noise suppression and volume, your login token (with “Remember me”), the proof of your last join and your notification setting, in the browser's storage or the app's settings. No cookies, except the owner's sign-in. The apps keep a little more, see <a href="<?= $to('android-data') ?>">Android</a> and <a href="<?= $to('windows-data') ?>">Windows</a>.</td><td data-label="Kept">Until you clear the browser's or app's data. Logging out removes the login token.</td></tr>
-            <tr><td>Not stored</td><td data-label="What exactly">No audio, no recordings, no chat (there is none), no passwords in plain text.</td><td data-label="Kept">&nbsp;</td></tr>
+            <tr><td>Notifications</td><td data-label="What exactly">Your browser's push address and keys, or the Android app's Firebase token, with your device ID and, if you were logged in, your login ID. Also the names and times of the last 50 joins (main room and the owner's rooms). And, for every join note of the last minute, the joiner's name, join identity (a form of the name with a random ending), login ID and device ID, so that a reload isn't announced twice; this also holds the name of someone who joined a private room.</td><td data-label="Kept">Until you switch notifications off, your individual login is revoked, or the push service reports the device gone. Joins: the last 50. The join notes of the last minute: until the next join note, which drops the older ones.</td></tr>
+            <tr><td>Mutes</td><td data-label="What exactly">Whom the owner muted, and whom a private room's owner muted in their room: that person's join identity, their microphone's ID and the time, so that only whoever muted them can unmute them.</td><td data-label="Kept">The owner's: until about a minute after the mute ends. A private room owner's: until their page next checks that room after the mute ends.</td></tr>
+            <tr><td>Who is in the main room</td><td data-label="What exactly">The names of the people in the main room, with their join identity and login ID, as last asked for by a Windows app's tray (asked from the media server at most every 10 seconds).</td><td data-label="Kept">Until a tray asks again.</td></tr>
+            <tr><td>Wrong passwords</td><td data-label="What exactly">A hash of your address (for IPv6 of its network), with the times of the failed tries. The hash has no secret added (no salt), so the address can be found again by trying addresses.</td><td data-label="Kept">15 minutes, removed with the next attempt by anyone after that.</td></tr>
+            <tr><td>Wrong owner passwords</td><td data-label="What exactly">Only the times, counted for all addresses together. When owner sign-in pauses, the join log notes the address of the last try.</td><td data-label="Kept">Counted for 24 hours. The times stay in the file until the next wrong owner password, or a reopening of owner sign-in, removes the older ones.</td></tr>
+            <tr><td>Web server log</td><td data-label="What exactly">IP address, time, page and browser of every request, as on any web host. If a join form is sent before the page's script has loaded, the page address it logs holds the name and password typed (<a href="<?= $to('private') ?>">Private rooms</a>).</td><td data-label="Kept">Under Metanet's standard log rotation.</td></tr>
+            <tr><td>Media server</td><td data-label="What exactly">LiveKit Cloud<?= $cloud ? ' (in use now)' : ' (when in use)' ?> sees your IP address, your name and connection data, and keeps its records under <?= $lkPolicy ?>. Voice Room's own server<?= $cloud ? ' (when in use)' : ' (in use now)' ?> writes a technical log with names and connection details.</td><td data-label="Kept">LiveKit: per its policy. Own server: no fixed date; its log is moved aside, replacing the older copy, only when the server is started while the log is over 20&nbsp;MB.</td></tr>
+            <tr><td>Join stream log</td><td data-label="What exactly">The program on port 50443 that passes join notes on to the Windows app<?= $native ? 's' : '' ?> writes the time and name of every announced join (main room and the owner's rooms) to its own log, whether or not an app is listening.</td><td data-label="Kept">No fixed date: the log is moved aside, replacing the older copy, only when the program is started while the log is over 20&nbsp;MB.</td></tr>
+            <tr><td>Backup</td><td data-label="What exactly">Encrypted copies (AES-256) of the data in the rows above that Voice Room keeps on the Metanet server (not the logs of the web server, the media server or the join stream), on the owner's own computer in Switzerland and its nightly disk copy: one made by hand on 11&nbsp;November&nbsp;2026 as a restore point, and since 23&nbsp;November&nbsp;2026 one every night. The newest also goes into the owner's nightly off-site backup, encrypted again. Each copy's join log holds the IP addresses of the 14 days before it.</td><td data-label="Kept">The nightly copies 30 days; the off-site backup keeps its newest 14; the copy of 11&nbsp;November until the owner deletes it. The IP addresses in them are not removed after 14 days.</td></tr>
+            <tr><td>On your device</td><td data-label="What exactly">A random device ID, your name, the room you chose last, microphone choice and quality, noise suppression and volume, your login token (with “Remember me”), the proof of your last join and your notification setting, in the browser's storage or the app's settings. No cookies, except the owner's sign-in. The apps keep a little more, see <a href="<?= $to('android-data') ?>">Android</a> and <a href="<?= $to('windows-data') ?>">Windows</a>.</td><td data-label="Kept">Until you clear the browser's or app's data. Logging out removes the login token, but not the proof of your last join, which stays usable for up to 90 days, and it doesn't switch join notifications off: this device keeps getting them, for your private room too, until you switch them off.</td></tr>
+            <tr><td>Not stored</td><td data-label="What exactly">No audio, no recordings, no chat (there is none), no passwords in plain text (apart from the case under Web server log).</td><td data-label="Kept">&nbsp;</td></tr>
           </tbody>
         </table>
       </section>
@@ -368,11 +407,11 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <h2 id="notes-h">Join notifications <a class="anchor" href="<?= $to('notes') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
           <li><strong>In the browser.</strong> Web Push. The message is encrypted for your device (RFC 8291) and signed by this server (VAPID). Your browser's push service (Google, Mozilla, Apple or Microsoft) delivers it without being able to read it, but it sees that and when a message goes to your device.</li>
-          <li><strong>Android app.</strong> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”, and the room's name for rooms other than the main one) in readable form.</li>
-          <li><strong>Windows app.</strong> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
-          <li><strong>Which joins.</strong> Joins to the main room and the owner's rooms, listed or not, go to everyone who has notifications on (with the room's name, except for the main room). A join to a private room goes only to that room's owner, and to nobody else. That note carries the joiner's name, which on Android passes through Google like every other note.</li>
+          <li><strong>Android app.</strong> Google Firebase Cloud Messaging. Not end-to-end encrypted: Google handles the text (a name followed by “Joined”, and for a room other than the main one its name, or “your private room”) in readable form.</li>
+          <li><strong>Windows app<?= $native ? 's' : '' ?>.</strong> A direct, encrypted stream from this server (TLS on port 50443). No other service is involved.</li>
+          <li><strong>Which joins.</strong> Joins to the main room and the owner's rooms, listed or not, go to everyone who has notifications on (with the room's name, except for the main room; in the browser also with the room's link, so an unlisted room's link reaches them too). A join to a private room goes only to that room's owner, and to nobody else. That note carries the joiner's name, which on Android passes through Google like every other note.</li>
           <li><strong>Also in the room.</strong> Since 17&nbsp;November&nbsp;2026 the people already in that room get the note too; only the joiner's own devices don't. The room page plays its own sound for it (a short plop when someone joins, the same plop backwards when someone leaves or drops out), so in the browser the note comes without a sound. The Android app from 2.10 and the Windows app from 2.5 show it without a sound too; older versions of the Android app show it with their usual sound. While the plop plays, and for its echo (about half a second in all), your microphone sends silence, so the plop never reaches the others through it: on the web page and in the Windows app since 17&nbsp;November&nbsp;2026, in the Android app from 2.13.</li>
-          <li><strong>Turning them on</strong> needs a join from that device within the last 30 days.</li>
+          <li><strong>Turning them on</strong> needs the proof of a join from the last 30 days, which the page or app keeps after joining. It isn't tied to a device: whoever holds that proof can turn them on, on any device. Logging out doesn't turn them off.</li>
         </ul>
       </section>
 
@@ -436,6 +475,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
             <tr><td>Firebase messages</td><td data-label="What for">To receive join notes through Google Firebase Cloud Messaging.</td></tr>
           </tbody>
         </table>
+<?php if ($dashApp): ?>
+        <p>Signed in as the owner, the app opens the owner dashboard inside itself since 2.17.1, in Android's own WebView and with the owner sign-in it already holds. It shows only this site's owner page; the page's other links open in your browser, and signing out there signs the app out as owner too. Logging out in the app's own menu is different: it leaves the owner sign-in in the WebView's cookie store on the phone, still valid, until it runs out (after 12 hours unless it was made with “Remember me”, which has no time limit) or until “Sign out on all devices” or a new owner password ends every owner sign-in.</p>
+<?php endif; ?>
 <?php if ($lean): ?>
         <p>Since 2.16 the app can't install apps: an update downloads in your browser (<a href="<?= $to('android-updates') ?>">Updates</a>). It also no longer looks for the phone makers' security apps on your phone, which up to 2.15 it did on a few brands only to open their Autostart page.</p>
 <?php endif; ?>
@@ -449,7 +491,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
 <?php endif; ?>
 
         <h3 id="android-data">On the phone <a class="anchor" href="<?= $to('android-data') ?>" aria-label="Link to this section">#</a></h3>
-        <p>In the app's own storage: a random device ID, your name, the room you chose last, the sound quality, noise suppression and volume, your login (with “Remember me”), the proof of your last join, your notification setting and, if you sign in as owner in the app, the owner's sign-in cookie. A private room's password is not stored. Android's backup is switched off for the app, so none of this goes into a cloud backup or onto a new phone.</p>
+        <p>In the app's own storage: a random device ID, your name, the room you chose last, the sound quality, noise suppression and volume, your login (with “Remember me”), the proof of your last join, your notification setting and, if you sign in as owner in the app, the owner's sign-in cookie<?= $dashApp ? ' (from 2.17.1, once the owner dashboard has been opened, also in the WebView\'s own cookie store, where logging out in the app leaves it)' : '' ?>. A private room's password is not stored. Android's backup is switched off for the app, so none of this goes into a cloud backup or onto a new phone.</p>
 
         <h3 id="android-updates">Updates <a class="anchor" href="<?= $to('android-updates') ?>" aria-label="Link to this section">#</a></h3>
 <?php if ($lean): ?>
@@ -501,12 +543,45 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <pre class="cmd"><code>Get-FileHash .\VoiceRoom.exe -Algorithm SHA256</code></pre>
         <div class="callout limit"><span class="label">Same server</span>The hash is published on this same server: it shows that your copy is the one offered here and undamaged, not that this server is honest.</div>
       </section>
+<?php if ($native): ?>
+
+      <section id="native" aria-labelledby="native-h">
+        <h2 id="native-h">Windows native app (EXE) <a class="anchor" href="<?= $to('native') ?>" aria-label="Link to this section">#</a></h2>
+        <p>A second Windows app, offered beside the one above. It is a program of its own with no browser engine in it: it draws its window itself and talks to this site and to the media server directly, with LiveKit's library and WebRTC built in. The two apps can be used side by side.</p>
+
+        <h3 id="native-download">Download <a class="anchor" href="<?= $to('native-download') ?>" aria-label="Link to this section">#</a></h3>
+        <dl class="kv">
+          <dt>Version</dt><dd><?= $e($natName) . ' ' . $live ?></dd>
+          <dt>File</dt><dd><a href="/download/VoiceRoomNative.exe">VoiceRoomNative.exe</a><?= $mb($nat['size'] ?? null) !== '' ? ', ' . $mb($nat['size']) : '' ?></dd>
+          <dt>SHA-256</dt><dd><?= $sha($nat['sha256'] ?? null) !== '' ? '<code class="hash">' . $sha($nat['sha256']) . '</code>' : $unknown ?></dd>
+          <dt>Needs</dt><dd>Windows 10 or 11, 64-bit</dd>
+        </dl>
+        <p>From this site only. It is not code-signed, which is why Windows SmartScreen warns on the first start (More info, then Run anyway); a PC with Smart App Control switched on does not start it at all. There is no installer and it needs no administrator rights: it runs from where you saved it, as your user.</p>
+
+        <h3 id="native-what">What it does <a class="anchor" href="<?= $to('native-what') ?>" aria-label="Link to this section">#</a></h3>
+        <p>It talks to voice.entrosana.com (joining, rooms, login, the owner's dashboard) and to the media server this site names, and to nothing else. It uses the microphone and the loudspeakers; nothing in it asks for a camera or the screen. Its links (this page, entrosana.com, the mail address, and in the owner's dashboard LiveKit's console) open in your default browser or mail program. In end-to-end encrypted rooms it encrypts and decrypts on your computer, as the page and the Android app do.</p>
+
+        <h3 id="native-tray">Tray and notifications <a class="anchor" href="<?= $to('native-tray') ?>" aria-label="Link to this section">#</a></h3>
+        <p>As with the Windows app above, closing the window keeps it in the notification area, after leaving the room if you are in it. From there it shows a Windows notification when someone joins. It hears of joins through the same direct, encrypted stream from this server (TLS on port 50443); while that stream is down it asks the server every 30 seconds instead. Once a minute it asks who is in the room, for the icon's tooltip. Both use the proof of your last join. A click on the icon opens its menu: Open Voice Room, Notify me when someone joins, Start with Windows, Quit Voice Room.</p>
+
+        <h3 id="native-data">On the computer <a class="anchor" href="<?= $to('native-data') ?>" aria-label="Link to this section">#</a></h3>
+        <p>Everything it keeps is under <code>%LOCALAPPDATA%\VoiceRoomNative</code>: <code>settings.json</code> (device ID, name, room, microphone, noise suppression, volume and sound quality) and <code>account.json</code> (your login with “Remember me”, the owner's sign-in if you signed in as owner in the app, the proof of your last join and the notification switch). Never a password. It also writes a log, <code>voiceroom-native-log.txt</code>, beside the program where that folder can be written, otherwise in that folder: what the app did (sound devices, rooms joined, errors), with no password, login, cookie or proof of a join in it. It grows by a few lines per call and isn't trimmed. “Start with Windows” is off until you tick it; it then adds an entry named <code>VoiceRoomNative</code> under your user's Run key in the registry.</p>
+
+        <h3 id="native-updates">Updates <a class="anchor" href="<?= $to('native-updates') ?>" aria-label="Link to this section">#</a></h3>
+        <p>It doesn't update itself: a newer version is downloaded here and put in place of the old one. Its version, size and SHA-256 are in <code>download/windows-native.json</code> on this server.</p>
+
+        <h3 id="native-verify">Check it yourself <a class="anchor" href="<?= $to('native-verify') ?>" aria-label="Link to this section">#</a></h3>
+        <p>In PowerShell, in the folder with the file. The hash it prints, in capitals, must match the SHA-256 under <a href="<?= $to('native-download') ?>">Download</a>.</p>
+        <pre class="cmd"><code>Get-FileHash .\VoiceRoomNative.exe -Algorithm SHA256</code></pre>
+        <div class="callout limit"><span class="label">Same server</span>The hash is published on this same server: it shows that your copy is the one offered here and undamaged, not that this server is honest.</div>
+      </section>
+<?php endif; ?>
 <?php elseif ($p === 'operations'): ?>
       <section id="checks" aria-labelledby="checks-h">
         <h2 id="checks-h">Checks and alerts <a class="anchor" href="<?= $to('checks') ?>" aria-label="Link to this section">#</a></h2>
         <ul class="plain">
           <li><strong>Nothing secret on the web.</strong> Every day, and after updates of the site, an automatic check asks the site from outside for the files that hold logins, rooms, password hashes, keys and logs, and confirms that none can be fetched. On the server it checks that the folders holding them are open only to the hosting account, and that no such file sits in the public web folder. A finding goes to the owner by Telegram.</li>
-          <li><strong>Owner sign-ins.</strong> Every owner sign-in, and every pause or reopening of owner sign-in with the password, reaches the owner by Telegram within about 5 minutes, with time and IP address.</li>
+          <li><strong>Owner sign-ins.</strong> Owner sign-ins, and every pause or reopening of owner sign-in with the password, reach the owner by Telegram within about 5 minutes, with time and IP address. The check reads the join log on from where it stopped last time; the daily removal of old IP addresses makes that log shorter, and lines written soon after can then be skipped, so one can be missed.</li>
           <li><strong>What there isn't.</strong> No security team, no independent security audit and no bug bounty.</li>
         </ul>
       </section>
@@ -519,6 +594,16 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <section id="history" aria-labelledby="history-h">
         <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+          <dt>23 Nov 2026</dt><dd>Re-checked against the code, and corrected where the page said more than is true: who can find unlisted rooms and who is in private rooms, what the proof of a join allows and on which devices, the IDs everyone in a room receives, look-alike names, how wrong names and passwords are answered and counted, the round counts the server accepts, when a password can still reach the server, and that the servers see who is talking (Overview, Protection, Access). Names in the join log for private rooms, what logging out leaves behind (notifications, the proof of a join, the Android dashboard's owner sign-in), missed owner sign-in alerts, how long logs and wrong tries are kept, the files missing under What is stored, and the nightly backup (Data, Access, Apps, Operations).</dd>
+<?php if ($native): ?>
+          <dt>23 Nov 2026</dt><dd>Windows native app 0.5.0: a second Windows app, offered beside the first (Windows native app, Join notifications).</dd>
+<?php endif; ?>
+<?php if ($dashApp): ?>
+          <dt>23 Nov 2026</dt><dd>Android app 2.17.1: the owner dashboard opens inside the app (Android app).</dd>
+<?php endif; ?>
+<?php if ($rawOff): ?>
+          <dt>23 Nov 2026</dt><dd>Android app 2.17: with noise suppression Off it records the microphone without the phone's own call processing (Your voice).</dd>
+<?php endif; ?>
 <?php if ($lean): ?>
           <dt>23 Nov 2026</dt><dd>Android app 2.16: it no longer installs its own updates (they download in your browser), no longer looks for the phone makers' security apps, and leaves out the screen-sharing service of the LiveKit library (Android app).</dd>
 <?php endif; ?>
@@ -542,7 +627,7 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       </nav>
 
       <footer class="doc-foot">
-        <span>Checked against the running system on 12 November 2026</span>
+        <span>Checked against the running system on 12 November 2026; code and stored data re-checked on 23 November 2026</span>
         <a href="/">Back to the Voice Room</a>
       </footer>
     </main>

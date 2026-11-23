@@ -1,0 +1,17 @@
+<!doctype html><meta charset="utf-8"><title>rogue</title>
+<script src="livekit-client.umd.js"></script>
+<script>
+// Bench only: connect to a LiveKit room with a token minted outside join.php, optionally with a (wrong) E2EE key.
+window.go = async (url, token, key) => {
+  const LK = window.LivekitClient;
+  const opts = {};
+  if (key) opts.e2ee = { keyProvider: new LK.ExternalE2EEKeyProvider(), worker: new Worker('livekit-client.e2ee.worker.js') };
+  const r = new LK.Room(opts);
+  window.errors = 0;
+  r.on(LK.RoomEvent.EncryptionError, () => { window.errors++; });
+  if (key) { await opts.e2ee.keyProvider.setKey(key); await r.setE2EEEnabled(true); }
+  await r.connect(url, token);
+  window.room = r;
+  return r.remoteParticipants.size;
+};
+</script>

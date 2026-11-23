@@ -21,7 +21,9 @@ $v = function (string $f): string {
     return htmlspecialchars($f . '?v=' . (string)@filemtime(__DIR__ . '/' . $f), ENT_QUOTES);
 };
 // The apps' current versions, from the manifests their publish scripts write
-// (download/version.json: Android, download/windows.json: Windows). The ?v= in
+// (download/version.json: Android, download/windows.json: Windows,
+// download/windows-native.json: the native Windows app, offered only while that
+// file is there). The ?v= in
 // the links means no cache hands out an older file under the same name.
 $appVersion = function (string $file, string $key): string {
     $j = json_decode((string)@file_get_contents(__DIR__ . '/download/' . $file), true);
@@ -118,7 +120,7 @@ $dl = function (string $file, string $label, string $ver): string {
     <div class="install">
       <button id="installBtn" type="button" class="ctl small" hidden>Install the app</button>
       <p id="iosHint" class="hint" hidden>Install on iPhone: tap Share, then “Add to Home Screen”.</p>
-      <p class="getapp">Get the app: <?= $dl('VoiceRoom.apk', 'Android', $appVersion('version.json', 'versionName')) ?> · <?= $dl('VoiceRoom.exe', 'Windows', $appVersion('windows.json', 'version')) ?></p>
+      <p class="getapp">Get the app: <?= $dl('VoiceRoom.apk', 'Android', $appVersion('version.json', 'versionName')) ?> · <?= $dl('VoiceRoom.exe', 'Windows', $appVersion('windows.json', 'version')) ?><?php $native = $appVersion('windows-native.json', 'version'); if ($native !== ''): ?>&nbsp;· <?= $dl('VoiceRoomNative.exe', 'Windows native', $native) ?><?php endif; ?></p>
     </div>
   </section>
 
