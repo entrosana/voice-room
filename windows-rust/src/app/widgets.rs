@@ -622,6 +622,13 @@ fn capsule(a: Pos2, b: Pos2, width: f32, color: Color32) -> egui::Shape {
     egui::Shape::convex_polygon(pts, color, Stroke::NONE)
 }
 
+/// A circle's outline with its middle on the radius, as a canvas, an SVG and a CSS border-box have it.
+/// (The drawing library puts a circle's outline outside the radius it is given: half its width too far
+/// out. Until 0.4.0 the ring's base line therefore stood half a pixel too close to its bars.)
+fn circle_line(painter: &egui::Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    painter.circle_stroke(center, radius - stroke.width / 2.0, stroke);
+}
+
 /// Bars around an avatar, mirrored left and right (the page's BARS = 40).
 pub const HALF: usize = 20;
 
@@ -634,7 +641,7 @@ pub fn ring(ui: &Ui, p: &Pal, c: Pos2, lvl: Option<&[f32; HALF]>, avg: f32, mute
     const BAR_W: f32 = 1.7;
     let painter = ui.painter().with_clip_rect(Rect::from_center_size(c, Vec2::splat(64.0)).intersect(ui.clip_rect()));
     let (color, a) = if muted { (p.warn, 0.55) } else { (if avg > 0.02 { p.seal } else { p.line2 }, (0.45 + avg * 2.0).min(1.0)) };
-    painter.circle_stroke(c, R_RING, Stroke::new(1.0_f32, alpha(color, a)));
+    circle_line(&painter, c, R_RING, Stroke::new(1.0_f32, alpha(color, a)));
     let Some(lvl) = lvl else { return };
     if muted {
         return;
@@ -730,7 +737,7 @@ pub fn logo(ui: &Ui, rect: Rect, color: Color32, live: Option<&LogoLive>) {
             painter.add(capsule(at(R0, deg), at(R0 + len, deg), 1.6 * k, color));
         }
     }
-    painter.circle_stroke(c, 15.5 * k, Stroke::new(1.5 * k, color));
+    circle_line(painter, c, 15.5 * k, Stroke::new(1.5 * k, color));
     let dashed: Vec<Pos2> = (0..=72).map(|i| at(11.5, 5.0 * i as f32)).collect();
     painter.extend(egui::Shape::dashed_line(&dashed, Stroke::new(0.8 * k, alpha(color, 0.45)), 2.0 * k, 2.2 * k));
     painter.circle_filled(c, (8.5 + avg * 5.0) * k, alpha(color, (0.18 + avg * 0.55).min(1.0)));
@@ -800,7 +807,7 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
     ring(ui, p, c, row.lvl, row.avg, row.muted);
     let dim = if row.muted { 0.55 } else { 1.0 };
     ui.painter().circle_filled(c, 21.0, mix(mix(p.seal, 0.14, p.surface), dim, p.surface2));
-    ui.painter().circle_stroke(c, 20.5, Stroke::new(1.0_f32, alpha(p.seal, 0.28 * dim)));
+    circle_line(ui.painter(), c, 20.5, Stroke::new(1.0_f32, alpha(p.seal, 0.28 * dim)));
     let g = theme::line(ui, &initials(row.name), theme::mono_semi(15.2), mix(p.seal2, dim, p.surface2), 0.02 * 15.2);
     ui.painter().galley(c - g.size() / 2.0, g, p.seal2);
 
