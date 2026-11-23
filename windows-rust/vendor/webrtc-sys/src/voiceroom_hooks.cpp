@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "api/audio/builtin_audio_processing_builder.h"
+#include "api/environment/environment.h"
 #include "api/media_types.h"
 #include "api/rtp_parameters.h"
 #include "api/rtp_sender_interface.h"
@@ -72,6 +74,67 @@ void apply_volume(webrtc::AudioTrackInterface* track, webrtc::Thread* thread, do
 webrtc::Mutex g_peers_mutex;
 std::vector<webrtc::PeerConnectionInterface*> g_peers;
 
+// The microphone's processing. A browser gives the web app WebRTC's second gain control (adaptive: it
+// follows the voice and adds up to 50 dB, so a quiet microphone ends as loud as a strong one), the noise
+// filter at "high" when the page asks for one, the echo canceller and the high-pass filter. LiveKit's
+// device track goes through WebRTC's voice engine instead, which switches the first gain control on in
+// its "adaptive analog" way: that one wants to turn the system's microphone slider, which nothing
+// outside a browser does for it, so all it adds is its compressor's fixed gain. Measured on the bench
+// with the same recording as microphone, 30 dB quieter than recorded: the page's own ring stood at 0.40
+// as before, the app's at 0.13 (test/ownring.sh). Owner, 2026-11-23: «the web still reacts way stronger
+// on the sound. its should react the same».
+std::atomic<bool> g_noise_suppression{true};
+webrtc::Mutex g_apm_mutex;
+webrtc::scoped_refptr<webrtc::AudioProcessing> g_apm;
+
+// Returns true when the settings had to be changed.
+bool as_a_browser(webrtc::AudioProcessing* apm) {
+  using Config = webrtc::AudioProcessing::Config;
+  const Config now = apm->GetConfig();
+  Config want = now;
+  want.echo_canceller.enabled = true;
+  want.high_pass_filter.enabled = true;
+  want.gain_controller1.enabled = false;
+  want.gain_controller2.enabled = true;
+  want.gain_controller2.adaptive_digital.enabled = true;  // with WebRTC's own numbers, as a browser
+  want.gain_controller2.input_volume_controller.enabled = false;  // nothing here can turn the system's slider
+  want.noise_suppression.enabled = g_noise_suppression.load(std::memory_order_acquire);
+  want.noise_suppression.level = Config::NoiseSuppression::kHigh;
+  const bool same = now.echo_canceller.enabled == want.echo_canceller.enabled &&
+                    now.high_pass_filter.enabled == want.high_pass_filter.enabled &&
+                    now.gain_controller1.enabled == want.gain_controller1.enabled &&
+                    now.gain_controller2 == want.gain_controller2 &&
+                    now.noise_suppression.enabled == want.noise_suppression.enabled &&
+                    now.noise_suppression.level == want.noise_suppression.level;
+  if (same) {
+    return false;
+  }
+  apm->ApplyConfig(want);
+  return true;
+}
+
+class ApmBuilder : public webrtc::AudioProcessingBuilderInterface {
+ public:
+  ApmBuilder() {
+    builtin_.SetCapturePostProcessing(livekit_ffi::voiceroom_capture_processing());
+    builtin_.SetRenderPreProcessing(livekit_ffi::voiceroom_render_processing());
+  }
+
+  absl_nullable webrtc::scoped_refptr<webrtc::AudioProcessing> Build(
+      const webrtc::Environment& env) override {
+    webrtc::scoped_refptr<webrtc::AudioProcessing> apm = builtin_.Build(env);
+    if (apm) {
+      as_a_browser(apm.get());
+      webrtc::MutexLock lock(&g_apm_mutex);
+      g_apm = apm;
+    }
+    return apm;
+  }
+
+ private:
+  webrtc::BuiltinAudioProcessingBuilder builtin_;
+};
+
 }  // namespace
 
 namespace livekit_ffi {
@@ -95,6 +158,19 @@ std::unique_ptr<webrtc::CustomProcessing> voiceroom_capture_processing() {
 
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_render_processing() {
   return std::make_unique<HookProcessing>(&g_render_hook, false);
+}
+
+std::unique_ptr<webrtc::AudioProcessingBuilderInterface> voiceroom_apm_builder() {
+  return std::make_unique<ApmBuilder>();
+}
+
+webrtc::AudioOptions voiceroom_audio_options() {
+  webrtc::AudioOptions options;
+  options.echo_cancellation = true;
+  options.auto_gain_control = false;  // the voice engine's would be the first gain control: see above
+  options.noise_suppression = g_noise_suppression.load(std::memory_order_acquire);
+  options.highpass_filter = true;
+  return options;
 }
 
 void voiceroom_track_added(webrtc::AudioTrackInterface* track, webrtc::Thread* signaling_thread) {
@@ -133,6 +209,35 @@ extern "C" void voiceroom_set_playout_volume(double gain) {
   for (const auto& e : g_tracks) {
     apply_volume(e.first, e.second, gain);
   }
+}
+
+extern "C" int voiceroom_keep_capture_config(void) {
+  webrtc::scoped_refptr<webrtc::AudioProcessing> apm;
+  {
+    webrtc::MutexLock lock(&g_apm_mutex);
+    apm = g_apm;
+  }
+  return apm && as_a_browser(apm.get()) ? 1 : 0;
+}
+
+extern "C" int voiceroom_set_noise_suppression(int on) {
+  g_noise_suppression.store(on != 0, std::memory_order_release);
+  return voiceroom_keep_capture_config();
+}
+
+extern "C" int voiceroom_capture_config(void) {
+  webrtc::scoped_refptr<webrtc::AudioProcessing> apm;
+  {
+    webrtc::MutexLock lock(&g_apm_mutex);
+    apm = g_apm;
+  }
+  if (!apm) {
+    return -1;
+  }
+  const webrtc::AudioProcessing::Config c = apm->GetConfig();
+  return (c.gain_controller2.enabled && c.gain_controller2.adaptive_digital.enabled ? 1 : 0) |
+         (c.gain_controller1.enabled ? 2 : 0) | (c.noise_suppression.enabled ? 4 : 0) |
+         (c.echo_canceller.enabled ? 8 : 0) | (c.high_pass_filter.enabled ? 16 : 0);
 }
 
 extern "C" int voiceroom_set_send_bitrate(int bits_per_second) {

@@ -323,6 +323,70 @@ there but will not open, the plops and notifications again.
 does by itself: when the sound device in use is unplugged in the middle of a call, the app does not move to
 another one; pick one in Options (the list is current) or rejoin.
 
+## 0.5.1 (2026-11-23): your own voice as a browser hears it
+
+0.5.0 went on the room page the same evening (on the owner's «pub now», as "Windows native 0.5.0" beside the
+other two apps), and he tried it on his PC: «seems to work but whistle = birds doesnt work», «sound ring is
+still not same as web. doesnt react», «generally the reactive should be higher. the web still reacts way
+stronger on the sound. its should react the same».
+
+The bench had not shown it, and could not: every comparison of rings so far was between two listeners to the
+same talker, and those match (they still do: 0.010). What had never been laid beside the page was the app's
+*own* ring, from its own microphone. That is what he looks at when he tries the app alone. Three things were
+found; the first is the one that fits his words.
+
+**1. The gain control was not a browser's.** A browser gives the web app WebRTC's second gain control: it
+follows the voice and adds up to 50 dB, so a quiet microphone ends as loud as a strong one. The app got the
+first one, in a mode that wants to turn the system's microphone slider; outside a browser nothing turns it, and
+what is left is a fixed 7 dB or so (`VENDOR.md`). A laptop's microphone is a quiet one. Measured with the same
+recording as the microphone of a browser with the page and of the app (`test/ownring.sh`; how high the own
+ring stood on average, a bar is 0 to 1):
+
+| The microphone | The page | The app, 0.5.0 | The app, 0.5.1 |
+|---|---|---|---|
+| as recorded | 0.39 | 0.48 | 0.40 |
+| 15 dB quieter | 0.39 | 0.31 | 0.40 |
+| 30 dB quieter | 0.39 | 0.13 | 0.39 |
+
+The ring is drawn from what is sent, so the others heard the same difference: the app was louder than the web
+app with a strong microphone and much quieter with a weak one. Now it is the browser's gain control, with
+WebRTC's own numbers. What a browser also does and the app cannot: turn the system's microphone slider up.
+
+**2. The noise filter's switch did nothing on a computer.** "Off" and "Standard" were the same: WebRTC's own
+filter stayed on in both, because LiveKit's switch for it only reaches a phone's built-in filter. With
+"Strong" both filters ran, where the page switches the browser's off and lets RNNoise work alone. `PARITY.md`
+had line 4 ticked on the strength of Strong and the volume; Off against Standard had not been measured. Now
+the filter is switched in WebRTC's audio processing itself. With a fan behind the voice, the app's own ring
+follows the page's within 0.005, with Off and with Standard. A whistle gets through Strong more often now (8 of
+11 on the bench, before 5), as on the page: one filter, not two.
+
+**3. The rings and the whistle test leaned on the sound arriving evenly**, a 10 ms piece every 10 ms, as it
+does on the bench. Whether his PC hands it over that way is not known, so nothing leans on it any more:
+- The whistle test took a look that found no new sound for the end of a whistle. With the microphone's sound
+  arriving eight pieces at a time, the bench heard no whistle at all (0 of 8; now 8 of 8). Such a look is no
+  look now: it neither counts for a whistle nor ends one.
+- The rings saw only the last piece of such a bunch and then stood still until the next. Now the sound is
+  played through at its own speed, as a browser's sound engine does, and the rings follow that
+  (`audio::Tail`). Sound that comes evenly is seen as before.
+- A ring's rise and fall were counted per look, on the trust that the clock keeps 60 looks a second. Now they
+  go by the time that has passed: a computer that keeps another pace shows the same ring.
+
+**The log says why.** A stay in a room now ends with lines that would have answered his three sentences:
+what the microphone's processing is set to; in how many looks his own ring got the microphone's sound and how
+high it stood; what the whistle test saw (how many looks, how many with a whistle's tone, the look that came
+closest, with its share of the sound and its level); and how evenly his microphone's sound and the others'
+arrived.
+
+**Tested** (bench, Linux build): 27 unit tests (4 new: an uneven clock, a look without new sound, even and
+bunched arrival); `test/ownring.sh` at three microphone levels, and with a fan behind the voice with Off and
+Standard; `test/whistlerun.sh` (a whistle through the real microphone path: 11 of 11 with Off and Standard, 8
+with Strong; with bunched arrival all); `test/micrun.sh` (6 steps); the ring comparison for a talker (bars
+within 0.010); `test/rusttest.js` 28 of 28.
+
+**Not tested, and not known:** anything on Windows, again. His log of 0.5.0 never reached the session that
+wrote this (the EXE came from the page, so its log lies beside it on his PC), so which of the three it was on
+his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of 0.5.1 is e14's to build.
+
 ## How it is built
 
 `./build.sh` (both), `./build.sh linux`, `./build.sh windows` (writes `dist/VoiceRoomNative.exe` and `dist/voiceroom-cli.exe`). All tools sit in `~/rust-toolchain`

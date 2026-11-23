@@ -16,7 +16,7 @@ microphone's real sound, and the mic quality that changes during a call.
 
 What was added (search for "Voice Room" in the files):
 
-- `include/livekit/voiceroom_hooks.h`, `src/voiceroom_hooks.cpp` (new): three plain C functions.
+- `include/livekit/voiceroom_hooks.h`, `src/voiceroom_hooks.cpp` (new): plain C functions, at first three.
   `voiceroom_set_capture_hook`: called with the microphone's sound, 10 ms at a time, after WebRTC's echo
   cancellation, noise suppression and gain control and before encoding; the app may change it in place.
   `voiceroom_set_render_hook`: called with what is about to be played (look only).
@@ -42,7 +42,27 @@ What was added (search for "Voice Room" in the files):
   sender's first encoding. With it the mic quality counts at once, and steps down while the media server
   rates the connection weak, as on the page.
 
-To move to a newer `webrtc-sys`: copy the new crate here and make the same seven changes
+- The microphone's processing as a browser has it (since 0.5.1), in the hooks' two files and
+  `src/peer_connection_factory.cpp`. Two things LiveKit's device track does not do as a browser does:
+  - Gain control. LiveKit asks WebRTC's voice engine for it, and on a computer that engine switches on
+    WebRTC's first gain control in its "adaptive analog" way, which wants to turn the system's microphone
+    slider. Outside a browser nothing turns it, so what is left is that control's fixed compressor gain. A
+    browser gives a page WebRTC's second gain control, the adaptive digital one, which follows the voice and
+    adds up to 50 dB. Now `voiceroom_apm_builder()` builds the audio processing (with the two hooks) and sets
+    it up as a browser's: second gain control on with WebRTC's own numbers, first one off, noise filter at
+    "high", echo canceller, high-pass. `create_device_audio_track` takes its options from
+    `voiceroom_audio_options()`: no gain control from the voice engine.
+  - The noise filter's switch. LiveKit's `set_noise_suppression` and `configure_audio_processing` only reach
+    a device's built-in effects, which a computer has none of: WebRTC's own filter stayed on whatever was
+    asked. `voiceroom_set_noise_suppression` switches it in the audio processing itself.
+  The voice engine applies its own settings again whenever a track is attached or unmuted, so
+  `voiceroom_keep_capture_config` puts the browser's back when they differ (the app calls it a few times a
+  second during a call), and `voiceroom_capture_config` reports them for the log.
+  Measured on the bench (`test/ownring.sh`): the same recording as the microphone of a browser with the
+  page and of the app, as recorded, 15 dB and 30 dB quieter. The page's own ring stood at 0.39, 0.39, 0.39;
+  the app's at 0.48, 0.31, 0.13 before and at 0.40, 0.40, 0.39 after.
+
+To move to a newer `webrtc-sys`: copy the new crate here and make the same eight changes
 (`diff -ru <registry copy> vendor/webrtc-sys` shows them).
 
 ## vendor/epaint: egui's painter, with how it sets letters changed (since 0.5.0)

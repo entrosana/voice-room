@@ -33,17 +33,22 @@ extern "C" {
     fn voiceroom_set_render_hook(hook: Option<Hook>);
     fn voiceroom_set_playout_volume(gain: f64);
     fn voiceroom_set_send_bitrate(bits_per_second: i32) -> i32;
+    fn voiceroom_set_noise_suppression(on: i32) -> i32;
+    fn voiceroom_keep_capture_config() -> i32;
+    fn voiceroom_capture_config() -> i32;
 }
 
-/// How many of the newest samples are kept for the rings and the whistle look (about 43 ms: the
-/// whistle look's 1024 samples, and the piece that a browser would still be playing).
-pub const KEEP: usize = 2048;
-
-
+/// How many of the newest samples are kept for the rings and the whistle look (about 170 ms: the
+/// whistle look's 1024 samples, and what a browser would still be playing of sound that came in a bunch).
+pub const KEEP: usize = 8192;
 
 /// The rate RNNoise and the rings work at, and one 10 ms piece of it.
 const RATE: i32 = 48_000;
 const PIECE: usize = DenoiseState::FRAME_SIZE;
+
+/// The furthest the playing may run behind the newest sample (120 ms): sound that came later than that
+/// after the sound before is a hole, not a bunch.
+const MAX_BEHIND: f64 = 0.120 * RATE as f64;
 
 /// The newest samples of one sound, in time order when read.
 ///
@@ -55,35 +60,74 @@ const PIECE: usize = DenoiseState::FRAME_SIZE;
 /// almost still where the page's shimmers, and some bars sat a fifth lower (measured on the bench).
 /// `newest_at` follows the playing to the sample (finer than a browser's 128: owner, 2026-11-23, «can
 /// you make it sample even faster ?»).
+///
+/// The playing: a piece starts playing when it arrives, if the sound before it has been played by
+/// then, as it has when the pieces come 10 ms apart (the bench; WebRTC's own pace). Where they come a
+/// few at a time (0.5.0 took only the last of such a bunch and then stood still until the next), the
+/// playing goes on through the bunch at the sound's own speed, as a browser's does: it may run behind
+/// the newest sample by as much as the pauses between the last pieces were long, and no more.
 pub struct Tail {
     samples: [f32; KEEP],
     at: usize,
+    /// How many samples ever arrived.
+    total: u64,
     pub last: Instant,
     /// How many samples the newest piece had.
     piece: usize,
+    /// The playing: at `play_at` it had got to the sample `played` (counted as `total`).
+    played: f64,
+    play_at: Instant,
+    /// The pauses before the last pieces, in samples.
+    pauses: [f32; 32],
+    pause_at: usize,
 }
 
 impl Tail {
     pub fn new() -> Self {
-        Tail { samples: [0.0; KEEP], at: 0, last: Instant::now(), piece: 0 }
+        let now = Instant::now();
+        Tail { samples: [0.0; KEEP], at: 0, total: 0, last: now, piece: 0, played: 0.0, play_at: now, pauses: [0.0; 32], pause_at: 0 }
     }
 
     pub fn push(&mut self, s: f32) {
         self.samples[self.at] = s;
         self.at = (self.at + 1) % KEEP;
+        self.total += 1;
     }
 
-    /// One piece of sound as it arrives (10 ms at 48 kHz).
-    pub fn push_piece(&mut self, piece: impl ExactSizeIterator<Item = f32>) {
-        self.piece = piece.len().min(KEEP / 2);
+    /// Where the playing has got at `now`: never past the sound that is there.
+    fn playing(&self, now: Instant) -> f64 {
+        (self.played + now.saturating_duration_since(self.play_at).as_secs_f64() * RATE as f64).min(self.total as f64)
+    }
+
+    /// One piece of sound as it arrives (10 ms at 48 kHz). Returns how long after the piece before it
+    /// came (None for the first).
+    pub fn push_piece(&mut self, piece: impl ExactSizeIterator<Item = f32>) -> Option<std::time::Duration> {
+        self.push_piece_at(piece, Instant::now())
+    }
+
+    fn push_piece_at(&mut self, piece: impl ExactSizeIterator<Item = f32>, now: Instant) -> Option<std::time::Duration> {
+        let first = self.total == 0;
+        let got_to = self.playing(now);
+        let after = now.saturating_duration_since(self.last);
+        self.piece = piece.len().min(KEEP / 4);
         for s in piece {
             self.push(s);
         }
-        self.last = Instant::now();
+        self.last = now;
+        if !first {
+            self.pauses[self.pause_at] = (after.as_secs_f64() * RATE as f64).min(MAX_BEHIND) as f32;
+            self.pause_at = (self.pause_at + 1) % self.pauses.len();
+        }
+        // how far behind the newest sample the playing may be: this piece, or as much as came in one go lately
+        let room = self.pauses.iter().fold(self.piece as f32, |a, b| a.max(*b)) as f64;
+        self.played = got_to.max(self.total as f64 - room);
+        self.play_at = now;
+        (!first).then_some(after)
     }
 
     /// The `N` samples up to `back` samples before the newest one, oldest first.
     fn upto<const N: usize>(&self, back: usize) -> [f32; N] {
+        let back = back.min(KEEP - N);
         let mut out = [0.0; N];
         for (i, o) in out.iter_mut().enumerate() {
             *o = self.samples[(self.at + 2 * KEEP - back - N + i) % KEEP];
@@ -97,15 +141,78 @@ impl Tail {
         self.upto(0)
     }
 
-    /// The `N` samples up to where the newest piece has been played at `now` (it starts playing when
-    /// it arrives): what a browser's analyser holds at that moment.
-    pub fn newest_at<const N: usize>(&self, now: Instant) -> [f32; N] {
-        let played = (now.saturating_duration_since(self.last).as_secs_f64() * RATE as f64) as usize;
-        self.upto(self.piece.saturating_sub(played))
+    /// The `N` samples up to where the playing has got at `now`: what a browser's analyser holds at that
+    /// moment. With them, which sample that is (counted from the first that ever arrived): two looks
+    /// with the same number saw the same sound.
+    pub fn newest_at<const N: usize>(&self, now: Instant) -> ([f32; N], u64) {
+        let back = (self.total as f64 - self.playing(now)).ceil() as usize;
+        (self.upto(back), self.total - back.min(self.total as usize) as u64)
     }
 
     pub fn fresh(&self) -> bool {
         self.last.elapsed().as_millis() < 250
+    }
+}
+
+/// How a sound arrived over a stay in a room: in how many pieces, and how evenly. For the log: the rings
+/// are made for pieces of 10 ms that come 10 ms apart, as WebRTC hands them over on the bench; what a
+/// tester's computer does is only known from this.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct Flow {
+    pub pieces: u64,
+    /// The longest pause between two pieces, in ms.
+    pub longest_ms: f32,
+    /// Pieces that came less than 2 ms after the one before: several at once.
+    pub bunched: u64,
+    /// Pieces that came more than 25 ms after the one before: a hole.
+    pub late: u64,
+}
+
+impl Flow {
+    const NONE: Flow = Flow { pieces: 0, longest_ms: 0.0, bunched: 0, late: 0 };
+
+    fn note(&mut self, after: Option<std::time::Duration>) {
+        self.pieces += 1;
+        if let Some(after) = after {
+            let ms = after.as_secs_f32() * 1000.0;
+            self.longest_ms = self.longest_ms.max(ms);
+            self.bunched += (ms < 2.0) as u64;
+            self.late += (ms > 25.0) as u64;
+        }
+    }
+
+    /// For the log; None when nothing arrived.
+    pub fn line(&self, whose: &str) -> Option<String> {
+        (self.pieces > 0).then(|| {
+            format!(
+                "{whose} sound arrived in {} pieces: {} of them at once with the one before, {} after a hole of more than 25 ms, the longest pause {:.0} ms",
+                self.pieces, self.bunched, self.late, self.longest_ms
+            )
+        })
+    }
+}
+
+static OWN_FLOW: Mutex<Flow> = Mutex::new(Flow::NONE);
+static OTHERS_FLOW: Mutex<Flow> = Mutex::new(Flow::NONE);
+
+/// A piece of someone else's sound arrived, `after` the one before from the same person.
+pub fn note_other(after: Option<std::time::Duration>) {
+    if let Ok(mut f) = OTHERS_FLOW.try_lock() {
+        f.note(after);
+    }
+}
+
+/// How your own microphone's sound and the others' arrived since `flow_reset`.
+pub fn flows() -> (Flow, Flow) {
+    (OWN_FLOW.lock().map(|f| *f).unwrap_or_default(), OTHERS_FLOW.lock().map(|f| *f).unwrap_or_default())
+}
+
+/// A stay in a room begins: the count starts again.
+pub fn flow_reset() {
+    for flow in [&OWN_FLOW, &OTHERS_FLOW] {
+        if let Ok(mut f) = flow.lock() {
+            *f = Flow::NONE;
+        }
     }
 }
 
@@ -280,16 +387,41 @@ unsafe extern "C" fn on_capture(samples: *mut f32, frames: usize, rate: i32) {
     }
 }
 
+/// Test aid (VOICEROOM_TEST_BUNCH=n): the app's look at the microphone gets its pieces n at a time, as
+/// from a computer that does not hand the sound over every 10 ms (what is sent is not touched).
+fn bunch() -> usize {
+    static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *N.get_or_init(|| std::env::var("VOICEROOM_TEST_BUNCH").ok().and_then(|v| v.parse().ok()).unwrap_or(1).clamp(1, 20))
+}
+
 fn feed_own_f32(piece: &[f32]) {
+    static HELD: Mutex<Vec<Vec<f32>>> = Mutex::new(Vec::new());
+    let mut pieces = vec![piece.to_vec()];
+    if bunch() > 1 {
+        let Ok(mut held) = HELD.lock() else { return };
+        held.append(&mut pieces);
+        if held.len() < bunch() {
+            return;
+        }
+        pieces = std::mem::take(&mut *held);
+    }
     if let Ok(mut own) = OWN.try_lock() {
-        own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s / 32768.0));
+        for piece in &pieces {
+            let after = own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s / 32768.0));
+            if let Ok(mut f) = OWN_FLOW.try_lock() {
+                f.note(after);
+            }
+        }
     }
 }
 
 /// The test tone stands in for a microphone (bench): its samples are your own sound.
 pub fn feed_own(piece: &[i16]) {
     if let Ok(mut own) = OWN.lock() {
-        own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s as f32 / 32768.0));
+        let after = own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s as f32 / 32768.0));
+        if let Ok(mut f) = OWN_FLOW.try_lock() {
+            f.note(after);
+        }
     }
 }
 
@@ -300,12 +432,12 @@ pub fn own<const N: usize>() -> Option<[f32; N]> {
     own.as_ref().filter(|t| t.fresh()).map(|t| t.newest::<N>())
 }
 
-/// Your own microphone's sound as it is sent, as a browser's analyser would hold it at `now` (see
-/// `Tail::newest_at`), with the moment the newest of it arrived (the whistle look needs to know whether
-/// it is new). None if none arrived in the last moment.
-pub fn own_at<const N: usize>(now: Instant) -> Option<([f32; N], Instant)> {
+/// Your own microphone's sound as it is sent, as a browser's analyser would hold it at `now`, with the
+/// number of its last sample (see `Tail::newest_at`: the whistle look needs to know whether it is new).
+/// None if none arrived in the last moment.
+pub fn own_at<const N: usize>(now: Instant) -> Option<([f32; N], u64)> {
     let own = OWN.lock().ok()?;
-    own.as_ref().filter(|t| t.fresh()).map(|t| (t.newest_at::<N>(now), t.last))
+    own.as_ref().filter(|t| t.fresh()).map(|t| t.newest_at::<N>(now))
 }
 
 /// Hooks the app into the microphone's sound. Once, at the start.
@@ -321,6 +453,43 @@ pub fn set_strong(on: bool) {
     if STRONG.swap(on, Ordering::Relaxed) != on {
         log::info!("Strong noise suppression (RNNoise): {}", if on { "on" } else { "off" });
     }
+}
+
+/// WebRTC's own noise filter on ("Standard") or off ("Off", and "Strong", where RNNoise filters instead),
+/// as the page asks its browser for one or not. Until 0.5.0 the app asked LiveKit, whose switch only
+/// reaches a phone's built-in filter: on a computer WebRTC's filter stayed on whatever was chosen.
+pub fn set_engine_filter(on: bool) {
+    static WAS: Mutex<Option<bool>> = Mutex::new(None);
+    unsafe { voiceroom_set_noise_suppression(on as i32) };
+    if let Ok(mut was) = WAS.lock() {
+        if was.replace(on) != Some(on) {
+            log::info!("the sound engine's own noise filter: {}", if on { "on" } else { "off" });
+        }
+    }
+}
+
+/// The microphone's processing is kept as a browser's: WebRTC's voice engine sets its own whenever a
+/// track is attached or unmuted (its first gain control above all), and this puts the browser's back.
+/// True when it had to. Cheap; called a few times a second during a call.
+pub fn keep_engine() -> bool {
+    unsafe { voiceroom_keep_capture_config() != 0 }
+}
+
+/// What the microphone's processing is set to, for the log.
+pub fn engine_line() -> String {
+    let bits = unsafe { voiceroom_capture_config() };
+    if bits < 0 {
+        return "no sound engine yet".to_string();
+    }
+    let on = |bit: i32| if bits & bit != 0 { "on" } else { "off" };
+    format!(
+        "in the sound engine: the browser's gain control (adaptive) {}, the fixed one {}, noise filter {}, echo canceller {}, high-pass {}",
+        on(1),
+        on(2),
+        on(4),
+        on(8),
+        on(16)
+    )
 }
 
 /// The volume slider: 0 to 100, where 50 is the sound as it arrives and 100 twice that.
@@ -580,12 +749,64 @@ mod tests {
         let mut t = Tail::new();
         t.push_piece((0..480).map(|i| i as f32));
         t.push_piece((480..960).map(|i| i as f32));
-        let at = |ms: f64| -> f32 { t.newest_at::<4>(t.last + std::time::Duration::from_secs_f64(ms / 1000.0))[3] };
+        let at = |ms: f64| -> f32 { t.newest_at::<4>(t.last + std::time::Duration::from_secs_f64(ms / 1000.0)).0[3] };
         assert_eq!(at(0.0), 479.0); // the piece before is played, of the new one nothing yet
         assert!((at(2.0) - (479.0 + 96.0)).abs() <= 1.0);
         assert!((at(5.0) - (479.0 + 240.0)).abs() <= 1.0);
         assert!((at(9.5) - (479.0 + 456.0)).abs() <= 1.0);
         assert_eq!(at(10.7), 959.0); // all of it
         assert_eq!(at(40.0), 959.0);
+        // and it says which sample that is: the same number means the same sound
+        let nr = |ms: f64| t.newest_at::<4>(t.last + std::time::Duration::from_secs_f64(ms / 1000.0)).1;
+        assert_eq!((nr(0.0), nr(10.7), nr(40.0)), (480, 960, 960));
+    }
+
+    /// Pieces that come 10 ms apart, a little early or late as they do: the playing keeps to the newest
+    /// piece (a piece that comes 1 ms early waits that 1 ms, no more piles up).
+    #[test]
+    fn evenly_arriving_sound_is_played_as_it_comes() {
+        let mut t = Tail::new();
+        let t0 = Instant::now();
+        let ms = |x: f64| t0 + std::time::Duration::from_secs_f64(x / 1000.0);
+        let mut n = 0;
+        for (k, jitter) in [0.0, 0.6, -0.8, 0.3, -1.0, 0.9, 0.0, -0.5, 0.4, 0.0].iter().enumerate() {
+            t.push_piece_at((n..n + 480).map(|i| i as f32), ms(10.0 * k as f64 + jitter));
+            n += 480;
+            // 5 ms after its time the playing is in the middle of this piece, within the jitter
+            let (x, _) = t.newest_at::<4>(ms(10.0 * k as f64 + 5.0));
+            let want = (n - 480 + 240) as f32;
+            assert!((x[3] - want).abs() <= 60.0, "piece {k}: the look ends at sample {}, in step it would at {want}", x[3]);
+        }
+    }
+
+    /// Sound that comes eight pieces at a time, every 80 ms (a computer that does not hand it over every
+    /// 10 ms): once that is seen, the playing runs through each bunch at the sound's own speed, so looks
+    /// 10 ms apart see sound 10 ms apart. (0.5.0 saw the last 10 ms of each bunch and then stood still.)
+    #[test]
+    fn sound_that_comes_in_bunches_is_played_through() {
+        let mut t = Tail::new();
+        let t0 = Instant::now();
+        let ms = |x: f64| t0 + std::time::Duration::from_secs_f64(x / 1000.0);
+        let mut n = 0;
+        let mut bunch = |t: &mut Tail, at: f64| {
+            for k in 0..8 {
+                t.push_piece_at((n..n + 480).map(|i| i as f32), ms(at + 0.01 * k as f64));
+                n += 480;
+            }
+        };
+        bunch(&mut t, 0.0);
+        bunch(&mut t, 80.0);
+        bunch(&mut t, 160.0);
+        // the third bunch: its 80 ms of sound are played over the next 80 ms
+        let first = (2 * 8 * 480) as f32;
+        for step in 1..8 {
+            let (x, nr) = t.newest_at::<4>(ms(160.0 + 10.0 * step as f64));
+            let want = first + 480.0 * step as f32;
+            assert!((x[3] - want).abs() <= 8.0, "{} ms into the bunch the look ends at sample {}, not near {want}", 10 * step, x[3]);
+            assert_eq!(nr as f32, x[3] + 1.0);
+        }
+        // after a hole (nothing for half a second) the playing does not hang back: the newest piece from its start
+        t.push_piece_at((n..n + 480).map(|i| i as f32), ms(160.0 + 600.0));
+        assert_eq!(t.newest_at::<4>(ms(160.0 + 600.0)).0[3], (n - 1) as f32);
     }
 }

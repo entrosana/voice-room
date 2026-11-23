@@ -26,6 +26,9 @@
 //!                                          and how many of them showed a new look at the rings
 //!   VOICEROOM_BOXES=file                   with VOICEROOM_SHOT: where the window puts its parts (test/layout.sh)
 //!   VOICEROOM_SENT_LOG=1                   logs once a second the bitrate the microphone really went out at
+//!   VOICEROOM_WHISTLE_LOG=1                logs every whistle that begins (test/whistlerun.sh)
+//!   VOICEROOM_TEST_BUNCH=n                 the rings get the microphone's sound n pieces at a time, as from a
+//!                                          computer that does not hand it over every 10 ms
 //!   VOICEROOM_TEST_LINK="8:poor,14:good"   this many seconds after the join, act as if the media server had
 //!                                          rated this connection so (the mic quality's step down)
 //!   VOICEROOM_SHOT=file.png VOICEROOM_SHOT_AT=seconds   save a picture of the window, then quit

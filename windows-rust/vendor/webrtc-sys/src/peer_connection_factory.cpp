@@ -195,11 +195,9 @@ PeerConnectionFactory::PeerConnectionFactory(
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
   dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
-  // Voice Room: the app's hooks into the microphone's processed sound and into what is played
-  auto apm_builder = std::make_unique<webrtc::BuiltinAudioProcessingBuilder>();
-  apm_builder->SetCapturePostProcessing(voiceroom_capture_processing());
-  apm_builder->SetRenderPreProcessing(voiceroom_render_processing());
-  dependencies.audio_processing_builder = std::move(apm_builder);
+  // Voice Room: the audio processing with the app's hooks into the microphone's processed sound and
+  // into what is played, and with a browser's settings for the microphone (VENDOR.md)
+  dependencies.audio_processing_builder = voiceroom_apm_builder();
 
   webrtc::EnableMedia(dependencies);
   peer_factory_ =
@@ -253,10 +251,8 @@ std::shared_ptr<AudioTrack> PeerConnectionFactory::create_audio_track(
 std::shared_ptr<AudioTrack> PeerConnectionFactory::create_device_audio_track(
     rust::String label) const {
   // Create an audio source that uses the ADM for capture
-  webrtc::AudioOptions audio_options;
-  audio_options.echo_cancellation = true;
-  audio_options.auto_gain_control = true;
-  audio_options.noise_suppression = true;
+  // Voice Room: not the voice engine's gain control, and its noise filter as chosen (VENDOR.md)
+  webrtc::AudioOptions audio_options = voiceroom_audio_options();
 
   webrtc::scoped_refptr<webrtc::AudioSourceInterface> audio_source =
       peer_factory_->CreateAudioSource(audio_options);

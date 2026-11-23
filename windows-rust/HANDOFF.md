@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-23 (0.5.0)
+# Voice Room native (Rust): handoff, 2026-11-23 (0.5.1)
 
 A Voice Room client without any browser engine: LiveKit's Rust SDK with WebRTC compiled in, a window drawn
 with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.entrosana.com) and is meant
@@ -26,12 +26,15 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
 
 ## Where things stand
 
-- **Code:** version 0.5.0, in this folder. Written in a cloud session on 2026-11-23 on top of `native-rust`
+- **Code:** version 0.5.1, in this folder (0.5.0 is what is live; what 0.5.1 changes: below). Written in a cloud session on 2026-11-23 on top of `native-rust`
   (b40cd80; `main` has moved on since, to f842140 on GitHub and further on e14: Android 2.14 to 2.17.1, the
   page's birds, `site/switch.php`; nothing of that touches `windows-rust/`), as commits on the session's branch
   `sygnif-agent/loving-cannon-jp5qxu`, pushed on the owner's word (2026-11-23) with a draft pull request against
-  `native-rust`. Nothing of it is deployed anywhere, and no live room was joined.
-- **What the owner has:** still 0.4.0: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
+  `native-rust`. The cloud session deployed nothing and joined no live room; 0.5.0 was built and published by
+  the session on e14.
+- **What the owner has:** 0.5.0 from the room page, tried on his PC the evening it went up. Its log lies beside
+  the EXE he started (his Downloads folder, most likely), not in Nextcloud: **ask him for
+  `voiceroom-native-log.txt`**, it was never seen. Before that, 0.4.0: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64.zip` on Nextcloud (SHA-256
   `cf2e4e7ebce3e34393ad3d71b0bdb0a0931ccc67c798cdca7e5e68b194c7a22d`, EXE inside
   `0fcf75cc93fd85867eade6abc4ad2be194f2102592c06072661ba370ccab9084`). He unzips inside his Nextcloud folder, so
   the app's log syncs back: `Bridge/from-sygnif/voiceroom-0.4.0-windows-x64/voiceroom-native-log.txt`.
@@ -39,11 +42,15 @@ packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the
   2026-11-23 10:28:49 UTC on the owner's «Deploy it». It is **not committed on `main`**: the working tree of
   `~/voice-metanet` holds the live file; the file before it is in `archive/pre-dashdata-20261123-1128/`.
   `server/owner-app-data.py` reproduces the change.
-- **On the room page:** not offered yet. His choice (2026-11-23): «as a second windows link beside it», so
-  "Get the app: Android · Windows · Windows native 0.5.0". Prepared and tested on the bench, **not live**:
-  `server/native-download.py` (the page shows the link only while `download/windows-native.json` is there)
-  and `publish.sh` (uploads the EXE, writes that file). How it goes live, what to check and what he should
-  know before: `server/README.md`, section 2.
+- **On the room page:** live since 2026-11-23, 18:10, on his «pub now» in the e14 session: "Get the app:
+  Android 2.17.1 · Windows 2.5.1 · Windows native 0.5.0" (`download/VoiceRoomNative.exe`, 40,916,480 bytes,
+  SHA-256 `abb8847b2aa9ca6c545c5250937189a492e2a8acf4c253252de5b45d6bd8cc6b`; `download/windows-native.json`;
+  a section on the security page). The four page files changed for it (`index.php`, `style.css`, `.htaccess`,
+  `security.php`) were not committed on e14 when this was written. Under Wine that EXE passed the 28 room
+  checks and the leak test. How it was prepared and how to take the link off: `server/README.md`, section 2.
+- **His verdict on 0.5.0** (his PC, 2026-11-23), verbatim: «seems to work but whistle = birds doesnt work»,
+  «sound ring is still not same as web. doesnt react», «generally the reactive should be higher. the web still
+  reacts way stronger on the sound. its should react the same».
 - **His verdict on 0.4.0** (his Windows laptop, Intel Smart Sound microphone array), verbatim: «its not reactive
   enough. compare with web app. its more reactive than the rust version. also the birds dont work. only on
   xiamoi phone they happen». Before that: «the voice pattern should render equally to web app». During the work
@@ -67,31 +74,65 @@ changed and measured: `RESULT.md`, section 0.5.0. The two problems of 0.4.0 and 
 Beyond those two: the look to the pixel (layout, ground, shadows, letters), mic quality during a call, the room
 without a microphone. All in `PARITY.md`.
 
-## What e14 has to do for the 0.5.0 package
+## What 0.5.1 is
+
+The answer to his verdict on 0.5.0: `RESULT.md`, section 0.5.1; `PARITY.md`, lines 4, 12 and 13. In short:
+
+1. **The gain control is a browser's now.** The app's was a fixed 7 dB or so where a browser's follows the
+   voice and adds up to 50 dB, so with a quiet microphone (a laptop's) the app's own ring stood at a third of
+   the page's, and the others heard him as much quieter. Measured and fixed on the bench (`test/ownring.sh`);
+   the change is in `vendor/webrtc-sys` (`VENDOR.md`).
+2. **The noise filter's switch works.** Off and Standard were the same on a computer, and Strong ran two
+   filters.
+3. **Nothing leans on the sound arriving evenly any more** (the whistle test, the rings, their rise and fall).
+   Whether his PC hands the sound over unevenly is not known; the log will say.
+4. **The log says why**, at leaving a room: see "What to read in his next log".
+
+Which of 1 to 3 it was on his PC is a reading of his words (1 fits them), not a finding: his 0.5.0 log never
+reached the cloud session.
+
+## What e14 has to do for the 0.5.1 package
 
 The cloud session did not build the Windows EXE (that needs Microsoft's SDK and Wine for the checks). The
 owner's choice (2026-11-23): e14 builds it. On e14, from a worktree of this branch:
 
 1. `source ~/rust-toolchain/env.sh && ./build.sh` (Linux and Windows release builds; `Cargo.lock` now has
-   `vendor/epaint` beside `vendor/webrtc-sys`).
-2. `cargo test --bin voiceroom` (23), then the Windows build of the tests under Wine (the commands under "Build").
+   `vendor/epaint` beside `vendor/webrtc-sys`). New C++ in 0.5.1, never compiled for Windows:
+   `vendor/webrtc-sys/src/voiceroom_hooks.cpp` (the audio processing's builder and settings).
+2. `cargo test --bin voiceroom` (27), then the Windows build of the tests under Wine (the commands under "Build").
 3. The bench checks with the Linux build: `test/rusttest.js`, `test/layout.sh dark` and `light` with
-   `test/paintcmp.py`, `test/ground.sh`, `test/calibri.sh`, `test/speakrow.sh`, `test/reactrun.sh`. **Not `test/micrun.sh` on e14**:
-   it starts a sound server; it refuses where a real one runs, and e14's carries call audio.
+   `test/paintcmp.py`, `test/ground.sh`, `test/calibri.sh`, `test/speakrow.sh`, `test/reactrun.sh`. **Not
+   `test/micrun.sh`, `test/whistlerun.sh` or `test/ownring.sh` on e14**: they start a sound server; it refuses
+   where a real one runs, and e14's carries call audio. They ran in the cloud session (`RESULT.md`).
 4. The EXE under Wine, as for 0.4.0: the window is drawn, a join in the bench room with the test tone, Strong,
    the dashboard, quit from the icon's menu. New to look at: the window beside the page's picture
    (`VOICEROOM_SHOT`), and a join with `VOICEROOM_TEST_NO_MIC=1` (the red line and "Enable microphone").
-5. Package as 0.4.0 was (`voiceroom-0.5.0-windows-x64.zip` with `README.txt`), Nextcloud, checksum compared
-   after the upload. Ask the owner before anything goes to the live site; nothing in 0.5.0 needs it.
-6. Only after his test on his PC, and each step on his word: the app's link on the room page
-   (`server/README.md`, section 2: the security page's section, the page's three files, then `./publish.sh`).
+5. Package as 0.5.0 was (`voiceroom-0.5.1-windows-x64.zip` with `README.txt`), Nextcloud, checksum compared
+   after the upload. Ask the owner before anything goes to the live site.
+6. On his word: `./publish.sh --dry`, then `./publish.sh`. The page's side is live already; publishing puts
+   the 0.5.1 EXE in the old one's place and writes `download/windows-native.json`, and the page's link then
+   reads "Windows native 0.5.1". The app has no updater: he fetches it from the page again.
 
-## What to read in his next log (0.5.0 on his PC)
+## What to read in his next log (0.5.1 on his PC)
 
-- `sound processing: echo cancellation Software, …` and no "built-in AEC" lines: Windows' 16 kHz canceller is out.
+- `sound processing: echo cancellation Software, …; in the sound engine: the browser's gain control (adaptive)
+  on, the fixed one off, noise filter on` (or `off`, with Off and Strong): Windows' 16 kHz canceller is out and
+  the microphone is processed as a browser does it. A line `the microphone's processing was put back to a
+  browser's` once or twice after joining is the voice engine's own settings being undone, as meant.
 - `the microphone's sound comes from the sound engine at 48 kHz` (or "at 16 kHz" with a hands-free headset: fine
   too now), then `the microphone delivers sound`.
-- At leaving: `rings: … looks a second, …`: near 60 looks, and how many of them a frame showed.
+- At leaving: `rings: … looks a second, …`: near 60 looks, and how many of them a frame showed. Then, new in
+  0.5.1 and what answers «doesnt react» and «whistle = birds doesnt work»:
+  - `your ring: the microphone's sound in N looks, only its loudness in M, muted in K; its highest average X`:
+    N must be nearly all of them, and X near 0.4 to 0.6 for a voice (the bench: 0.40 on average at any
+    microphone level). A small X with a large N means the microphone's sound is faint all the same.
+  - `whistle test on your microphone: N looks (… skipped as silence, … without new sound), T with a whistle's
+    tone, W whistles …; the closest look: P % of the sound at F Hz, L dB`: if he whistled and W is 0, P and L
+    say why (a whistle needs 92 % and -62 dB): a low P means something else is in the sound (a fan, the
+    device's own noise filter chewing on the whistle), a low L that it is too faint.
+  - `your microphone's sound arrived in N pieces: B of them at once with the one before, H after a hole of
+    more than 25 ms, the longest pause P ms`, and the same for `the others'`: on the bench B is a few of a
+    hundred. A B near N means his PC hands the sound over in bunches (0.5.1 copes; 0.5.0 did not).
 - If Calibri differs from its twin: `the system's font: heights [...] read as a browser reads them, [...]`.
 - Then his eye: his own ring and the birds from his voice, the rings beside the page's, the look beside the page.
 
@@ -100,7 +141,7 @@ owner's choice (2026-11-23): e14 builds it. On e14, from a worktree of this bran
     tools/setup-toolchain.sh windows      # once, on a machine that is not e14
     source ~/rust-toolchain/env.sh        # Rust 1.100 + windows-msvc target, LLVM 21, cargo-xwin
     ./build.sh                            # Linux and Windows release builds into dist/ (+ SHA256SUMS.txt)
-    cargo test --bin voiceroom            # unit tests (23)
+    cargo test --bin voiceroom            # unit tests (27)
     cargo xwin test --release --target x86_64-pc-windows-msvc --bin voiceroom --no-run
     ~/rust-toolchain/bin/wine-vr target/x86_64-pc-windows-msvc/release/build/voiceroom/*/out/voiceroom-*.exe   # e14's Wine
 
@@ -126,13 +167,15 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
   `nativecal.sh`, `calcmp.py` (ring drawing against the web's canvas), `layout.sh` (where the parts are, eight
   states, `layoutcmp.py`), `paintcmp.py` (how they are painted), `ground.sh` (the bare ground against a
   browser's), `speakrow.sh` (the lit row of a speaker), `calibri.sh` (Windows' font numbers), `micrun.sh` with `sound.sh` and `peer.js` (the real
-  microphone path, containers only), `pagering.js`, `pagecmp.js`, `sse.py`.
+  microphone path, containers only), `whistlerun.sh` with `make-whistle.py` (a whistle through that path, each
+  noise filter), `ownring.sh` with `ownring.js` and `ownringcmp.py` (your own ring, page against app, at three
+  microphone levels: the gain control), `pagering.js`, `pagecmp.js`, `sse.py`.
 - Test aids in the app (environment): `VOICEROOM_SITE`, `VOICEROOM_DATA`, `VOICEROOM_TEST_TONE=1` (no sound
   device at all), `VOICEROOM_AUTOJOIN`, `VOICEROOM_LOGIN`, `VOICEROOM_OPEN`, `VOICEROOM_SHOT` / `_SHOT_AT`,
   `VOICEROOM_SCALE`, `VOICEROOM_HEIGHT`, `VOICEROOM_RING_TEST`, `VOICEROOM_PLAYOUT_LOG`,
   `VOICEROOM_LEVELS_LOG=file`, `VOICEROOM_FRAME_LOG`, `VOICEROOM_EVENTS`, `VOICEROOM_NO_TRAY`, `VOICEROOM_MULTI`,
   `VOICEROOM_BOXES=file`, `VOICEROOM_GROUND_TEST`, `VOICEROOM_SENT_LOG`, `VOICEROOM_TEST_LINK`,
-  `VOICEROOM_TEST_NO_MIC` (`src/app/main.rs` lists them).
+  `VOICEROOM_TEST_NO_MIC`, `VOICEROOM_WHISTLE_LOG`, `VOICEROOM_TEST_BUNCH` (`src/app/main.rs` lists them).
 - With `VOICEROOM_TEST_TONE=1` your own ring is fed by the tone, not by the capture hook. That is how problem 1
   stayed hidden in 0.4.0. `test/micrun.sh` runs the hook in a real call (a microphone fed from a file).
 - `WINDIR=folder` with `Fonts/calibri.ttf` in it makes the Linux build take that file as the system's Calibri

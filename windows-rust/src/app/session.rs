@@ -919,12 +919,16 @@ fn open_audio(prefs: &Prefs) -> Option<PlatformAudio> {
     if let Err(e) = audio.configure_audio_processing(ap) {
         log::warn!("audio processing: {e:?}");
     }
+    // LiveKit's switches above only reach a device's built-in effects (none on a computer): WebRTC's own
+    // filter and gain control are set here, as a browser sets them for the web app (audio.rs)
+    audio::set_engine_filter(prefs.noise_suppression == Ns::Standard);
     audio::set_strong(prefs.noise_suppression == Ns::Strong);
     log::info!(
-        "sound processing: echo cancellation {:?}, gain control {:?}, noise suppression {:?}",
+        "sound processing: echo cancellation {:?}, gain control {:?}, noise suppression {:?}; {}",
         audio.active_aec_type(),
         audio.active_agc_type(),
-        audio.active_ns_type()
+        audio.active_ns_type(),
+        audio::engine_line()
     );
     Some(audio)
 }
@@ -1079,7 +1083,7 @@ fn hear(track: RemoteAudioTrack, identity: String, sound: Arc<Sound>) {
         while let Some(frame) = stream.next().await {
             let Ok(mut heard) = sound.heard.lock() else { break };
             let tail = heard.entry(identity.clone()).or_insert_with(audio::Tail::new);
-            tail.push_piece(frame.data.iter().map(|s| *s as f32 / 32768.0));
+            audio::note_other(tail.push_piece(frame.data.iter().map(|s| *s as f32 / 32768.0)));
         }
         if let Ok(mut heard) = sound.heard.lock() {
             heard.remove(&identity);
@@ -1096,8 +1100,18 @@ fn own_level(track: LocalAudioTrack, sound: Arc<Sound>, stop: Arc<AtomicBool>) {
         // test aid (VOICEROOM_SENT_LOG=1): once a second, the bitrate the microphone really went out at
         let sent_log = std::env::var_os("VOICEROOM_SENT_LOG").is_some();
         let (mut sent_bytes, mut sent_at): (Option<u64>, std::time::Instant) = (None, std::time::Instant::now());
+        let (mut rounds, mut kept) = (0u32, 0u32);
         while !stop.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(80)).await;
+            // WebRTC's voice engine sets the microphone's processing its own way whenever the track is
+            // attached or unmuted: the browser's way is put back (audio.rs), and the log says so at first
+            rounds += 1;
+            if rounds % 5 == 1 && audio::keep_engine() {
+                kept += 1;
+                if kept <= 3 {
+                    log::info!("the microphone's processing was put back to a browser's; now {}", audio::engine_line());
+                }
+            }
             if !told && !warned && !track.is_muted() && started.elapsed() > Duration::from_secs(8) {
                 warned = true;
                 // for whoever reads the log after a test: the ring stays still and nobody hears you
@@ -1584,6 +1598,7 @@ async fn in_room(
                             log::warn!("noise suppression: {e:?}");
                         }
                     }
+                    audio::set_engine_filter(ns == Ns::Standard);
                     audio::set_strong(ns == Ns::Strong);
                 }
                 Some(Cmd::Volume(v)) => {
@@ -1689,7 +1704,7 @@ async fn in_room(
         heard.clear();
     }
     log::info!("left the room: {how}");
-    if let Some(line) = levels::pace_line() {
+    for line in levels::pace_lines() {
         log::info!("{line}");
     }
     set(st, |s| {

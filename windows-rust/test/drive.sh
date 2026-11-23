@@ -6,7 +6,12 @@ H=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 D=${OUT:-$H/out}; mkdir -p "$D"
 export DISPLAY=:97
 BIN=${BIN:-$H/../target/debug/voiceroom}
-xvfb() { [ -S /tmp/.X11-unix/X97 ] || { (Xvfb :97 -screen 0 1400x1100x24 -nolisten tcp >"$D/xvfb.log" 2>&1 & echo $! > "$D/xvfb.pid"); sleep 1.5; }; }
+# the virtual display; what a display that died (a restarted machine) left behind is cleared away first
+xvfb() {
+  pgrep -f "Xvfb :97" > /dev/null && return
+  rm -f /tmp/.X11-unix/X97 /tmp/.X97-lock
+  (Xvfb :97 -screen 0 1400x1100x24 -nolisten tcp >"$D/xvfb.log" 2>&1 & echo $! > "$D/xvfb.pid"); sleep 1.5
+}
 start() {   # start DATA_DIR [VAR=value ...]
   xvfb
   local data=$1; shift

@@ -8,6 +8,10 @@
 //  - playout volume: how loud everyone else is on this device, 0 to 10 (1 = as it arrives).
 //  - send bitrate: the most the microphone may be sent at, changed while it is being sent (what a web
 //    page does with RTCRtpSender.setParameters; LiveKit's Rust layer sets it only when publishing).
+//  - the microphone's processing as a browser has it: the gain control a browser uses (WebRTC's second
+//    one, which brings a quiet microphone up by itself; LiveKit's device track asks for the first one,
+//    which outside a browser adds a fixed 7 dB or so and no more), and WebRTC's own noise filter really
+//    on or off (LiveKit's switch for it only reaches a phone's built-in one).
 //
 // Plain C functions on purpose: the app declares them itself, nothing in LiveKit's Rust layer changes.
 #pragma once
@@ -18,6 +22,7 @@
 #include <string>
 
 #include "api/audio/audio_processing.h"
+#include "api/audio_options.h"
 #include "api/media_stream_interface.h"
 #include "api/peer_connection_interface.h"
 #include "rtc_base/thread.h"
@@ -30,6 +35,16 @@ void voiceroom_set_render_hook(voiceroom_frame_hook hook);
 void voiceroom_set_playout_volume(double gain);
 // bits per second for every audio track being sent; returns how many senders took it (0: none is sent yet)
 int voiceroom_set_send_bitrate(int bits_per_second);
+// WebRTC's own noise filter on (1) or off (0), now and for every microphone track made from now on.
+// Returns 1 when the sound engine's settings had to be changed for it, 0 when not (or there is none yet).
+int voiceroom_set_noise_suppression(int on);
+// Brings the microphone's processing back to the browser's if WebRTC's voice engine has changed it (it
+// sets its own whenever a track is attached, muted or unmuted). Returns 1 when it had to.
+int voiceroom_keep_capture_config(void);
+// What the microphone's processing is set to right now, for the log: bit 0 the browser's gain control,
+// bit 1 the other gain control (must be off), bit 2 the noise filter, bit 3 the echo canceller,
+// bit 4 the high-pass filter. -1: no sound engine yet.
+int voiceroom_capture_config(void);
 }
 
 namespace livekit_ffi {
@@ -37,6 +52,13 @@ namespace livekit_ffi {
 // What WebRTC's audio processing calls: hands the first channel to the hook, if one is set.
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_capture_processing();
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_render_processing();
+
+// Builds WebRTC's audio processing with the two hooks in it and the browser's settings, and keeps hold
+// of it so that those settings can be changed and kept during a call.
+std::unique_ptr<webrtc::AudioProcessingBuilderInterface> voiceroom_apm_builder();
+// What a microphone track asks of WebRTC's voice engine: its echo canceller, its noise filter as chosen,
+// and not its gain control (the browser's one is switched on in the audio processing itself).
+webrtc::AudioOptions voiceroom_audio_options();
 
 // Every audio track wrapper tells these when it comes and goes; remote ones get the playout volume.
 void voiceroom_track_added(webrtc::AudioTrackInterface* track, webrtc::Thread* signaling_thread);

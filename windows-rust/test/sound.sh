@@ -45,7 +45,11 @@ case ${1:-} in
     ;;
   stop)
     pkill -f "paplay --device=" 2>/dev/null
-    ours && pulseaudio --kill
+    if ours; then   # and wait until it is gone: a start right after must not take it for a real one
+      pid=$(cat "$D/run/pulse/pid")
+      pulseaudio --kill
+      for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+    fi
     ;;
   env) echo "PULSE_SERVER=$PULSE_SERVER" ;;
   recording) pactl list short source-outputs; pactl list short sources ;;   # who records from which microphone
