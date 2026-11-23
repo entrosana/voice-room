@@ -142,8 +142,10 @@ pub struct State {
     pub room_msg: String,
     /// The same line in its quiet colour: what the site answered to a mute or a removal.
     pub room_info: String,
-    /// The bitrate this room was joined with (a change of quality counts from the next join).
-    pub joined_bitrate: u64,
+    /// The bitrate the microphone is sent at right now, and whether that is the chosen quality's lower
+    /// rate because the media server rates this connection weak (the page's "degraded").
+    pub sending: u64,
+    pub weak: bool,
     pub login: Option<Login>,
     /// Keep the login on this device ("Remember me").
     pub remember: bool,
@@ -365,6 +367,57 @@ struct Prefs {
     noise_suppression: Ns,
     volume: u32,
     bitrate: u64,
+}
+
+/// The mic quality on a weak connection, as the page's QUALITY table: Saver 24 to 16 kbit/s, Standard 48
+/// to 24, High 96 to 48.
+fn lower(bitrate: u64) -> u64 {
+    match bitrate {
+        96_000 => 48_000,
+        48_000 => 24_000,
+        _ => 16_000,
+    }
+}
+
+/// How long the connection must be good again before the microphone goes back to the chosen quality
+/// (the page's UPGRADE_AFTER_MS): a shaky connection does not flap.
+const RECOVER_AFTER: Duration = Duration::from_secs(15);
+
+/// Sends the microphone at the chosen quality, or at its lower rate while the connection is weak: at
+/// once, without a new join (the page's setBitrate).
+fn send_at(st: &Shared, chosen: u64, weak: bool) {
+    let now = if weak { lower(chosen) } else { chosen };
+    let took = audio::set_send_bitrate(now);
+    log::info!(
+        "mic quality: {} kbit/s{}{}",
+        now / 1000,
+        if weak { format!(" for now, the connection is weak ({} when it recovers)", chosen / 1000) } else { String::new() },
+        if took { "" } else { " (not taken: no microphone is being sent)" }
+    );
+    set(st, |s| {
+        s.sending = now;
+        s.weak = weak;
+    });
+}
+
+/// Test aid (VOICEROOM_TEST_LINK="8:poor,14:good"): this many seconds after the join, act as if the
+/// media server had rated this connection so. The bench's connection is never weak by itself.
+fn test_link() -> Vec<(Duration, ConnectionQuality)> {
+    let Ok(script) = std::env::var("VOICEROOM_TEST_LINK") else { return Vec::new() };
+    script
+        .split(',')
+        .filter_map(|step| {
+            let (secs, word) = step.split_once(':')?;
+            let quality = match word.trim() {
+                "poor" => ConnectionQuality::Poor,
+                "lost" => ConnectionQuality::Lost,
+                "good" => ConnectionQuality::Good,
+                "excellent" => ConnectionQuality::Excellent,
+                _ => return None,
+            };
+            Some((Duration::from_secs_f32(secs.trim().parse().ok()?), quality))
+        })
+        .collect()
 }
 
 /// The room's plops follow the volume slider as in the page: 0.6 of their level at 50 % and above,
@@ -923,10 +976,7 @@ fn hear(track: RemoteAudioTrack, identity: String, sound: Arc<Sound>) {
         while let Some(frame) = stream.next().await {
             let Ok(mut heard) = sound.heard.lock() else { break };
             let tail = heard.entry(identity.clone()).or_insert_with(audio::Tail::new);
-            for s in frame.data.iter() {
-                tail.push(*s as f32 / 32768.0);
-            }
-            tail.last = std::time::Instant::now();
+            tail.push_piece(frame.data.iter().map(|s| *s as f32 / 32768.0));
         }
         if let Ok(mut heard) = sound.heard.lock() {
             heard.remove(&identity);
@@ -940,6 +990,9 @@ fn own_level(track: LocalAudioTrack, sound: Arc<Sound>, stop: Arc<AtomicBool>) {
         let (mut energy, mut seconds, mut told) = (0.0f64, 0.0f64, false);
         let started = std::time::Instant::now();
         let mut warned = false;
+        // test aid (VOICEROOM_SENT_LOG=1): once a second, the bitrate the microphone really went out at
+        let sent_log = std::env::var_os("VOICEROOM_SENT_LOG").is_some();
+        let (mut sent_bytes, mut sent_at): (Option<u64>, std::time::Instant) = (None, std::time::Instant::now());
         while !stop.load(Ordering::Relaxed) {
             tokio::time::sleep(Duration::from_millis(80)).await;
             if !told && !warned && !track.is_muted() && started.elapsed() > Duration::from_secs(8) {
@@ -948,6 +1001,13 @@ fn own_level(track: LocalAudioTrack, sound: Arc<Sound>, stop: Arc<AtomicBool>) {
                 log::warn!("no sound from the microphone in the first 8 s (wrong microphone chosen, switched off, or Windows keeps apps from using it)");
             }
             let Ok(stats) = track.get_stats().await else { continue };
+            if sent_log && sent_at.elapsed() >= Duration::from_secs(1) {
+                let bytes: u64 = stats.iter().filter_map(|s| if let RtcStats::OutboundRtp(o) = s { Some(o.sent.bytes_sent) } else { None }).sum();
+                if let Some(before) = sent_bytes {
+                    log::info!("sent: {:.1} kbit/s", bytes.saturating_sub(before) as f64 * 8.0 / 1000.0 / sent_at.elapsed().as_secs_f64());
+                }
+                (sent_bytes, sent_at) = (Some(bytes), std::time::Instant::now());
+            }
             for s in stats {
                 if let RtcStats::MediaSource(m) = s {
                     // the level over the last stretch, from the running totals; the momentary value as a fallback
@@ -1095,6 +1155,24 @@ impl Sfx {
         }
         for id in stalled {
             self.dropped(&id);
+        }
+    }
+}
+
+/// The media server rated this device's own connection (the page's adapt()).
+fn link_rated(quality: ConnectionQuality, weak: &mut bool, recover_at: &mut Option<tokio::time::Instant>, st: &Shared, chosen: u64) {
+    match quality {
+        ConnectionQuality::Poor | ConnectionQuality::Lost => {
+            *recover_at = None;
+            if !*weak {
+                *weak = true;
+                send_at(st, chosen, true);
+            }
+        }
+        ConnectionQuality::Good | ConnectionQuality::Excellent => {
+            if *weak && recover_at.is_none() {
+                *recover_at = Some(tokio::time::Instant::now() + RECOVER_AFTER);
+            }
         }
     }
 }
@@ -1277,7 +1355,8 @@ async fn in_room(
         s.room_link = info.link.clone();
         s.e2ee = j.e2ee;
         s.muted = false;
-        s.joined_bitrate = prefs.bitrate;
+        s.sending = prefs.bitrate;
+        s.weak = false;
         s.joined_once |= !j.grant.is_empty();
         if let Some(l) = s.login.as_mut() {
             if !j.name.is_empty() {
@@ -1294,6 +1373,13 @@ async fn in_room(
     let mut gated = false;
     // the decryption message clears 6 s after the last report (LiveKit repeats it while frames fail)
     let mut notice_until: Option<tokio::time::Instant> = None;
+    // the mic quality on a weak connection, as the page's adapt(): while the media server rates this
+    // connection poor or lost the microphone is sent at the chosen quality's lower rate, at once; once
+    // it has been good again for 15 s, at the chosen one
+    let mut weak = false;
+    let mut recover_at: Option<tokio::time::Instant> = None;
+    let joined_at = tokio::time::Instant::now();
+    let mut link_script = test_link();
     show_people(&room, muted, st);
     moderation(site, st, &info).await;
     ctx.request_repaint();
@@ -1328,6 +1414,9 @@ async fn in_room(
                     }
                     RoomEvent::ParticipantConnected(p) => sfx.arrived(p.identity().as_str()),
                     RoomEvent::ParticipantDisconnected(p) => sfx.left(p.identity().as_str()),
+                    RoomEvent::ConnectionQualityChanged { quality, participant: Participant::Local(_) } => {
+                        link_rated(quality, &mut weak, &mut recover_at, st, prefs.bitrate);
+                    }
                     RoomEvent::ConnectionQualityChanged { quality, participant: Participant::Remote(p) } => {
                         let id = p.identity().to_string();
                         if quality == ConnectionQuality::Lost {
@@ -1386,7 +1475,10 @@ async fn in_room(
                         set(st, |s| s.mic = id);
                     }
                 }
-                Some(Cmd::Bitrate(b)) => prefs.bitrate = b, // from the next join on
+                Some(Cmd::Bitrate(b)) => {
+                    prefs.bitrate = b;
+                    send_at(st, b, weak);
+                }
                 Some(Cmd::Notify(on)) => {
                     set_notify(st, watch, on);
                     keep(cfg, site, st, watch);
@@ -1416,6 +1508,16 @@ async fn in_room(
             _ = async { tokio::time::sleep_until(notice_until.unwrap()).await }, if notice_until.is_some() => {
                 notice_until = None;
                 set(st, |s| s.room_msg.clear());
+            }
+            _ = async { tokio::time::sleep_until(recover_at.unwrap()).await }, if recover_at.is_some() => {
+                recover_at = None;
+                weak = false;
+                send_at(st, prefs.bitrate, weak);
+            }
+            _ = async { tokio::time::sleep_until(joined_at + link_script[0].0).await }, if !link_script.is_empty() => {
+                let (_, quality) = link_script.remove(0);
+                log::info!("test: the connection is rated {quality:?}");
+                link_rated(quality, &mut weak, &mut recover_at, st, prefs.bitrate);
             }
             _ = sfx_tick.tick() => sfx.watch(&room).await,
             _ = async { tokio::time::sleep_until(gate_until.unwrap()).await }, if gate_until.is_some() => {
@@ -1456,6 +1558,7 @@ async fn in_room(
         s.room_msg.clear();
         s.room_info.clear();
         s.moderator = false;
+        s.weak = false;
         s.join_msg = how.to_string();
         s.join_err = how != LEFT;
     });

@@ -477,8 +477,8 @@ fn frame_log(cpu: Option<f32>) {
 
 /// The window draws a look at the rings it has not drawn before: counted for the log (levels::pace_line,
 /// the frame log), and with VOICEROOM_LEVELS_LOG=file (a test aid) written out as "unix ms, name,
-/// average level, number of the look", to compare the rings' movement over time with the web app's
-/// (test/reactrun.sh).
+/// average level, number of the look, the 20 bars", to compare the rings' movement over time and their
+/// shape with the web app's (test/reactrun.sh).
 fn new_look(st: &State, lv: &Levels) {
     use std::io::Write as _;
     NEW_LOOKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -495,7 +495,8 @@ fn new_look(st: &State, lv: &Levels) {
     let mut out = String::new();
     for person in &st.people {
         if let Some(r) = lv.rings.get(&person.identity) {
-            out.push_str(&format!("{ms}\t{}\t{:.4}\t{}\n", person.name, r.avg, lv.tick));
+            let bars: Vec<String> = r.lvl.iter().map(|l| format!("{l:.4}")).collect();
+            out.push_str(&format!("{ms}\t{}\t{:.4}\t{}\t{}\n", person.name, r.avg, lv.tick, bars.join("\t")));
         }
     }
     if let Ok(mut f) = file.lock() {
@@ -1267,8 +1268,10 @@ impl App {
         widgets::icon(ui, icons::options(), Rect::from_center_size(pos2(rect.min.x + 16.0 + 10.0, rect.center().y), vec2(20.0, 20.0)), p.seal);
         let quality = self.settings.quality.min(2);
         let ns = self.settings.ns.min(2);
-        // folded, its line shows your settings, e.g. "48 kbit/s · Strong · 50%"
-        let summary = format!("{} kbit/s · {} · {}%", BITRATES[quality] / 1000, ["Off", "Standard", "Strong"][ns], self.settings.volume);
+        // folded, its line shows your settings, e.g. "48 kbit/s · Strong · 50%" (the rate in force: the
+        // quality's lower one while the connection is weak)
+        let sending = if st.weak { st.sending } else { BITRATES[quality] };
+        let summary = format!("{} kbit/s · {} · {}%", sending / 1000, ["Off", "Standard", "Strong"][ns], self.settings.volume);
         let left = rect.min.x + 16.0 + 20.0 + 12.0;
         let room = rect.max.x - 15.2 - 12.0 - 12.0 - left;
         let title = theme::line(ui, "Options", theme::sans(16.0), p.ink, 0.0);
@@ -1295,9 +1298,9 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let label = |ui: &mut Ui, t: &str| theme::line(ui, t, theme::mono(s.small), p.ink2, 0.04 * s.small);
-                let note = |ui: &mut Ui, t: &str| {
+                let note = |ui: &mut Ui, t: &str, color: Color32| {
                     ui.add_space(8.0);
-                    let r = widgets::text(ui, theme::para(ui, t, theme::mono(s.small), p.muted, 0.0, ui.available_width(), 1.6));
+                    let r = widgets::text(ui, theme::para(ui, t, theme::mono(s.small), color, 0.0, ui.available_width(), 1.6));
                     boxes::mark(".qinfo", r.rect);
                 };
                 // your microphone
@@ -1324,8 +1327,13 @@ impl App {
                     self.settings.save();
                     self.send(Cmd::Bitrate(BITRATES[i]));
                 }
+                // it counts at once; while the connection is weak, the page's words for the lower rate
                 let kbit = format!("{} kbit/s", BITRATES[self.settings.quality.min(2)] / 1000);
-                note(ui, &if self.settings.quality != st_quality(st, self.settings.quality) { format!("{kbit} from your next join") } else { kbit });
+                if st.weak {
+                    note(ui, &format!("{} kbit/s for now: your connection is weak ({kbit} when it recovers)", st.sending / 1000), Color32::from_rgb(0xd9, 0xa4, 0x41));
+                } else {
+                    note(ui, &kbit, p.muted);
+                }
                 // noise suppression
                 ui.add_space(14.0);
                 let g = label(ui, "Noise suppression");
@@ -1338,7 +1346,7 @@ impl App {
                     "Nothing is filtered: for music or a quiet room.",
                     "This app's filter: steady noise like a fan.",
                     "Keeps your voice, drops typing, fans and traffic. Runs on this device.",
-                ][self.settings.ns.min(2)]);
+                ][self.settings.ns.min(2)], p.muted);
                 // how loud the others are: a slider between its label and the number
                 ui.add_space(14.0);
                 let g = label(ui, "Volume");
@@ -1431,11 +1439,6 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
-}
-
-/// The quality the room was joined with: the session applies a change from the next join on.
-fn st_quality(st: &State, chosen: usize) -> usize {
-    if st.phase == Phase::Idle { chosen } else { BITRATES.iter().position(|b| *b == st.joined_bitrate).unwrap_or(chosen) }
 }
 
 /// A label with its segmented control: on one line when both fit (label left, control right), else the

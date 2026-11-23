@@ -6,6 +6,9 @@
 #include <utility>
 #include <vector>
 
+#include "api/media_types.h"
+#include "api/rtp_parameters.h"
+#include "api/rtp_sender_interface.h"
 #include "modules/audio_processing/audio_buffer.h"
 #include "rtc_base/synchronization/mutex.h"
 
@@ -66,9 +69,25 @@ void apply_volume(webrtc::AudioTrackInterface* track, webrtc::Thread* thread, do
   });
 }
 
+webrtc::Mutex g_peers_mutex;
+std::vector<webrtc::PeerConnectionInterface*> g_peers;
+
 }  // namespace
 
 namespace livekit_ffi {
+
+void voiceroom_peer_added(webrtc::PeerConnectionInterface* peer) {
+  if (!peer) {
+    return;
+  }
+  webrtc::MutexLock lock(&g_peers_mutex);
+  g_peers.push_back(peer);
+}
+
+void voiceroom_peer_removed(webrtc::PeerConnectionInterface* peer) {
+  webrtc::MutexLock lock(&g_peers_mutex);
+  g_peers.erase(std::remove(g_peers.begin(), g_peers.end(), peer), g_peers.end());
+}
 
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_capture_processing() {
   return std::make_unique<HookProcessing>(&g_capture_hook, true);
@@ -114,4 +133,40 @@ extern "C" void voiceroom_set_playout_volume(double gain) {
   for (const auto& e : g_tracks) {
     apply_volume(e.first, e.second, gain);
   }
+}
+
+extern "C" int voiceroom_set_send_bitrate(int bits_per_second) {
+  if (bits_per_second <= 0) {
+    return 0;
+  }
+  // The connections are held while they are asked, outside the lock: asking one waits for WebRTC's
+  // signaling thread, and that thread may be the one that is just letting a connection go.
+  std::vector<webrtc::scoped_refptr<webrtc::PeerConnectionInterface>> peers;
+  {
+    webrtc::MutexLock lock(&g_peers_mutex);
+    for (webrtc::PeerConnectionInterface* peer : g_peers) {
+      peers.emplace_back(peer);
+    }
+  }
+  int took = 0;
+  for (const auto& peer : peers) {
+    for (const auto& sender : peer->GetSenders()) {
+      if (!sender || sender->media_type() != webrtc::MediaType::AUDIO || !sender->track()) {
+        continue;
+      }
+      webrtc::RtpParameters parameters = sender->GetParameters();
+      if (parameters.encodings.empty()) {
+        continue;
+      }
+      if (parameters.encodings[0].max_bitrate_bps == bits_per_second) {
+        ++took;
+        continue;
+      }
+      parameters.encodings[0].max_bitrate_bps = bits_per_second;
+      if (sender->SetParameters(parameters).ok()) {
+        ++took;
+      }
+    }
+  }
+  return took;
 }

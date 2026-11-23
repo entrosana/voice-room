@@ -5,9 +5,9 @@ cargo registry on 2026-11-23, plus the changes below. `Cargo.toml` points cargo 
 Nothing in LiveKit's Rust crates (`libwebrtc`, `livekit`) is changed.
 
 Why: WebRTC captures the microphone and plays the others by itself, and LiveKit's Rust layer gives an app no
-way to touch that sound. The web app has three things that need it: the "Strong" noise filter (RNNoise on what
-is sent), the volume slider (up to twice as loud), and the ring around your own avatar moving with your own
-microphone's real sound.
+way to touch that sound. The web app has four things that need it: the "Strong" noise filter (RNNoise on what
+is sent), the volume slider (up to twice as loud), the ring around your own avatar moving with your own
+microphone's real sound, and the mic quality that changes during a call.
 
 What was added (search for "Voice Room" in the files):
 
@@ -30,5 +30,12 @@ What was added (search for "Voice Room" in the files):
   no birds for the own whistle, Strong not applied. A browser never uses that DSP: with this change the app
   records as the web app's browser does, at the microphone's own rate, with WebRTC's own echo canceller.
 
-To move to a newer `webrtc-sys`: copy the new crate here and make the same six changes
+- `voiceroom_set_send_bitrate` in the hooks' two files, and `src/peer_connection.cpp` (since 0.4.1): the most
+  the microphone may be sent at, changed while it is being sent (what the page does with its sender's
+  `setParameters`). LiveKit's Rust layer sets the bitrate only when a track is published and hands out no
+  sender. Every peer connection registers itself with the hooks; the call goes through them to each audio
+  sender's first encoding. With it the mic quality counts at once, and steps down while the media server
+  rates the connection weak, as on the page.
+
+To move to a newer `webrtc-sys`: copy the new crate here and make the same seven changes
 (`diff -ru <registry copy> vendor/webrtc-sys` shows them).

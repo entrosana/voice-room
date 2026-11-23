@@ -1,12 +1,18 @@
-//! The rings' levels and the whistle test, on a clock of their own: every 33.3 ms while in a room, as
-//! the web app's page looks at its analysers (site/app.js: FRAME_MS = 33 between two looks), whatever
-//! the window is doing.
+//! The rings' levels and the whistle test, on a clock of their own while in a room, whatever the
+//! window is doing.
 //!
 //! Why its own clock: every look smooths what the look before left (the analyser's 0.7, the bars'
 //! decay of 0.84), so how fast a ring rises and falls depends on how often it is looked at. Until 0.4.0
 //! the window looked while it drew, and drew when a timer and the screen let it: every 45 to 110 ms on
-//! the bench, where the page's ring had moved 33 ms ago. Now the looks have the page's own pace, and the
-//! window only draws the newest one: it is asked for a frame after each look that changed something.
+//! the bench, where the page's ring had moved 33 ms ago (site/app.js: FRAME_MS = 33 between two looks).
+//! Now the looks have a pace of their own, and the window only draws the newest one: it is asked for a
+//! frame after each look that changed something.
+//!
+//! The pace: 60 looks a second, twice the page's 30 (owner, 2026-11-23, when the app's ring had the
+//! page's pace and matched it bar for bar: «can you make it sample even faster ?», then "60 looks a
+//! second"). The smoothing and the decay are the page's per second, spread over twice the looks, so a
+//! ring rises and falls as fast as the page's; it only moves in finer steps and answers a new sound
+//! within 17 ms instead of 33. `LOOKS` back at 30 gives the page's ring to the number.
 //!
 //! One look, per person: the newest 256 samples of their sound (after decryption and decoding; your
 //! own as it is sent) through what the page's AnalyserNode does, then the page's 20 bars; and a finer
@@ -33,9 +39,21 @@ use crate::{
 pub const FFT: usize = 256;
 /// Samples of the finer look for a whistle (the page's second analyser: fftSize 1024, 47 Hz per step).
 pub const LOOK: usize = 1024;
-/// Between two looks: the page draws when 33 ms have passed, on a screen that offers a frame every
-/// 16.7 ms: every second one, 30 looks a second.
-pub const TICK: Duration = Duration::from_micros(33_333);
+/// Looks a second. The page has 30 (it draws when 33 ms have passed, on a screen that offers a frame
+/// every 16.7 ms: every second one); the app twice that, a look for every frame of such a screen.
+pub const LOOKS: u32 = 60;
+/// The page's looks a second: what its smoothing and decay numbers are per.
+const PAGE_LOOKS: u32 = 30;
+/// Between two looks.
+pub const TICK: Duration = Duration::from_nanos(1_000_000_000 / LOOKS as u64);
+/// The whistle test keeps the page's pace, 30 looks a second: its rule counts looks in a row.
+const WHISTLE_EVERY: u64 = (LOOKS / PAGE_LOOKS) as u64;
+
+/// One of the page's per-look factors (its analyser's smoothing of 0.7, its bars' decay of 0.84),
+/// for one of the app's looks: the same per second.
+fn per_look(page: f32) -> f32 {
+    page.powf(PAGE_LOOKS as f32 / LOOKS as f32)
+}
 
 // The whistle test's numbers (site/birds.js). A whistle is nearly one pure tone: the loudest frequency
 // lies between 650 and 4500 Hz, and at least 92 % of the sound's energy sits within 190 Hz of it. Three
@@ -76,6 +94,7 @@ impl Meter {
     /// log-spaced, fast attack, slow decay.
     fn hear(&mut self, x: &[f32; FFT]) {
         let (window, turn) = tables();
+        let (keep, decay) = (per_look(0.7), per_look(0.84));
         for (k, turn) in turn.iter().enumerate().skip(1) {
             let (mut re, mut im) = (0.0f32, 0.0f32);
             for n in 0..FFT {
@@ -84,14 +103,14 @@ impl Meter {
                 im -= v * turn[n].1;
             }
             let mag = (re * re + im * im).sqrt() / FFT as f32;
-            self.smooth[k] = 0.7 * self.smooth[k] + 0.3 * mag;
+            self.smooth[k] = keep * self.smooth[k] + (1.0 - keep) * mag;
         }
         for k in 0..HALF {
             let bin = 1 + ((k as f32 / (HALF as f32 - 1.0)).powf(1.7) * 39.0).round() as usize;
             let db = 20.0 * self.smooth[bin].max(1e-10).log10();
             let byte = (255.0 / 70.0 * (db + 100.0)).floor().clamp(0.0, 255.0);
             let v = ((byte / 255.0 - 0.2) / 0.8).max(0.0);
-            self.lvl[k] = v.max(self.lvl[k] * 0.84);
+            self.lvl[k] = v.max(self.lvl[k] * decay);
         }
     }
 
@@ -103,13 +122,13 @@ impl Meter {
         for k in 0..HALF {
             let tilt = 1.0 - 0.55 * (k as f32 / (HALF as f32 - 1.0));
             let wobble = 0.72 + 0.28 * (0.5 + 0.5 * (t * (5.0 + 0.37 * k as f32) + 1.9 * k as f32).sin());
-            self.lvl[k] = (g * tilt * wobble).max(self.lvl[k] * 0.84);
+            self.lvl[k] = (g * tilt * wobble).max(self.lvl[k] * per_look(0.84));
         }
     }
 
     fn fade(&mut self) {
         for l in &mut self.lvl {
-            *l *= 0.84;
+            *l *= per_look(0.84);
         }
     }
 
@@ -293,6 +312,8 @@ impl Looks {
     /// One look at everyone. `people`: (identity, is it you, muted). Returns what the window draws.
     fn look(&mut self, people: &[(String, bool, bool)], sound: &Sound, t: f32) -> Levels {
         self.tick += 1;
+        // each sound as the page's analyser would hold it at this moment (audio::Tail::newest_at)
+        let now = Instant::now();
         let own_level = sound.own_level.lock().map(|l| *l).unwrap_or(0.0);
         let mut out = Levels { tick: self.tick, ..Default::default() };
         if let Ok(heard) = sound.heard.lock() {
@@ -303,27 +324,29 @@ impl Looks {
                     *m = Meter::default();
                 } else if *me {
                     // your own microphone as it is sent; only its loudness where the engine hands over no samples
-                    match audio::own::<FFT>() {
-                        Some(x) => m.hear(&x),
+                    match audio::own_at::<FFT>(now) {
+                        Some((x, _)) => m.hear(&x),
                         None => m.own(own_level, t),
                     }
                 } else {
                     match tail {
-                        Some(tail) => m.hear(&tail.newest::<FFT>()),
+                        Some(tail) => m.hear(&tail.newest_at::<FFT>(now)),
                         None => m.fade(),
                     }
                 }
-                // whistles: a finer look at the same sound, in step with the rings
+                // whistles: a finer look at the same sound, in step with the rings, at the page's pace
                 let ear = self.ears.entry(identity.clone()).or_default();
-                let own;
-                let sound = if *me {
-                    own = audio::own_with_time::<LOOK>();
-                    own.as_ref().map(|(x, at)| (x, *at))
-                } else {
-                    own = tail.map(|t| (t.newest::<LOOK>(), t.last));
-                    own.as_ref().map(|(x, at)| (x, *at))
-                };
-                ear.listen(sound, &m.lvl, *muted, self.tick);
+                if self.tick % WHISTLE_EVERY == 0 {
+                    let own;
+                    let sound = if *me {
+                        own = audio::own_at::<LOOK>(now);
+                        own.as_ref().map(|(x, at)| (x, *at))
+                    } else {
+                        own = tail.map(|t| (t.newest_at::<LOOK>(now), t.last));
+                        own.as_ref().map(|(x, at)| (x, *at))
+                    };
+                    ear.listen(sound, &m.lvl, *muted, self.tick);
+                }
                 out.rings.insert(identity.clone(), Ring { lvl: m.lvl, avg: m.avg() });
                 out.whistles.insert(identity.clone(), Whistle { on: ear.on, hz: ear.hz, starts: ear.starts, began: ear.began });
             }
@@ -340,7 +363,7 @@ impl Looks {
             }
         }
         let avg = room.iter().sum::<f32>() / HALF as f32;
-        self.spin = (self.spin + avg * 0.8) % 360.0; // ~15 degrees a second at a normal speaking level
+        self.spin = (self.spin + avg * 0.8 * PAGE_LOOKS as f32 / LOOKS as f32) % 360.0; // ~15 degrees a second at a normal speaking level
         out.logo = LogoLive { lvl: room, avg, spin: self.spin };
         out
     }
@@ -497,7 +520,7 @@ mod tests {
     fn a_steady_tone_lights_the_bar_of_its_band_as_the_page_does() {
         let x: [f32; FFT] = std::array::from_fn(|i| 0.1 * (2.0 * PI * 937.5 * i as f32 / 48_000.0).sin());
         let mut m = Meter::default();
-        for _ in 0..60 {
+        for _ in 0..200 {
             m.hear(&x);
         }
         // a sine of amplitude A exactly on a bin, through the Blackman window (its mean is 0.42): |X| = A * 0.42 / 2
@@ -506,16 +529,23 @@ mod tests {
         let want = (byte / 255.0 - 0.2) / 0.8;
         let bar = (0..HALF).find(|k| 1 + ((*k as f32 / 19.0).powf(1.7) * 39.0).round() as usize == 5).expect("no bar for bin 5");
         assert!((m.lvl[bar] - want).abs() < 0.01, "bar {bar} is at {:.3}, the page's formula gives {want:.3}", m.lvl[bar]);
-        // and it falls as the page's does once the sound is gone: 0.84 per look at first (the bins fade slower)
+        // and it falls as the page's does once the sound is gone: to 0.84 of itself in a 30th of a second
         let before = m.lvl[bar];
-        m.fade();
-        assert!((m.lvl[bar] - before * 0.84).abs() < 1e-6);
+        for _ in 0..LOOKS / PAGE_LOOKS {
+            m.fade();
+        }
+        assert!((m.lvl[bar] - before * 0.84).abs() < 1e-5);
+        // the smoothing too: after a 30th of a second of silence a bin keeps 0.7 of itself, as the page's analyser
+        let was = m.smooth[5];
+        for _ in 0..LOOKS / PAGE_LOOKS {
+            m.hear(&[0.0; FFT]);
+        }
+        assert!((m.smooth[5] - was * 0.7).abs() < was * 1e-4);
     }
 
-    /// The clock keeps the page's pace by itself: about 30 looks a second with nobody drawing, each
-    /// near its time.
+    /// The clock keeps its pace by itself: 60 looks a second with nobody drawing, each near its time.
     #[test]
-    fn the_clock_looks_thirty_times_a_second() {
+    fn the_clock_looks_sixty_times_a_second() {
         let state: session::Shared = Arc::new(Mutex::new(session::State::default()));
         if let Ok(mut s) = state.lock() {
             s.people = vec![session::Person { identity: "a".into(), name: "A".into(), me: false, speaking: false, muted: false, protected: false }];
@@ -528,7 +558,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(80));
         let late = PACE.lock().map(|p| p.late_ms).unwrap_or(0.0);
         println!("{looks} looks in a second, the latest {late:.1} ms after its time");
-        assert!((27..=32).contains(&looks), "{looks} looks in a second");
+        assert!((LOOKS as u64 - 5..=LOOKS as u64 + 2).contains(&looks), "{looks} looks in a second");
         assert_eq!(out.lock().map(|l| l.tick).unwrap_or(1), 0, "the clock left its last look behind");
     }
 }

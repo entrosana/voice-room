@@ -1,7 +1,7 @@
 //! Whistle, and little birds fly out of your ring: the web app's Easter egg (site/birds.js), rebuilt.
 //!
 //! Hearing the whistle is the web app's own test, number for number; it runs with the rings' looks,
-//! 30 times a second on their own clock (levels.rs). This file is what the window does with it.
+//! on their clock, at the page's 30 times a second (levels.rs). This file is what the window does with it.
 //!
 //! The birds are the page's three shapes (body, two wings that beat), flying the page's path: out of
 //! the ring, up and towards the side with more room, in two loose lines, smaller and fainter with the
@@ -9,7 +9,7 @@
 use std::{collections::HashMap, f32::consts::PI};
 
 use super::*;
-use crate::levels::{Whistle, F_HI, F_LO};
+use crate::levels::{Whistle, F_HI, F_LO, LOOKS};
 
 const GAP: f64 = 0.150; // seconds between two birds of one whistle
 const MAX: usize = 22; // birds in the air per person
@@ -165,7 +165,7 @@ impl Birds {
     /// ago: the window was away); while it lasts, one more bird every now and then.
     pub fn whistle(&mut self, who: &str, w: Whistle, tick: u64, avatar: Option<Pos2>, window: Rect, now: f64) {
         let flight = self.flights.entry(who.to_string()).or_default();
-        let began = w.starts != flight.starts && tick.saturating_sub(w.began) <= 30;
+        let began = w.starts != flight.starts && tick.saturating_sub(w.began) <= LOOKS as u64;
         flight.starts = w.starts;
         let due = now >= flight.next;
         if began {
@@ -339,7 +339,7 @@ mod tests {
         birds.whistle("a", w(true, 2, 88), 96, at, window, 3.0 + GAP + 0.001);
         assert_eq!(birds.flock.len(), 7);
         // a whistle from while the window was away (minimised): no birds for it afterwards
-        birds.whistle("a", w(false, 3, 200), 900, at, window, 30.0);
+        birds.whistle("a", w(false, 3, 200), 200 + 20 * LOOKS as u64, at, window, 30.0);
         assert_eq!(birds.flock.len(), 7);
         // gone and back: the count starts over on both sides
         birds.keep(|who| who != "a");

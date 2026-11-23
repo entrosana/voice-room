@@ -22,6 +22,10 @@
 //!                                          number of the look" (test/reactrun.sh, test/compare.py)
 //!   VOICEROOM_FRAME_LOG=1                  logs once a second how many frames were drawn, how long they took,
 //!                                          and how many of them showed a new look at the rings
+//!   VOICEROOM_BOXES=file                   with VOICEROOM_SHOT: where the window puts its parts (test/layout.sh)
+//!   VOICEROOM_SENT_LOG=1                   logs once a second the bitrate the microphone really went out at
+//!   VOICEROOM_TEST_LINK="8:poor,14:good"   this many seconds after the join, act as if the media server had
+//!                                          rated this connection so (the mic quality's step down)
 //!   VOICEROOM_SHOT=file.png VOICEROOM_SHOT_AT=seconds   save a picture of the window, then quit
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

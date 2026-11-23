@@ -4,7 +4,7 @@ import sys, statistics as st
 D = sys.argv[1]
 web = {}
 for line in open(D + '/web.tsv'):
-    t, i, a = line.split('\t'); web.setdefault(i, []).append((int(t), float(a)))
+    t, i, a = line.split('\t')[:3]; web.setdefault(i, []).append((int(t), float(a)))
 wid = max(web, key=lambda i: sum(a for _, a in web[i]) / len(web[i]))
 W = web[wid]
 # native.tsv: unix ms, name, average level, and since 0.4.1 the number of the look (not used here)

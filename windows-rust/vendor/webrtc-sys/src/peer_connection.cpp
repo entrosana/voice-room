@@ -16,6 +16,7 @@
 
 #include "livekit/peer_connection.h"
 #include "livekit/peer_connection_factory.h"
+#include "livekit/voiceroom_hooks.h"
 
 #include <memory>
 
@@ -86,6 +87,7 @@ PeerConnection::PeerConnection(
 
 PeerConnection::~PeerConnection() {
   RTC_LOG(LS_VERBOSE) << "PeerConnection::~PeerConnection()";
+  voiceroom_peer_removed(peer_connection_.get());  // Voice Room (VENDOR.md)
 }
 
 bool PeerConnection::Initialize(
@@ -100,6 +102,8 @@ bool PeerConnection::Initialize(
     return false;
   }
   peer_connection_ = std::move(result.value());
+  // Voice Room: the microphone's send bitrate is changed through the connection (VENDOR.md)
+  voiceroom_peer_added(peer_connection_.get());
   return true;
 }
 

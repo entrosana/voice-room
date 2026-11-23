@@ -1,4 +1,4 @@
-//! The app's hands on the sound that WebRTC handles by itself, through three small functions added to
+//! The app's hands on the sound that WebRTC handles by itself, through four small functions added to
 //! LiveKit's glue code (vendor/webrtc-sys, VENDOR.md):
 //!
 //!  - the "Strong" noise filter: RNNoise on what the microphone sends, as in the web app (there the
@@ -8,6 +8,8 @@
 //!  - the volume: how loud the others are on this device, 0 to 2 (the slider's 50 % is 1).
 //!  - a look at your own microphone's sound as it is sent, for the ring around your own avatar and
 //!    for the whistle test.
+//!  - the bitrate the microphone is sent at, changed during a call (the mic quality, and its step
+//!    down on a weak connection).
 //!
 //! WebRTC's processing runs at 48 kHz for most microphones, but at the microphone's own rate when that
 //! is lower: 16 kHz (a Bluetooth headset in hands-free mode; Windows' own echo canceller, which 0.4.0
@@ -30,25 +32,40 @@ extern "C" {
     fn voiceroom_set_capture_hook(hook: Option<Hook>);
     fn voiceroom_set_render_hook(hook: Option<Hook>);
     fn voiceroom_set_playout_volume(gain: f64);
+    fn voiceroom_set_send_bitrate(bits_per_second: i32) -> i32;
 }
 
-/// How many of the newest samples are kept for the rings and the whistle look (about 21 ms).
-pub const KEEP: usize = 1024;
+/// How many of the newest samples are kept for the rings and the whistle look (about 43 ms: the
+/// whistle look's 1024 samples, and the piece that a browser would still be playing).
+pub const KEEP: usize = 2048;
+
+
 
 /// The rate RNNoise and the rings work at, and one 10 ms piece of it.
 const RATE: i32 = 48_000;
 const PIECE: usize = DenoiseState::FRAME_SIZE;
 
 /// The newest samples of one sound, in time order when read.
+///
+/// Sound arrives here in pieces of 10 ms, all at once. A browser's analyser does not see it that way:
+/// the page's sound engine plays each piece out over the next 10 ms (128 samples at a time), and a look
+/// at the analyser gets the 256 samples up to where the playing has got. So two looks 33 ms apart see
+/// the sound 33 ms apart, whichever way the pieces fell. Looking only at the pieces' edges instead
+/// (as 0.4.0 did) shows a steady voice from the same few spots of its wave every time: its ring stood
+/// almost still where the page's shimmers, and some bars sat a fifth lower (measured on the bench).
+/// `newest_at` follows the playing to the sample (finer than a browser's 128: owner, 2026-11-23, «can
+/// you make it sample even faster ?»).
 pub struct Tail {
     samples: [f32; KEEP],
     at: usize,
     pub last: Instant,
+    /// How many samples the newest piece had.
+    piece: usize,
 }
 
 impl Tail {
     pub fn new() -> Self {
-        Tail { samples: [0.0; KEEP], at: 0, last: Instant::now() }
+        Tail { samples: [0.0; KEEP], at: 0, last: Instant::now(), piece: 0 }
     }
 
     pub fn push(&mut self, s: f32) {
@@ -56,13 +73,35 @@ impl Tail {
         self.at = (self.at + 1) % KEEP;
     }
 
-    /// The newest `N` samples, oldest first.
-    pub fn newest<const N: usize>(&self) -> [f32; N] {
+    /// One piece of sound as it arrives (10 ms at 48 kHz).
+    pub fn push_piece(&mut self, piece: impl ExactSizeIterator<Item = f32>) {
+        self.piece = piece.len().min(KEEP / 2);
+        for s in piece {
+            self.push(s);
+        }
+        self.last = Instant::now();
+    }
+
+    /// The `N` samples up to `back` samples before the newest one, oldest first.
+    fn upto<const N: usize>(&self, back: usize) -> [f32; N] {
         let mut out = [0.0; N];
         for (i, o) in out.iter_mut().enumerate() {
-            *o = self.samples[(self.at + KEEP - N + i) % KEEP];
+            *o = self.samples[(self.at + 2 * KEEP - back - N + i) % KEEP];
         }
         out
+    }
+
+    /// The newest `N` samples, oldest first.
+    #[cfg(test)]
+    pub fn newest<const N: usize>(&self) -> [f32; N] {
+        self.upto(0)
+    }
+
+    /// The `N` samples up to where the newest piece has been played at `now` (it starts playing when
+    /// it arrives): what a browser's analyser holds at that moment.
+    pub fn newest_at<const N: usize>(&self, now: Instant) -> [f32; N] {
+        let played = (now.saturating_duration_since(self.last).as_secs_f64() * RATE as f64) as usize;
+        self.upto(self.piece.saturating_sub(played))
     }
 
     pub fn fresh(&self) -> bool {
@@ -243,35 +282,30 @@ unsafe extern "C" fn on_capture(samples: *mut f32, frames: usize, rate: i32) {
 
 fn feed_own_f32(piece: &[f32]) {
     if let Ok(mut own) = OWN.try_lock() {
-        let tail = own.get_or_insert_with(Tail::new);
-        for s in piece {
-            tail.push(*s / 32768.0);
-        }
-        tail.last = Instant::now();
+        own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s / 32768.0));
     }
 }
 
 /// The test tone stands in for a microphone (bench): its samples are your own sound.
 pub fn feed_own(piece: &[i16]) {
     if let Ok(mut own) = OWN.lock() {
-        let tail = own.get_or_insert_with(Tail::new);
-        for s in piece {
-            tail.push(*s as f32 / 32768.0);
-        }
-        tail.last = Instant::now();
+        own.get_or_insert_with(Tail::new).push_piece(piece.iter().map(|s| *s as f32 / 32768.0));
     }
 }
 
 /// Your own microphone's newest sound as it is sent, if any arrived in the last moment.
+#[cfg(test)]
 pub fn own<const N: usize>() -> Option<[f32; N]> {
     let own = OWN.lock().ok()?;
     own.as_ref().filter(|t| t.fresh()).map(|t| t.newest::<N>())
 }
 
-/// The same with the moment that sound arrived (the whistle look needs to know whether it is new).
-pub fn own_with_time<const N: usize>() -> Option<([f32; N], Instant)> {
+/// Your own microphone's sound as it is sent, as a browser's analyser would hold it at `now` (see
+/// `Tail::newest_at`), with the moment the newest of it arrived (the whistle look needs to know whether
+/// it is new). None if none arrived in the last moment.
+pub fn own_at<const N: usize>(now: Instant) -> Option<([f32; N], Instant)> {
     let own = OWN.lock().ok()?;
-    own.as_ref().filter(|t| t.fresh()).map(|t| (t.newest::<N>(), t.last))
+    own.as_ref().filter(|t| t.fresh()).map(|t| (t.newest_at::<N>(now), t.last))
 }
 
 /// Hooks the app into the microphone's sound. Once, at the start.
@@ -292,6 +326,12 @@ pub fn set_strong(on: bool) {
 /// The volume slider: 0 to 100, where 50 is the sound as it arrives and 100 twice that.
 pub fn set_volume(percent: u32) {
     unsafe { voiceroom_set_playout_volume(percent.min(100) as f64 / 50.0) };
+}
+
+/// The most the microphone may be sent at from now on, in bits per second: what the page does with
+/// its sender's setParameters. False while no microphone is being sent (or the engine refused).
+pub fn set_send_bitrate(bits_per_second: u64) -> bool {
+    unsafe { voiceroom_set_send_bitrate(bits_per_second.min(510_000) as i32) > 0 }
 }
 
 // ---- test aid: the level of what would be played, logged once a second (VOICEROOM_PLAYOUT_LOG=1)
@@ -531,5 +571,21 @@ mod tests {
         }
         let last: [f32; 4] = t.newest();
         assert_eq!(last, [(KEEP + 6) as f32, (KEEP + 7) as f32, (KEEP + 8) as f32, (KEEP + 9) as f32]);
+    }
+
+    /// A look moves through the newest piece as it is played: at the piece's start when it has just
+    /// arrived, 48 samples further every millisecond, at its end after its 10 ms.
+    #[test]
+    fn a_look_follows_the_playing_of_the_newest_piece() {
+        let mut t = Tail::new();
+        t.push_piece((0..480).map(|i| i as f32));
+        t.push_piece((480..960).map(|i| i as f32));
+        let at = |ms: f64| -> f32 { t.newest_at::<4>(t.last + std::time::Duration::from_secs_f64(ms / 1000.0))[3] };
+        assert_eq!(at(0.0), 479.0); // the piece before is played, of the new one nothing yet
+        assert!((at(2.0) - (479.0 + 96.0)).abs() <= 1.0);
+        assert!((at(5.0) - (479.0 + 240.0)).abs() <= 1.0);
+        assert!((at(9.5) - (479.0 + 456.0)).abs() <= 1.0);
+        assert_eq!(at(10.7), 959.0); // all of it
+        assert_eq!(at(40.0), 959.0);
     }
 }
