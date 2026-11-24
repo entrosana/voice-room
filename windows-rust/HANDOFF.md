@@ -19,6 +19,19 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.4 (2026-11-24, PUBLISHED 23:07 on the owner's «Yes, publish»; EXE sha256 8b376e66764a57b9…5ab329,
+>   41520128 bytes; zip Bridge/from-sygnif/voiceroom-0.6.4-windows-x64.zip; gate: unit 34+34, rusttest 28, leak
+>   clean, calls 37 + 10 with this EXE under Wine. The first 0.6.4 build of 22:47, ea1d72cb…, had the badge
+>   after the name and never left e14).** (1) The request number as a red badge like Telegram's (the owner ~22:30
+>   via the owner seat, his phone's launcher badges as the example), then moved (his «i want it like this on the
+>   left outer corner», in Bird's session): `widgets::BADGE_RED` #E53935, the number white in `theme::sans_bold`,
+>   no halo, a circle for 1 to 9, a pill for "9+", on the pill's top-left outer corner (the page's ::after at
+>   top/left -.7em, 1.6em round, font .78em; Android's acctBadge); the pill shows the name alone, and a click on
+>   the badge is a click on the pill.
+>   (2) The owner's new ring (~22:28, the Chopin line on his join pop; the owner seat copied it in, replacing a
+>   3.2 s version from ~22:25): `assets/ring.wav` 2.8 s (md5 4e449d2b, the same file as main's sounds/ring.wav
+>   and the live page), `sound::RING_LENGTH` 2800 ms for the in-room microphone gate, and the unit test
+>   `the_ring_length_is_the_ring_files_length` that reads the WAV's real length.
 > - **0.6.3 (2026-11-24, PUBLISHED 22:13 on the owner's «publish 0.6.3 when green»; EXE sha256
 >   a14ff66cd0a61d51…f35c3, 41481216 bytes; zip Bridge/from-sygnif/voiceroom-0.6.3-windows-x64.zip; gate: unit
 >   33+33, rusttest 28 (one first run failed check 5 at block 11 while the pp34 emulator took ~700 % CPU; the rerun

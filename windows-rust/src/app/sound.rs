@@ -26,8 +26,10 @@ pub enum Plop {
 
 /// How long a plop sounds (both files: 0.119 s).
 pub const LENGTH: Duration = Duration::from_millis(119);
-/// How long the ring sounds once (assets/ring.wav: 2.4 s).
-pub const RING_LENGTH: Duration = Duration::from_millis(2400);
+/// How long the ring sounds once (assets/ring.wav: 2.8 s since 2026-11-24 ~22:28, the owner's new ring, the
+/// Chopin line on his join pop; it was 2.4 s). In a room the microphone stays silent this long plus the gate's
+/// tail; a unit test checks it against the file.
+pub const RING_LENGTH: Duration = Duration::from_millis(2800);
 
 /// The ring of a call sounds now (Windows' player plays one sound at a time: a plop would end it).
 static RINGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -120,5 +122,35 @@ mod os {
         };
         // from memory, without waiting for its end, and nothing at all if it cannot be played
         unsafe { PlaySoundW(sound.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RING_LENGTH;
+
+    /// How long a plain PCM WAV lasts: its "data" chunk over the byte rate in its "fmt " chunk.
+    fn wav_seconds(b: &[u8]) -> f64 {
+        assert!(b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE", "not a WAV file");
+        let (mut i, mut byte_rate, mut data) = (12usize, 0u32, 0u32);
+        while i + 8 <= b.len() {
+            let len = u32::from_le_bytes([b[i + 4], b[i + 5], b[i + 6], b[i + 7]]) as usize;
+            match &b[i..i + 4] {
+                b"fmt " => byte_rate = u32::from_le_bytes([b[i + 16], b[i + 17], b[i + 18], b[i + 19]]),
+                b"data" => data = len as u32,
+                _ => {}
+            }
+            i += 8 + len + (len & 1);
+        }
+        assert!(byte_rate > 0 && data > 0, "no fmt or data chunk");
+        data as f64 / byte_rate as f64
+    }
+
+    /// The microphone gate in a room lasts RING_LENGTH: it must be the ring file's real length (the owner's new
+    /// ring of 2026-11-24 made it 2.8 s; 2.4 s before).
+    #[test]
+    fn the_ring_length_is_the_ring_files_length() {
+        let s = wav_seconds(include_bytes!("../../assets/ring.wav"));
+        assert!((s - RING_LENGTH.as_secs_f64()).abs() < 0.05, "assets/ring.wav lasts {s:.3} s, RING_LENGTH says {RING_LENGTH:?}");
     }
 }
