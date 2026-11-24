@@ -703,3 +703,92 @@ section > .redit { margin-top: 6px; }
 /* "Enable microphone" in the room after a microphone failure (mic-ux, 2026-11-12) */
 .micretry { display: block; margin: 10px 0 0; }
 #micWarn { margin: 0 0 12px; }
+
+/* contacts and calls (2026-11-24, CALLS.md): the address book, calling from the room, a ring */
+.clist li { padding: 6px 6px 6px 14px; }
+.clist .cname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.clist .acts { flex-wrap: wrap; justify-content: flex-end; }
+.cadd { margin-top: 18px; }
+.cadd input { margin-bottom: .6rem; }
+.acct-btn.news::after {   /* a contact request is waiting */
+  content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
+  background: var(--seal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--seal) 20%, transparent);
+}
+.callbox { margin: 10px 0 0; }
+.callpick {
+  margin: 10px 0 0; padding: 12px 14px 14px;
+  background: var(--surface-2); border: 1px solid var(--seal); border-radius: 10px;
+}
+.callpick .occ { margin: 0 0 10px; }
+.calllist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 2px; max-height: 40vh; overflow-y: auto; }
+.cpick {
+  display: flex; align-items: center; gap: .7em; margin: 0; padding: .5em .6em; border-radius: 8px;
+  color: var(--ink); font-size: var(--step-0); cursor: pointer;
+}
+.cpick:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.cpick input { width: 18px; height: 18px; margin: 0; flex: none; accent-color: var(--seal); }
+.cpick .cname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.callc.here .cpick { color: var(--muted); cursor: default; }
+.callc.here .cpick:hover { background: none; }
+.chere { font-family: var(--font-mono); font-size: var(--step--1); color: var(--verify); }
+.callrow { display: flex; align-items: center; gap: 16px; }
+.callrow .primary { flex: 1; width: auto; }
+.callrow .primary:disabled { opacity: .45; cursor: default; }
+.callrow .linkbtn { margin: 0; }
+.callout { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+.cout {
+  display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 12px;
+  background: var(--surface-2); border: 1px solid color-mix(in srgb, var(--line) 60%, transparent); border-radius: var(--radius-sm);
+}
+.cout .cname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cstate { font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); white-space: nowrap; }
+.cout.ringing .cstate, .cout.answering .cstate { color: var(--seal); }
+.cout.answered .cstate { color: var(--verify); }
+.cout.declined .cstate, .cout.missed .cstate { color: var(--warn); }
+.callhang { margin: 10px 0 0; }
+/* a ring: over whatever is open, at the top */
+.rings {
+  position: fixed; z-index: 40; left: 0; right: 0; top: max(10px, env(safe-area-inset-top));
+  display: grid; gap: 8px; width: min(460px, 100%); margin: 0 auto; padding: 0 12px;
+  pointer-events: none;
+}
+.rings:empty { display: none; }
+.ring {
+  pointer-events: auto; padding: 14px 16px;
+  background: var(--surface); border: 1px solid var(--seal); border-radius: var(--radius);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, .5), 0 0 0 4px color-mix(in srgb, var(--seal) 16%, transparent);
+  animation: ring-in .18s ease-out;
+}
+@keyframes ring-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+.ring-head { display: flex; align-items: center; gap: 12px; }
+.ring-ico {
+  flex: none; width: 36px; height: 36px; padding: 8px; border-radius: 50%;
+  fill: var(--seal-ink); background: var(--seal);
+  animation: ring-pulse 1.2s ease-in-out infinite;
+}
+@keyframes ring-pulse { 50% { box-shadow: 0 0 0 7px color-mix(in srgb, var(--seal) 22%, transparent); } }
+.ring-txt { min-width: 0; color: var(--ink-2); line-height: 1.35; }
+.ring-txt strong { color: var(--ink); font-weight: 600; }
+.ring-room {
+  display: block; font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ring-acts { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 12px; }
+.ring-acts .ctl, .ring-acts .primary { padding: .7em 1em; }
+.ring-pw { margin-top: 12px; }
+.ring-pw input { margin-bottom: .6rem; }
+.ring-pw .linkbtn { margin-top: 10px; }
+.ring .msg { margin-top: 8px; }
+.ring .msg:empty { margin: 0; }
+.ring.missed {
+  display: flex; align-items: center; gap: 12px; padding: 10px 10px 10px 14px;
+  border-color: var(--line); box-shadow: var(--shadow);
+}
+.ring.missed .ring-txt { flex: 1; }
+.ring-ico.missed { width: 30px; height: 30px; padding: 7px; background: color-mix(in srgb, var(--warn) 22%, var(--surface-2)); fill: var(--warn); animation: none; }
+.ring-x { flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 1.3rem; line-height: 1; }
+.ring-x:hover { color: var(--ink); background: var(--surface-2); }
+.notify-card .callsrow { margin-top: 16px; }
+.notify-card #notifyRow[hidden] + .callsrow { margin-top: 0; }
+.callsrow .linkbtn.copylink { margin: -4px 0 0; }
+@media (prefers-reduced-motion: reduce) { .ring, .ring-ico { animation: none; } }

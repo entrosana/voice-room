@@ -93,6 +93,27 @@ const outs = (p) => p.evaluate(() => {
     await p.keyboard.press('Enter'); await settle(p, !afterClick);
     await p.keyboard.press('Space');
     check('clicked, then pressed with Enter: the space bar presses the button too', await settle(p, afterClick));
+    // a tick box in the room (the list of who to call has them): pressed like a button, not typed in
+    await p.evaluate(() => {
+      const box = document.createElement('input'); box.type = 'checkbox'; box.id = 'benchTick';
+      document.getElementById('leaveBtn').after(box);
+    });
+    await p.click('h1'); if (!(await muted(p))) { await p.keyboard.press('m'); await settle(p, true); }
+    await p.click('#benchTick');
+    check('a tick box ticked with the mouse', await p.$eval('#benchTick', (e) => e.checked));
+    await p.keyboard.down('Space');
+    check('the space bar right after that talks while held', await settle(p, false));
+    await p.keyboard.up('Space');
+    check('and does not untick the box', await settle(p, true) && await p.$eval('#benchTick', (e) => e.checked));
+    await p.click('#benchTick'); await p.keyboard.press('m');
+    check('M right after a click on the box unmutes', await settle(p, false));
+    await p.keyboard.press('m'); await settle(p, true);
+    await p.click('h1');
+    for (let i = 0; i < 40 && (await p.evaluate(() => document.activeElement.id)) !== 'benchTick'; i++) await p.keyboard.press('Tab');
+    const ticked = await p.$eval('#benchTick', (e) => e.checked);
+    await p.keyboard.press('Space'); await p.waitForTimeout(300);
+    check('walked to with Tab, the space bar ticks the box and does not talk', (await p.$eval('#benchTick', (e) => e.checked)) === !ticked && await muted(p));
+    await p.evaluate(() => document.getElementById('benchTick').remove());
     const scrolled = await p.evaluate(() => window.scrollY);
     await p.click('h1'); await p.keyboard.press('m'); await settle(p, true);
     await p.keyboard.down('Space'); await p.waitForTimeout(300); await p.keyboard.up('Space'); await settle(p, true);

@@ -4,10 +4,15 @@
 declare(strict_types=1);
 
 header('Content-Type: text/html; charset=utf-8');
+// The join stream (wss-front.mjs /events): an open page, logged in, hears its calls there (CALLS.md,
+// 2026-11-24), also without notification permission. Live it is on the signaling port; a test bench names
+// its own with the environment variable VR_STREAM, and only then is another address added to connect-src.
+$stream = (string)(getenv('VR_STREAM') ?: 'https://voice.entrosana.com:50443/events');
+$streamSrc = preg_match('#^https?://[A-Za-z0-9.:-]+#', $stream, $sm) && $sm[0] !== 'https://voice.entrosana.com:50443' ? ' ' . $sm[0] : '';
 // 'wasm-unsafe-eval': lets the page compile WebAssembly, for the "Strong" noise
 // suppression (RNNoise, app.js; 2026-11-17). It allows no JavaScript eval.
 header("Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data:; font-src 'self'; "
-    . "connect-src 'self' wss://voice.entrosana.com:50443 https://voice.entrosana.com:50443 wss://*.livekit.cloud https://*.livekit.cloud; "
+    . "connect-src 'self' wss://voice.entrosana.com:50443 https://voice.entrosana.com:50443 wss://*.livekit.cloud https://*.livekit.cloud$streamSrc; "
     . "media-src 'self' blob: mediastream:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'");
 header('Referrer-Policy: no-referrer');
 header('X-Content-Type-Options: nosniff');
@@ -51,15 +56,19 @@ $dl = function (string $file, string $label, string $ver): string {
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Voice Room">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="vr-stream" content="<?= htmlspecialchars($stream, ENT_QUOTES) ?>">
 <link rel="stylesheet" href="<?= $v('style.css') ?>">
 </head>
 <body>
+<!-- a call ringing for you (CALLS.md, 2026-11-24): over whatever is open; app.js rings -->
+<div id="rings" class="rings" role="region" aria-label="Calls" aria-live="assertive"></div>
 <main class="shell">
   <div class="topbar">
     <div class="acct">
       <button id="acctBtn" type="button" class="acct-btn" aria-haspopup="true" aria-expanded="false">Individual login</button>
       <div id="acctMenu" class="acct-menu" hidden>
         <a id="ownerLink" href="owner" hidden>Owner dashboard</a>
+        <button id="contactsBtn" type="button" hidden>Contacts</button>
         <button id="privBtn" type="button" hidden>Your private room</button>
         <button id="accountBtn" type="button">Name and password</button>
         <button id="logoutBtn" type="button">Log out</button>
@@ -206,6 +215,32 @@ $dl = function (string $file, string $label, string $ver): string {
     <button id="privCancel" type="button" class="linkbtn">Back</button>
   </section>
 
+  <!-- the address book (owner, 2026-11-24: «adding a contactbook Feature with contacts who connected their
+       Accounts», and for who sees whom «Both accept»): app.js contacts -->
+  <section id="contacts" class="card" aria-labelledby="contactsTitle" hidden>
+    <h2 id="contactsTitle" class="h2">Contacts</h2>
+    <p class="occ">People you can call into a room you are in. Add someone with their exact name; once they accept, you are in each other's contacts.</p>
+    <p id="cOwnerNote" class="occ" hidden>As the owner you see everyone with an individual login here, and you can call any of them. They see you once you are in each other's contacts.</p>
+    <div id="cReqBox" hidden>
+      <h3 class="h3">Requests</h3>
+      <ul id="cReqs" class="plist clist"></ul>
+    </div>
+    <h3 class="h3">Your contacts</h3>
+    <ul id="cList" class="plist clist"></ul>
+    <p id="cEmpty" class="occ" hidden>No contacts yet.</p>
+    <div id="cWaitBox" hidden>
+      <h3 class="h3">Waiting for them to accept</h3>
+      <ul id="cWait" class="plist clist"></ul>
+    </div>
+    <form id="cAddForm" class="cadd" novalidate>
+      <label for="cAddName">Add someone: their name, exactly as they log in</label>
+      <input id="cAddName" maxlength="32" autocomplete="off" autocapitalize="words" spellcheck="false">
+      <button id="cAddBtn" class="ctl" type="submit">Send request</button>
+    </form>
+    <p id="cMsg" class="msg" role="alert" aria-live="polite"></p>
+    <button id="cBack" type="button" class="linkbtn">Back</button>
+  </section>
+
   <section id="room" class="card" aria-label="Room" hidden>
     <div class="roomhead">
       <span id="status" class="status" role="status">Connecting…</span>
@@ -274,6 +309,26 @@ $dl = function (string $file, string $label, string $ver): string {
         <span>Leave</span>
       </button>
     </div>
+    <!-- calling contacts into this room (owner, 2026-11-24: «when i am in a room i can open adress book and select
+         connected contacts to call into the room»). Accounts only; app.js calls -->
+    <div id="callBox" class="callbox" hidden>
+      <button id="callOpen" type="button" class="ctl callbtn" aria-expanded="false" aria-controls="callPick">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z"/></svg>
+        <span>Call into this room</span>
+      </button>
+      <div id="callPick" class="callpick" hidden>
+        <p id="callHint" class="occ">Tick who to call. They hear it ring for 30 seconds, and answering brings them into this room.</p>
+        <ul id="callList" class="calllist"></ul>
+        <p id="callNone" class="occ" hidden>No contacts yet. Add people under Contacts in your menu, outside the room; once they accept, you can call them here.</p>
+        <div class="callrow">
+          <button id="callGo" type="button" class="primary callgo" disabled>Call</button>
+          <button id="callClose" type="button" class="linkbtn">Close</button>
+        </div>
+      </div>
+      <ul id="callOut" class="callout" aria-live="polite" hidden></ul>
+      <button id="callHang" type="button" class="ctl danger callhang" hidden>Hang up</button>
+      <p id="callMsg" class="msg" role="alert" aria-live="polite"></p>
+    </div>
     <p id="roomMsg" class="msg" role="alert" aria-live="polite"></p>
     <button id="micRetry" type="button" class="ctl small micretry" hidden>Enable microphone</button>
   </section>
@@ -284,6 +339,13 @@ $dl = function (string $file, string $label, string $ver): string {
       <span id="nLabel" class="qlabel">Tell me when someone joins</span>
       <button id="notifyBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="nLabel"><span></span></button>
       <span id="nInfo" class="qinfo" aria-live="polite"></span>
+    </div>
+    <!-- calls to you, per device (CALLS.md: «Calls ring here», on by default when logged in) -->
+    <div id="callsRow" class="quality callsrow" hidden>
+      <span id="cLabel" class="qlabel">Calls ring here</span>
+      <button id="callsBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="cLabel"><span></span></button>
+      <span id="cInfo" class="qinfo" aria-live="polite"></span>
+      <button id="callsAllow" type="button" class="linkbtn copylink" hidden>Allow notifications</button>
     </div>
   </section>
   <p class="credit">

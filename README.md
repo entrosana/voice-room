@@ -436,7 +436,8 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
   a list, not with Ctrl, Alt or the Windows/Command key. A button takes the
   space bar only while it is worked with the keyboard (Tab, Enter); right after
   a click with the mouse both keys work. The Mute button's `title` says it.
-  `bench/keysout.js` (34 checks).
+  A tick box (the list of who to call) counts as a button. `bench/keysout.js`
+  (39 checks).
   The Android app has the same two keys for when a keyboard is attached (a
   tablet, a Chromebook): `MicKeys.kt`, taken in `MainActivity.dispatchKeyEvent`
   before the views get them, because Android gives the keyboard to some button

@@ -169,7 +169,7 @@ case "$cmd" in
     fi
     # what goes where: "mode local-path remote-dir"
     DEPLOY=()
-    for f in .htaccess plopp-join.wav plopp-leave.wav index.php join.php notify.php owner.php owner.js switch.php \
+    for f in .htaccess plopp-join.wav plopp-leave.wav ring.wav index.php join.php notify.php owner.php owner.js switch.php \
              security.php security.css app.js opts.js birds.js style.css favicon.svg robots.txt inconsolata-latin.woff2 \
              livekit-client.e2ee.worker.js rnnoise-worklet.js rnnoise-worker.js rnnoise.wasm rnnoise_simd.wasm \
              sw.js manifest.webmanifest icon-192.png icon-512.png icon-maskable-512.png apple-touch-icon.png; do

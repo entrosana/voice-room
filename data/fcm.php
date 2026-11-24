@@ -95,24 +95,30 @@ function fcm_push(string $token, array $msg): int
     // quiet: the note for someone who is in that room (lib.php notify_joined): no sound, the room plays its plop.
     // Its channel exists from Android 2.10; older apps don't have it and fall back to their default channel.
     $quiet = !empty($msg['quiet']);
-    $body = json_encode(['message' => [
+    $data = ['title' => $title, 'body' => $text, 'tag' => $tag, 'quiet' => $quiet ? '1' : ''];
+    foreach ((array)($msg['data'] ?? []) as $k => $v) {   // a call's fields (CALLS.md): FCM wants strings
+        $data[(string)$k] = is_bool($v) ? ($v ? '1' : '') : (string)$v;
+    }
+    $m = [
         'token' => $token,
-        'notification' => $text !== '' ? ['title' => $title, 'body' => $text] : ['title' => $title],
-        'data' => ['title' => $title, 'body' => $text, 'tag' => $tag, 'quiet' => $quiet ? '1' : ''],
-        'android' => [
-            'priority' => 'high',
-            'ttl' => '3600s',
-            'notification' => [
-                'channel_id' => $quiet ? 'joins_quiet' : 'joins',   // the app's "Someone joins" channel (2.9: falls back to joins_plopp)
-                'tag' => $tag !== '' ? $tag : 'voice-room',   // a newer note replaces the older one
-                'icon' => 'ic_notification',          // the app's ring icon
-                'color' => '#2BD4E8',
-                'default_sound' => !$quiet,
-                'notification_priority' => 'PRIORITY_HIGH',
-                'visibility' => 'PUBLIC',
-            ],
-        ],
-    ]], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        'data' => $data,
+        'android' => ['priority' => 'high', 'ttl' => max(0, (int)($msg['ttl'] ?? 3600)) . 's'],
+    ];
+    // data_only: a ring for an app that draws its own call screen (Android 2.18+, "caps": ["call"]); Android
+    // then hands it to the app even in the background, which a notification message would not
+    if (empty($msg['data_only'])) {
+        $m['notification'] = $text !== '' ? ['title' => $title, 'body' => $text] : ['title' => $title];
+        $m['android']['notification'] = [
+            'channel_id' => $quiet ? 'joins_quiet' : 'joins',   // the app's "Someone joins" channel (2.9: falls back to joins_plopp)
+            'tag' => $tag !== '' ? $tag : 'voice-room',   // a newer note replaces the older one
+            'icon' => 'ic_notification',          // the app's ring icon
+            'color' => '#2BD4E8',
+            'default_sound' => !$quiet,
+            'notification_priority' => 'PRIORITY_HIGH',
+            'visibility' => 'PUBLIC',
+        ];
+    }
+    $body = json_encode(['message' => $m], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     $ch = curl_init('https://fcm.googleapis.com/v1/projects/' . rawurlencode($project) . '/messages:send');
     curl_setopt_array($ch, [
         CURLOPT_POST => true,
@@ -135,13 +141,16 @@ function fcm_push(string $token, array $msg): int
 }
 
 /** A browser subscription or an app install: same message, its own channel. 2xx = handed over, 404/410 = gone. */
-function push_any(array $sub, array $msg): int
+function push_any(array $sub, array $msg, int $ttl = 3600): int
 {
-    return !empty($sub['fcm']) ? fcm_push((string)$sub['fcm'], $msg) : web_push($sub, $msg);
+    return !empty($sub['fcm']) ? fcm_push((string)$sub['fcm'], $msg + ['ttl' => $ttl]) : web_push($sub, $msg, $ttl);
 }
 
-/** notify.php "subscribe" for the app: [http status, reply body], same answers as for a browser. */
-function fcm_subscribe(array $g, string $token): array
+/**
+ * notify.php "subscribe" for the app: [http status, reply body], same answers as for a browser.
+ * $flags: joins, calls, caps (notify.php sub_flags(); CALLS.md).
+ */
+function fcm_subscribe(array $g, string $token, array $flags = []): array
 {
     if ($token === '' || strlen($token) > 4096 || !preg_match('/^[A-Za-z0-9_:.\-]+$/', $token)) {
         return [400, ['error' => 'subscription']];
@@ -161,17 +170,13 @@ function fcm_subscribe(array $g, string $token): array
             return [$st, -1];
         }
         $st['subs'][$sid] = ['fcm' => $token, 'endpoint' => '', 'p256dh' => '', 'auth' => '',
-            'person' => $g['p'], 'device' => $g['d'], 'created' => time()];
+            'person' => $g['p'], 'device' => $g['d'], 'created' => time()] + $flags;
         return [$st, count($st['subs'])];
     });
     if ($n < 0) {
         return [503, ['error' => 'full']];
     }
-    $hello = fcm_push($token, [
-        'title' => 'Notifications are on',
-        'body' => "You'll get a message here when someone joins the Voice Room.",
-        'tag' => 'voice-room-hello',
-    ]);
+    $hello = fcm_push($token, sub_hello($flags));
     join_log("SUBSCRIBE person={$g['p']} device={$g['d']} app=android hello=$hello");
     if ($hello === 404) {
         json_update(SUBS_FILE, function (array $st) use ($sid) {

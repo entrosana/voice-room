@@ -86,11 +86,31 @@
     copyByHand: 'Copy this link: %s',
     e2eeErr: "Someone's audio couldn't be decrypted. They may be using an old password of this room.",
     e2eeWho: (names) => `${names.length === 1 ? `${names[0]}'s audio` : `Audio from ${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`} can't be decrypted. They may be using an old password of this room.`,
+    // contacts and calls (2026-11-24, CALLS.md)
+    cSent: "Request sent to %s. Once they accept, you're in each other's contacts.",
+    cConnected: '%s had asked you too: you are connected now.',
+    cAccepted: '%s is in your contacts now.',
+    cRemoved: '%s is no longer in your contacts.',
+    cAskRemove: 'Remove %s from your contacts? You go from theirs too.',
+    cSelf: "That's your own name.",
+    cAlready: 'You are connected already.',
+    cFull: 'Too many: at most 200 contacts and 20 open requests.',
+    cGone: 'That request is no longer there.',
+    cNotPair: "you're not in their contacts",   // the owner sees every account (owner, 2026-11-24: «Owner sees all also»)
+    callsTooMany: 'You have rung 30 times in the last hour. Please try again later.',
+    callNotIn: 'You can call only from inside this room, logged in as yourself.',
+    callBusy: "Couldn't check the room just now. Please try again.",
+    callOver: 'This call is over.',
+    callLogin: 'That call was for an individual login: log in, and calls ring here.',
   };
 
   let room = null;
   let notifyAllowed = false;   // the notification switch may show (see placeNotify)
   let actx = null;   // one AudioContext for every participant's visualizer
+  // contacts and calls (CALLS.md, 2026-11-24): the state that code above the calls sections touches too
+  let contacts = { contacts: [], incoming: [], outgoing: [] };   // the address book, as join.php last listed it
+  const rings = new Map();      // calls ringing for you here: id -> ring (ringShow)
+  const outCalls = new Map();   // calls you rang from the room you are in: id -> {id, to, name, state, end}
 
   // ------------------------------------------------------------ join and leave sounds
   // A plop when someone joins the room you are in, the same plop backwards when someone leaves (owner
@@ -237,6 +257,7 @@
     $('setup').hidden = true;
     $('account').hidden = true;
     $('private').hidden = true;
+    $('contacts').hidden = true;
     document.querySelector('.topbar').hidden = which === 'room';   // log in / out only outside the room
     renderPill();
     placeNotify();
@@ -686,7 +707,12 @@
 
   function setLogin(token, name, remember) {
     const changed = (token || null) !== login;
+    const before = login;
+    // the old account's proof for its stream and push subscription (calls), kept just long enough to switch
+    // its rings off on this device (callsLoginChanged), also when that login no longer works
+    const oldListen = changed ? (store.get('voice.listen') || session.get('voice.listen')) : null;
     for (const s of [store, session]) { s.del('voice.login'); s.del('voice.loginName'); }
+    if (changed) for (const s of [store, session]) s.del('voice.listen');
     login = token || null;
     loginName = token ? (name || '') : null;
     if (token) {
@@ -695,7 +721,10 @@
       s.set('voice.loginName', loginName);
     }
     renderAccount();
-    if (changed) loadRooms();   // what the picker offers depends on who you are
+    if (changed) {
+      loadRooms();   // what the picker offers depends on who you are
+      callsLoginChanged(before, oldListen);
+    }
   }
 
   function renderAccount() {
@@ -711,6 +740,8 @@
     $('ownerLink').hidden = !(login === 'owner' || ownerHere);   // owner dashboard, also next to a personal login
     $('accountBtn').hidden = login === 'owner';    // the owner's name and password live on the owner page
     $('privBtn').hidden = !login || login === 'owner';   // an individual login's own private room
+    $('contactsBtn').hidden = !login;   // every account has an address book, the owner's too (2026-11-24)
+    renderContactsBadge();
     renderPill();
     renderRooms();
   }
@@ -723,7 +754,7 @@
 
   // outside the room one card shows at a time: join, log in, choose a password, change name / password, your private room
   function showCard(which) {
-    for (const id of ['join', 'login', 'setup', 'account', 'private']) $(id).hidden = which !== id;
+    for (const id of ['join', 'login', 'setup', 'account', 'private', 'contacts']) $(id).hidden = which !== id;
     renderPill();
     placeNotify();
     if (which === 'join') setTimeout(renderNotify, 0);
@@ -911,6 +942,8 @@
       else if (!j.owner && login === 'owner') setLogin(null);
       else renderAccount();
     } catch (_) { /* offline: leave it as it is */ }
+    ownerKnown = true;
+    takeCallFromHash();   // a ring's note for the owner: only now is it known who is logged in
   })();
 
   $('joinForm').addEventListener('submit', async (ev) => {
@@ -1057,6 +1090,7 @@
     setStatus(T.connected, true);
     msg('joinMsg', '');
     busy(false);
+    callsInRoom();   // "Call into this room", as soon as you are in it
     if (j.grant) {
       // Tell the others we're here (notify.php checks with LiveKit that we really are).
       fetch('notify.php', {
@@ -1608,6 +1642,7 @@
     room = null;
     current = null;
     modMine = false;
+    callsLeftRoom();
     showMicRetry(false);
     $('people').classList.remove('owner');
     $('audio').replaceChildren();
@@ -1681,9 +1716,11 @@
   let talkKey = false;   // the space bar is holding the microphone open
   let walked = false;    // the keyboard is in use on the buttons (Tab, Enter) since the last click
   let listKeys = false;  // a list was last worked with keys, not picked from with the mouse
+  // (a tick box is pressed like a button, not typed in: the list of who to call has them, in the room)
   const typing = (el) => !!(el && el.closest && el.closest(
-    'input:not([type="range"]), textarea, select, [contenteditable], [role="listbox"], [role="option"]'));
-  const pressable = (el) => !!(el && el.closest && el.closest('button, summary, [role="button"]'));
+    'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable], [role="listbox"], [role="option"]'));
+  const pressable = (el) => !!(el && el.closest && el.closest(
+    'button, summary, [role="button"], input[type="checkbox"], input[type="radio"]'));
   const talkEnd = () => { if (talkKey) { talkKey = false; setMic(false); } };
   document.addEventListener('pointerdown', () => { walked = false; listKeys = false; }, true);
   document.addEventListener('keydown', (ev) => {
@@ -2012,6 +2049,7 @@
     $('muteBtn').setAttribute('aria-pressed', String(!on));
     $('muteBtn').classList.toggle('off', !on);
     $('muteLbl').textContent = on ? T.mute : T.unmute;
+    if (!$('callPick').hidden) renderCallPick();   // someone came or went: who is "here" in the call list
   }
 
   // ------------------------------------------------------------ visualizer
@@ -2247,6 +2285,9 @@
   // ------------------------------------------------------------ notifications
   // "Tell me when someone joins", per device. Needs the service worker (sw.js)
   // and a browser with Web Push; on iPhone only inside the installed app.
+  // Since 2026-11-24 the same push subscription rings for calls to the account logged in here too ("Calls
+  // ring here", CALLS.md), so it is there while either is on; notify.php keeps both choices with it
+  // (voice.pushFlags: j = join notes, c = calls, as notify.php last heard them).
   const canPush = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
   function b64urlBytes(s) {
@@ -2256,11 +2297,22 @@
   async function pushSub() {
     try { return await (await navigator.serviceWorker.ready).pushManager.getSubscription(); } catch (_) { return null; }
   }
+  // Before 2026-11-24 a subscription here meant join notes, both kinds then: notify.php sends an old one everything.
+  if (store.get('voice.joins') === null) store.set('voice.joins', store.get('voice.notify') ? '1' : '0');
+  if (store.get('voice.notify') && store.get('voice.pushFlags') === null) {
+    store.set('voice.pushFlags', 'jc');
+    store.set('voice.pushFor', grantWho(store.get('voice.grant')));
+  }
+  const joinsOn = () => store.get('voice.joins') === '1';
+  const callsOn = () => store.get('voice.calls') !== '0';   // on unless switched off on this device
 
   // Its own card, under the join card and under the room, so it can be set
-  // from outside the room too (owner, 2026-11-09).
+  // from outside the room too (owner, 2026-11-09). Two rows since 2026-11-24: join notes, and for an
+  // account "Calls ring here".
   function placeNotify() {
-    $('notifyCard').hidden = !(notifyAllowed && (!$('join').hidden || !$('room').hidden));
+    $('notifyRow').hidden = !notifyAllowed;
+    $('callsRow').hidden = !login;
+    $('notifyCard').hidden = !((notifyAllowed || !!login) && (!$('join').hidden || !$('room').hidden));
   }
   /** A join on this device in the last 30 days: notify.php needs that proof to subscribe. */
   function freshGrant() {
@@ -2271,8 +2323,74 @@
       return false;
     }
   }
+  /** Whose a join proof is: a person id, "owner", '' for the room password (or none). */
+  function grantWho(g) {
+    try { return String(JSON.parse(atob(String(g || '').split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))).p || ''); } catch (_) { return ''; }
+  }
+  function grantDays(g) {
+    try { return (Date.now() / 1000 - (JSON.parse(atob(String(g).split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))).t || 0)) / 86400; } catch (_) { return 99; }
+  }
+  async function notifyPost(body) {
+    const r = await fetch('notify.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      cache: 'no-store',
+    });
+    return [r, await r.json().catch(() => ({}))];
+  }
+
+  // The push subscription in line with both choices: subscribed (or its choices updated) while one is on,
+  // gone when both are off. An account subscribes with its own proof ("listen", join.php), so it needs no
+  // join here first; a guest with the proof of a join in the last 30 days. Another account or none since it
+  // was made: made again with the new one's proof (notify.php keeps one per browser), or, without one, its
+  // calls switched off with the old account's proof (oldGrant). One change at a time.
+  let pushQueue = Promise.resolve();
+  function pushSync(oldGrant) {
+    pushQueue = pushQueue.then(() => pushApply(oldGrant)).catch(() => { /* renderNotify shows how it is */ });
+    return pushQueue;
+  }
+  async function pushApply(oldGrant) {
+    if (!canPush || window.voiceRoomTray || Notification.permission !== 'granted') return;
+    const joins = joinsOn();
+    const calls = !!login && callsOn();
+    const sid = store.get('voice.notify');
+    const sub = sid ? await pushSub() : null;
+    const g = login ? await listenGrant() : (freshGrant() ? store.get('voice.grant') : null);
+    const any = g || oldGrant || store.get('voice.grant');   // update and unsubscribe take any proof of this device
+    if (!joins && !calls) {
+      if (sid) await pushOff(sid, any);
+      return;
+    }
+    const flags = (joins ? 'j' : '') + (calls ? 'c' : '');
+    if (sid && sub && (!g || grantWho(g) === store.get('voice.pushFor'))) {
+      if (store.get('voice.pushFlags') === flags) return;
+      const [r, j] = await notifyPost({ action: 'update', grant: any, sid, joins, calls });
+      if (r.ok && j.ok) { store.set('voice.pushFlags', flags); return; }
+      if (!g) return;
+    }
+    if (!g) return;
+    const key = store.get('voice.vapid');
+    if (!key) return;
+    const reg = await navigator.serviceWorker.ready;
+    const fresh = (await reg.pushManager.getSubscription())
+      || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(key) });
+    const [r, j] = await notifyPost({ action: 'subscribe', grant: g, subscription: fresh.toJSON(), joins, calls });
+    if (!r.ok || !j.sid) throw new Error(j.error || String(r.status));
+    store.set('voice.notify', j.sid);
+    store.set('voice.pushFor', grantWho(g));
+    store.set('voice.pushFlags', flags);
+  }
+  async function pushOff(sid, g) {
+    const sub = await pushSub();
+    if (sub) await sub.unsubscribe().catch(() => {});
+    if (g) await notifyPost({ action: 'unsubscribe', grant: g, sid }).catch(() => {});
+    for (const k of ['voice.notify', 'voice.pushFor', 'voice.pushFlags']) store.del(k);
+  }
+  const pushHas = (f) => (store.get('voice.pushFlags') || '').includes(f) && !!store.get('voice.notify');
 
   async function renderNotify() {
+    renderCallsRow();
     const btn = $('notifyBtn');
     const info = $('nInfo');
     if (window.voiceRoomTray) {   // the Windows app: its tray icon notifies; the same setting as its tray menu item
@@ -2305,9 +2423,10 @@
       info.textContent = 'Notifications are blocked for this site in your browser settings.';
       return;
     }
-    const on = Notification.permission === 'granted' && !!store.get('voice.notify') && !!(await pushSub());
+    const on = Notification.permission === 'granted' && joinsOn() && pushHas('j') && !!(await pushSub());
     btn.setAttribute('aria-checked', String(on));
-    if (!on && (!store.get('voice.vapid') || !freshGrant())) {   // switching on needs a recent join here; off always works
+    // switching on needs a proof of this device: a join here in the last 30 days, or a login (off always works)
+    if (!on && !login && (!store.get('voice.vapid') || !freshGrant())) {
       btn.disabled = true;
       info.textContent = 'Join the room once on this device, then switch this on.';
       return;
@@ -2326,31 +2445,10 @@
       return;
     }
     try {
-      if (turnOn) {
-        if (await Notification.requestPermission() !== 'granted') { await renderNotify(); return; }
-        const reg = await navigator.serviceWorker.ready;
-        const sub = (await reg.pushManager.getSubscription())
-          || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64urlBytes(store.get('voice.vapid')) });
-        const r = await fetch('notify.php', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'subscribe', grant: store.get('voice.grant'), subscription: sub.toJSON() }),
-          cache: 'no-store',
-        });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok || !j.sid) throw new Error(j.error || String(r.status));
-        store.set('voice.notify', j.sid);
-      } else {
-        const sub = await pushSub();
-        if (sub) await sub.unsubscribe().catch(() => {});
-        await fetch('notify.php', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'unsubscribe', grant: store.get('voice.grant'), sid: store.get('voice.notify') }),
-          cache: 'no-store',
-        }).catch(() => {});
-        store.del('voice.notify');
-      }
+      if (turnOn && await Notification.requestPermission() !== 'granted') { await renderNotify(); return; }
+      store.set('voice.joins', turnOn ? '1' : '0');
+      await pushSync();
+      if (turnOn !== pushHas('j')) throw new Error('not changed');
     } catch (_) {
       $('nInfo').textContent = "Couldn't change this right now. Please try again.";
       btn.disabled = false;
@@ -2360,5 +2458,757 @@
   });
   // Windows app: the tray menu can flip the same setting; show it when you come back to the window.
   window.addEventListener('focus', () => { if (window.voiceRoomTray && !$('notifyCard').hidden) renderNotify(); });
+
+  // "Calls ring here" (CALLS.md): per device, on unless switched off here. While the page is open, calls ring
+  // through the join stream (below); with notifications allowed, also when it is closed (the subscription).
+  function renderCallsRow() {
+    $('callsRow').hidden = !login;
+    if (!login) return;
+    const on = callsOn();
+    $('callsBtn').setAttribute('aria-checked', String(on));
+    let text;
+    let allow = false;
+    if (!on) text = "Calls to you don't ring on this device.";
+    else if (window.voiceRoomTray) text = 'Calls to you ring here while the app is running.';
+    else if (!canPush) {
+      text = iOS && !standalone ? 'Calls ring while this page is open. To ring when it is closed, install it: Share > Add to Home Screen.'
+        : 'Calls ring while this page is open.';
+    } else if (Notification.permission === 'denied') {
+      text = 'Calls ring while this page is open. Notifications are blocked for this site, so not when it is closed.';
+    } else if (Notification.permission !== 'granted') {
+      text = 'Calls ring while this page is open. To ring when it is closed too:';
+      allow = true;
+    } else {
+      text = pushHas('c') ? 'Calls to you ring on this device, also when this page is closed.' : 'Calls ring while this page is open.';
+    }
+    $('cInfo').textContent = text;
+    $('callsAllow').hidden = !allow;
+  }
+  $('callsBtn').addEventListener('click', async () => {
+    const turnOn = !callsOn();
+    store.set('voice.calls', turnOn ? '1' : '0');
+    if (turnOn && canPush && !window.voiceRoomTray && Notification.permission === 'default') {
+      try { await Notification.requestPermission(); } catch (_) { /* stays as it is */ }
+    }
+    if (!turnOn) for (const id of [...rings.keys()]) ringGone(id, '');
+    streamSync();
+    renderCallsRow();
+    await pushSync();
+    renderNotify();
+  });
+  $('callsAllow').addEventListener('click', async () => {
+    try { await Notification.requestPermission(); } catch (_) { /* stays as it is */ }
+    await pushSync();
+    renderNotify();
+  });
+
+  // ------------------------------------------------------------ contacts (CALLS.md, 2026-11-24)
+  // Your address book: the accounts you are connected with (both accepted), requests to you, and your own
+  // requests still waiting. Only for an account (an individual login, or the owner); join.php decides.
+  const acctBody = () => (login === 'owner' ? { owner: true } : login ? { login } : null);
+  async function acctPost(body) {   // join.php as the account logged in here; a login that stopped working logs out
+    const a = acctBody();
+    if (!a) return [{ ok: false, status: 0 }, {}];
+    const [r, j] = await post(Object.assign({}, body, a));
+    if (r.status === 401 && j.error === 'login' && acctBody()) {
+      setLogin(null);
+      if (!room) { showCard('join'); msg('joinMsg', T.loggedOut, true); }
+    }
+    return [r, j];
+  }
+  let contactsAsked = 0;
+  async function loadContacts() {
+    const seq = ++contactsAsked;   // only the answer to the latest question counts
+    try {
+      const [r, j] = await acctPost({ contacts: 'list' });
+      if (seq !== contactsAsked || !r.ok) return false;
+      contacts = { contacts: j.contacts || [], incoming: j.incoming || [], outgoing: j.outgoing || [] };
+    } catch (_) { return false; }
+    renderContacts();
+    renderContactsBadge();
+    if (!$('callPick').hidden) renderCallPick();
+    return true;
+  }
+  function renderContactsBadge() {   // requests waiting for you: a dot on your name, the number in the menu
+    const n = login ? contacts.incoming.length : 0;
+    $('contactsBtn').textContent = n ? `Contacts (${n} new)` : 'Contacts';
+    $('acctBtn').classList.toggle('news', n > 0);
+  }
+  function cRow(name, note, buttons) {
+    const li = el('li');
+    const pn = el('span', 'pn');
+    pn.append(el('span', 'cname', name));
+    if (note) pn.append(el('small', '', note));
+    const acts = el('span', 'acts');
+    acts.append(...buttons);
+    li.append(pn, acts);
+    return li;
+  }
+  function cBtn(text, act, id, name, warn) {
+    const b = el('button', warn ? 'oact kick' : 'oact', text);
+    b.type = 'button';
+    b.dataset.act = act;
+    b.dataset.id = id;
+    b.dataset.name = name;
+    return b;
+  }
+  function renderContacts() {
+    $('cReqBox').hidden = !contacts.incoming.length;
+    $('cReqs').replaceChildren(...contacts.incoming.map((q) => cRow(q.name, 'wants to add you',
+      [cBtn('Accept', 'accept', q.id, q.name), cBtn('Decline', 'decline', q.id, q.name, true)])));
+    // the owner's list holds every account; Remove only where both accepted (pair), there is nothing to remove otherwise
+    $('cList').replaceChildren(...contacts.contacts.map((c) => (c.pair === false ? cRow(c.name, T.cNotPair, [])
+      : cRow(c.name, '', [cBtn('Remove', 'remove', c.id, c.name, true)]))));
+    $('cOwnerNote').hidden = login !== 'owner';
+    $('cEmpty').hidden = contacts.contacts.length > 0;
+    $('cWaitBox').hidden = !contacts.outgoing.length;
+    $('cWait').replaceChildren(...contacts.outgoing.map((o) => cRow(o.name, '', [cBtn('Cancel', 'cancel', o.rid, o.name)])));
+  }
+  function showContacts() {
+    if (!login || room) return;
+    $('acctMenu').hidden = true;
+    $('acctBtn').setAttribute('aria-expanded', 'false');
+    showCard('contacts');
+    msg('cMsg', '');
+    renderContacts();
+    loadContacts();
+  }
+  $('contactsBtn').addEventListener('click', showContacts);
+  $('cBack').addEventListener('click', () => showCard('join'));
+  $('contacts').addEventListener('click', async (ev) => {
+    const b = ev.target.closest('button[data-act]');
+    if (!b) return;
+    const { act, id, name } = b.dataset;
+    if (act === 'remove' && !window.confirm(T.cAskRemove.replace('%s', name))) return;
+    b.disabled = true;
+    try {
+      const [r, j] = await acctPost(act === 'cancel' ? { contacts: 'cancel', rid: id } : { contacts: act, id });
+      if (!login) return;   // logged out meanwhile
+      const ok = { accept: T.cAccepted, remove: T.cRemoved }[act] || '';
+      msg('cMsg', r.ok ? ok.replace('%s', name)
+        : r.status === 409 && j.error === 'full' ? T.cFull : r.status === 404 ? T.cGone : r.status === 429 ? T.limited : T.server, !r.ok);
+    } catch (_) {
+      msg('cMsg', T.network, true);
+    }
+    b.disabled = false;
+    loadContacts();
+  });
+  $('cAddForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = $('cAddName').value.trim();
+    if (!name || name.length > 32) { msg('cMsg', T.badName, true); $('cAddName').focus(); return; }
+    $('cAddBtn').disabled = true;
+    try {
+      const [r, j] = await acctPost({ contacts: 'add', name });
+      if (!login) return;
+      if (r.ok) {
+        $('cAddName').value = '';
+        msg('cMsg', (j.state === 'connected' ? T.cConnected : T.cSent).replace('%s', name));
+      } else {
+        msg('cMsg', r.status === 409 ? ({ self: T.cSelf, already: T.cAlready, full: T.cFull }[j.error] || T.server)
+          : r.status === 400 ? T.badName : r.status === 429 ? T.limited : T.server, true);
+      }
+    } catch (_) {
+      msg('cMsg', T.network, true);
+    } finally {
+      $('cAddBtn').disabled = false;
+    }
+    loadContacts();
+  });
+
+  // ------------------------------------------------------------ calling into the room (CALLS.md)
+  // In a room, as an account: "Call into this room" lists your contacts with tick boxes (those already in
+  // the room are "here"), Call rings them, and a line per person follows the call (join.php "call state"
+  // every 2 s while any rings). Leaving the room hangs up what still rings.
+  const CALL_TEXT = { ringing: 'Ringing…', answering: 'Answering…', answered: 'Joined', declined: 'Declined', missed: 'No answer',
+    cancelled: 'Hung up', gone: 'Over', here: 'Already in this room', not_contact: 'Not in your contacts' };
+  const liveCall = (c) => c.state === 'ringing' || c.state === 'answering';
+  let callTimer = null;
+  let callFade = null;
+  let pickSig = '';
+  function callsInRoom() {   // just connected
+    $('callBox').hidden = !acctBody();
+    callPickClose();
+    renderCallOut();
+    msg('callMsg', '');
+    ringSoundSync();   // a ring sounds differently in a room
+  }
+  function callsLeftRoom() {   // just left (or was disconnected)
+    callPickClose();
+    hangUp(true);
+    outCalls.clear();
+    clearTimeout(callTimer);
+    callTimer = null;
+    renderCallOut();
+    $('callBox').hidden = true;
+    msg('callMsg', '');
+    ringSoundSync();
+  }
+  function roomPersons() {   // the accounts in this room now (LiveKit's participant attribute "person", from join.php)
+    const s = new Set();
+    if (!room) return s;
+    for (const p of [room.localParticipant, ...room.remoteParticipants.values()]) {
+      const id = (p.attributes || {}).person;
+      if (id) s.add(id);
+    }
+    return s;
+  }
+  const nameOf = (id) => (contacts.contacts.find((c) => c.id === id) || {}).name || '';
+  function renderCallPick() {
+    const here = roomPersons();
+    const sig = JSON.stringify([contacts.contacts.map((c) => [c.id, c.name]), [...here].sort()]);
+    if (sig !== pickSig) {   // rebuilt only when someone came, went or the contacts changed; ticks stay
+      pickSig = sig;
+      const ticked = new Set([...$('callList').querySelectorAll('input:checked')].map((i) => i.value));
+      $('callList').replaceChildren(...contacts.contacts.map((c) => {
+        const isHere = here.has(c.id);
+        const li = el('li', isHere ? 'callc here' : 'callc');
+        const lab = el('label', 'cpick');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = c.id;
+        box.disabled = isHere;
+        box.checked = !isHere && ticked.has(c.id);
+        lab.append(box, el('span', 'cname', c.name));
+        if (isHere) lab.append(el('span', 'chere', 'here'));
+        li.append(lab);
+        return li;
+      }));
+    }
+    $('callNone').hidden = contacts.contacts.length > 0;
+    $('callHint').hidden = !contacts.contacts.length;
+    callGoState();
+  }
+  function callGoState() {
+    const n = $('callList').querySelectorAll('input:checked').length;
+    $('callGo').disabled = n === 0;
+    $('callGo').textContent = n > 1 ? `Call ${n}` : 'Call';
+  }
+  $('callList').addEventListener('change', callGoState);
+  function callPickClose() {
+    $('callPick').hidden = true;
+    $('callOpen').setAttribute('aria-expanded', 'false');
+  }
+  $('callOpen').addEventListener('click', async () => {
+    if (!$('callPick').hidden) { callPickClose(); return; }
+    $('callPick').hidden = false;
+    $('callOpen').setAttribute('aria-expanded', 'true');
+    msg('callMsg', '');
+    pickSig = '';
+    renderCallPick();
+    if (!await loadContacts() && !contacts.contacts.length && acctBody()) msg('callMsg', T.network, true);
+  });
+  $('callClose').addEventListener('click', callPickClose);
+  $('callGo').addEventListener('click', async () => {
+    const to = [...$('callList').querySelectorAll('input:checked')].map((i) => i.value).slice(0, 11);
+    if (!to.length || !room || !current) return;
+    $('callGo').disabled = true;
+    msg('callMsg', '');
+    try {
+      const [r, j] = await acctPost({ call: 'ring', room: current.id, to });
+      if (!r.ok) {
+        if (r.status !== 401) {
+          msg('callMsg', r.status === 409 ? T.full : r.status === 429 ? T.callsTooMany : r.status === 404 ? T.roomGone
+            : r.status === 403 ? T.callNotIn : r.status === 503 ? T.callBusy : T.server, true);
+        }
+        callGoState();
+        return;
+      }
+      const now = Date.now();
+      for (const c of j.calls || []) {
+        outCalls.set(c.id || `to-${c.to}`, { id: c.id || null, to: c.to, name: c.name || nameOf(c.to), state: c.state, end: liveCall(c) ? 0 : now });
+      }
+      for (const b of $('callList').querySelectorAll('input:checked')) b.checked = false;
+      callPickClose();
+      renderCallOut();
+      callPoll();
+    } catch (_) {
+      msg('callMsg', T.network, true);
+      callGoState();
+    }
+  });
+  function callPoll() {
+    clearTimeout(callTimer);
+    callTimer = null;
+    const ids = [...outCalls.values()].filter((c) => c.id && liveCall(c)).map((c) => c.id);
+    if (!ids.length || !room) return;
+    callTimer = setTimeout(async () => {
+      callTimer = null;
+      try {
+        const [r, j] = await acctPost({ call: 'state', ids });
+        if (r.ok) {
+          for (const s of j.calls || []) {
+            const c = outCalls.get(s.id);
+            if (c && c.state !== s.state) { c.state = s.state; if (!liveCall(c)) c.end = Date.now(); }
+          }
+        }
+      } catch (_) { /* the next round */ }
+      if (!room) return;
+      renderCallOut();
+      callPoll();
+    }, 2000);
+  }
+  function renderCallOut() {
+    const now = Date.now();
+    for (const [k, c] of outCalls) if (!liveCall(c) && c.end && now - c.end > 60000) outCalls.delete(k);   // over a minute ago: gone
+    const list = [...outCalls.values()];
+    $('callOut').hidden = !list.length;
+    $('callOut').replaceChildren(...list.map((c) => {
+      const li = el('li', `cout ${c.state}`);
+      li.append(el('span', 'cname', c.name || '…'), el('span', 'cstate', CALL_TEXT[c.state] || c.state));
+      return li;
+    }));
+    $('callHang').hidden = !list.some(liveCall);
+    clearTimeout(callFade);
+    callFade = list.length && !list.some(liveCall) ? setTimeout(renderCallOut, 61000) : null;
+  }
+  async function hangUp(quiet) {   // the calls still ringing from here stop
+    const live = [...outCalls.values()].filter((c) => c.id && liveCall(c));
+    await Promise.all(live.map(async (c) => {
+      try {
+        const [r, j] = await acctPost({ call: 'cancel', id: c.id });
+        c.state = r.ok && j.state ? j.state : 'cancelled';
+      } catch (_) { c.state = 'cancelled'; }
+      c.end = Date.now();
+    }));
+    if (!quiet) { renderCallOut(); callPoll(); }
+  }
+  $('callHang').addEventListener('click', () => hangUp(false));
+
+  // ------------------------------------------------------------ calls to you (CALLS.md)
+  // A ring: "<name> is calling you · <room>" with Answer and Decline, and the ring sound for up to 30 s (its
+  // "until"). It reaches the page over the join stream while it is open (below), from the service worker when
+  // a push arrives (sw.js), or from join.php "call incoming" (opened from a ring's note, or a look when the
+  // page comes back into view). Over elsewhere (answered or declined on another device): gone without a
+  // word; missed, or hung up by the caller: "Missed call from <name>".
+  const ringDone = new Map();   // call id -> when it ended here: a late or replayed ring for it stays away
+  const ICON_PHONE = 'M6.62 10.79a15.05 15.05 0 0 0 6.59 6.59l2.2-2.2a1 1 0 0 1 1.02-.24c1.12.37 2.33.57 3.57.57a1 1 0 0 1 1 1V20a1 1 0 0 1-1 1A17 17 0 0 1 3 4a1 1 0 0 1 1-1h3.5a1 1 0 0 1 1 1c0 1.25.2 2.45.57 3.57a1 1 0 0 1-.25 1.02l-2.2 2.2Z';
+  function phoneIcon(cls) {
+    const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    s.setAttribute('viewBox', '0 0 24 24');
+    s.setAttribute('class', cls);
+    s.setAttribute('aria-hidden', 'true');
+    const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    p.setAttribute('d', ICON_PHONE);
+    s.append(p);
+    return s;
+  }
+  function ringShow(d) {   // d: a stream or push ring {call, from: name, ...}, or an "incoming" one {id, name, ...}
+    const id = String((d && (d.call || d.id)) || '');
+    if (!/^[A-Za-z0-9_-]{8,40}$/.test(id) || !acctBody() || !callsOn() || rings.has(id) || ringDone.has(id)) return;
+    if (d.state && d.state !== 'ringing') return;   // picked up already (an encrypted room's password is being typed)
+    const until = Number(d.until) || 0;
+    if (until * 1000 < Date.now() - 2000) return;   // over by its own clock
+    const rg = { id, name: String(d.name !== undefined ? d.name : d.from || ''), room: String(d.room || ''),
+      e2ee: d.e2ee === true || d.e2ee === 1 || d.e2ee === '1', until, el: null, timer: null, busy: false, picked: false, salt: null };
+    rings.set(id, rg);
+    // drawn a moment later: a stream that connects replays the last 40 s, a ring and its end arrive together then
+    rg.timer = setTimeout(() => ringDraw(rg), 250);
+  }
+  function ringDraw(rg) {
+    if (rings.get(rg.id) !== rg || rg.el) return;
+    clearTimeout(rg.timer);
+    const box = el('div', 'ring');
+    box.dataset.id = rg.id;
+    const head = el('div', 'ring-head');
+    const txt = el('div', 'ring-txt');
+    txt.append(el('strong', '', rg.name || 'Someone'), document.createTextNode(' is calling you'));
+    if (rg.room) txt.append(el('span', 'ring-room', rg.room + (rg.e2ee ? ' · encrypted' : '')));
+    head.append(phoneIcon('ring-ico'), txt);
+    const acts = el('div', 'ring-acts');
+    const no = el('button', 'ctl danger', 'Decline');
+    no.type = 'button';
+    const yes = el('button', 'primary', 'Answer');
+    yes.type = 'button';
+    acts.append(no, yes);
+    const form = el('form', 'ring-pw');
+    form.hidden = true;
+    form.noValidate = true;
+    const pw = document.createElement('input');
+    pw.type = 'password';
+    pw.autocomplete = 'off';
+    pw.id = `ringpw-${rg.id}`;
+    const lab = el('label', '', 'This room is end-to-end encrypted. Its password:');
+    lab.htmlFor = pw.id;
+    const go = el('button', 'primary', 'Join');
+    go.type = 'submit';
+    const back = el('button', 'linkbtn', 'Decline');
+    back.type = 'button';
+    form.append(lab, pw, go, back);
+    const m = el('p', 'msg');
+    box.append(head, acts, form, m);
+    Object.assign(rg, { el: box, acts, form, pw, msgEl: m });
+    no.addEventListener('click', () => ringDecline(rg.id));
+    back.addEventListener('click', () => ringDecline(rg.id));
+    yes.addEventListener('click', () => ringAnswer(rg.id));
+    form.addEventListener('submit', (ev) => { ev.preventDefault(); ringUnlock(rg.id); });
+    $('rings').prepend(box);
+    rg.timer = setTimeout(() => ringGone(rg.id, 'missed'), Math.max(0, rg.until * 1000 - Date.now()) + 4000);   // the server's own word comes first
+    ringSoundSync();
+    ringWatch();
+    if (pageSeen()) ringNoteClose(rg.id);   // seen here: the system's note can go
+  }
+  function ringSay(rg, text, isErr) {
+    if (!rg.msgEl) return;
+    rg.msgEl.textContent = text || '';
+    rg.msgEl.classList.toggle('err', !!isErr);
+  }
+  function ringGone(id, why) {   // why: missed, cancelled (a missed call), answered, declined, '' (just gone)
+    ringDone.set(id, Date.now());
+    for (const [k, t] of ringDone) if (Date.now() - t > 180000) ringDone.delete(k);
+    const rg = rings.get(id);
+    if (!rg) return;
+    clearTimeout(rg.timer);
+    rings.delete(id);
+    if (rg.el) rg.el.remove();
+    if ((why === 'missed' || why === 'cancelled') && rg.el && !rg.picked) missedShow(rg);
+    if (why === 'answered' || why === 'declined' || pageSeen()) ringNoteClose(id);
+    ringSoundSync();
+  }
+  function ringOver(d) {   // a call_end from the stream or a push
+    const id = String((d && d.call) || '');
+    const rg = rings.get(id);
+    if (rg && (rg.busy || rg.salt) && d.why === 'answered') return;   // our own answer, on its way
+    ringGone(id, String(d.why || ''));
+  }
+  function missedShow(rg) {
+    const box = el('div', 'ring missed');
+    const txt = el('div', 'ring-txt');
+    txt.append(document.createTextNode('Missed call from '), el('strong', '', rg.name || 'someone'));
+    if (rg.room) txt.append(el('span', 'ring-room', rg.room));
+    const x = el('button', 'ring-x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', () => box.remove());
+    box.append(phoneIcon('ring-ico missed'), txt, x);
+    $('rings').append(box);
+  }
+  // on screen and in front (as sw.js inFront): then this page shows a call, and the system's note can go
+  const pageSeen = () => document.visibilityState === 'visible' && document.hasFocus();
+  function ringNoteClose(id) {   // the system's note for this ring (sw.js), when this page has taken over
+    if (!('serviceWorker' in navigator)) return;
+    navigator.serviceWorker.getRegistration().then((reg) => (reg ? reg.getNotifications({ tag: `voice-room-call-${id}` }) : []))
+      .then((ns) => ns.forEach((n) => n.close())).catch(() => {});
+  }
+  function audioInClick() {   // as the Join button: made in a click, or browsers may keep it silent
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!actx && AC) { try { actx = new AC(); } catch (_) { actx = null; } }
+    if (actx && actx.state === 'suspended') actx.resume().catch(() => {});
+    if (ns === 'strong') nsContext();
+  }
+  async function ringDecline(id) {
+    const rg = rings.get(id);
+    if (rg) rg.picked = true;
+    ringGone(id, 'declined');
+    try { await acctPost({ call: 'decline', id }); } catch (_) { /* it stops ringing after 30 s anyway */ }
+  }
+  async function ringAnswer(id, auth, key) {
+    const rg = rings.get(id);
+    if (!rg || rg.busy) return;
+    if (!rg.el) ringDraw(rg);
+    if (!LK) { ringSay(rg, T.sdkMissing, true); return; }
+    if (rg.e2ee && !(LK.isE2EESupported && LK.isE2EESupported())) { ringSay(rg, T.noE2ee, true); return; }
+    audioInClick();
+    rg.busy = true;
+    rg.picked = true;
+    ringSoundSync();
+    ringSay(rg, auth ? T.unlocking : T.checking);
+    let r;
+    let j;
+    try {
+      const body = { call: 'answer', id, device };
+      if (auth) body.auth = auth;
+      [r, j] = await acctPost(body);
+    } catch (_) {
+      rg.busy = false;
+      ringSay(rg, T.network, true);
+      ringSoundSync();
+      return;
+    }
+    if (r.ok) {   // the same reply as a join, for that room
+      ringGone(id, 'answered');
+      if (j.grant) store.set('voice.grant', j.grant);
+      if (j.vapid) store.set('voice.vapid', j.vapid);
+      if (room) await leaveForCall();
+      msg('joinMsg', '');
+      busy(true);
+      await enter(j, key || null);
+      return;
+    }
+    rg.busy = false;
+    if (r.status === 401 && j.error === 'auth' && j.salt) {   // an encrypted room: its password, then answer again
+      rg.salt = String(j.salt);
+      rg.iter = Number(j.iter) || privIter;
+      rg.acts.hidden = true;
+      rg.form.hidden = false;
+      clearTimeout(rg.timer);
+      rg.timer = setTimeout(() => ringGone(id, ''), 125000);   // the server holds it for 2 minutes
+      ringSay(rg, '');
+      ringSoundSync();
+      setTimeout(() => rg.pw.focus(), 0);
+      return;
+    }
+    if (r.status === 401 && j.error === 'auth') { ringSay(rg, T.wrongPw, true); rg.pw.select(); return; }
+    if (r.status === 401) { ringGone(id, ''); return; }   // logged out (acctPost said so)
+    if (r.status === 409 && j.error === 'over') {
+      ringSay(rg, T.callOver, true);
+      clearTimeout(rg.timer);
+      rg.timer = setTimeout(() => ringGone(id, ''), 2500);
+      return;
+    }
+    ringSay(rg, r.status === 409 ? T.full : r.status === 404 ? T.roomGone : r.status === 429 ? T.limited : T.server, true);
+    ringSoundSync();
+  }
+  async function ringUnlock(id) {   // an encrypted room's password -> its proof and key, as for joining it
+    const rg = rings.get(id);
+    if (!rg || rg.busy || !rg.salt) return;
+    const pw = rg.pw.value;
+    if (!pw) { rg.pw.focus(); return; }
+    audioInClick();
+    ringSay(rg, T.unlocking);
+    let d;
+    try { d = await derive(pw, rg.salt, rg.iter); } catch (_) { ringSay(rg, T.server, true); return; }
+    await ringAnswer(id, d.auth, d.key);
+  }
+  async function leaveForCall() {   // answering while in another room: that one first (CALLS.md)
+    const r = room;
+    if (!r) return;
+    try { await r.disconnect(); } catch (_) { /* left() runs anyway */ }
+    if (room === r) left(r, (LK.DisconnectReason || {}).CLIENT_INITIATED);
+  }
+  // join.php's list of calls ringing for you: new ones ring (add), the ones it no longer lists stop
+  let ringWatchTimer = null;
+  function ringWatch() {   // while a ring is up: a look every 4 s, for when the stream is not there
+    if (ringWatchTimer || !rings.size) return;
+    ringWatchTimer = setTimeout(async () => {
+      ringWatchTimer = null;
+      if (!rings.size) return;
+      await checkIncoming(false);
+      ringWatch();
+    }, 4000);
+  }
+  async function checkIncoming(add) {
+    if (!acctBody()) return;
+    let list;
+    try {
+      const [r, j] = await acctPost({ call: 'incoming' });
+      if (!r.ok || !Array.isArray(j.calls)) return;
+      list = j.calls;
+    } catch (_) { return; }
+    const listed = new Map(list.map((c) => [String(c.id), c]));
+    for (const [id, rg] of rings) {
+      const c = listed.get(id);
+      if (rg.busy || rg.salt) continue;   // being answered here
+      if (!c) ringGone(id, Date.now() > rg.until * 1000 ? 'missed' : '');   // over: answered or declined elsewhere, or missed
+      else if (c.state !== 'ringing') ringGone(id, '');   // picked up on another device
+    }
+    if (add && callsOn()) for (const c of list) ringShow(c);
+  }
+  let lastLook = 0;
+  document.addEventListener('visibilitychange', () => {   // back in view: what rings now (the stream may have been asleep)
+    if (document.visibilityState !== 'visible' || !acctBody() || !callsOn() || Date.now() - lastLook < 10000) return;
+    lastLook = Date.now();
+    checkIncoming(true);
+    if (!es && !esTimer) streamSync();
+  });
+
+  // The ring sound (sounds/ring.wav, the same in all apps). Outside a room it loops as long as a call rings.
+  // In a room the microphone would carry it to the others: there it sounds once every 7 s, like a call
+  // waiting, through the page's AudioContext, and the microphone sends silence while it plays (sfxGate).
+  const RING_URL = 'ring.wav?v=1';
+  let ringEl = null;
+  let ringBuf = null;
+  let ringBufLoading = false;
+  let ringRoomTimer = null;
+  function ringSoundSync() {
+    const want = [...rings.values()].some((rg) => rg.el && !rg.busy && !rg.salt);
+    const inRoom = !!(room && actx);
+    if ((!want || inRoom) && ringEl && !ringEl.paused) { ringEl.pause(); ringEl.currentTime = 0; }
+    if (!want || !inRoom) { clearInterval(ringRoomTimer); ringRoomTimer = null; }
+    if (!want) return;
+    if (inRoom) {
+      if (!ringRoomTimer) { ringRoomTimer = setInterval(ringOnce, 7000); ringOnce(); }
+      return;
+    }
+    if (!ringEl) { ringEl = new Audio(RING_URL); ringEl.loop = true; }
+    ringEl.volume = 0.9;
+    if (ringEl.paused) {
+      ringEl.play().catch(() => {   // no click on this page yet: the browser holds the sound back until one
+        document.addEventListener('pointerdown', () => ringSoundSync(), { once: true });
+      });
+    }
+  }
+  function ringOnce() {
+    if (!actx || !ringRoomTimer) return;
+    if (!ringBuf) {
+      if (ringBufLoading) return;
+      ringBufLoading = true;
+      fetch(RING_URL).then((r) => r.arrayBuffer()).then((b) => new Promise((ok, no) => actx.decodeAudioData(b, ok, no)))
+        .then((buf) => { ringBuf = buf; ringOnce(); }).catch(() => {}).then(() => { ringBufLoading = false; });
+      return;
+    }
+    if (actx.state === 'suspended') actx.resume().catch(() => {});
+    const src = actx.createBufferSource();
+    src.buffer = ringBuf;
+    const g = actx.createGain();
+    g.gain.value = 0.5 * Math.min(1, volume / VOL_NORMAL);   // follows the volume row, like the plop
+    src.connect(g).connect(actx.destination);
+    if (g.gain.value > 0) sfxGate(ringBuf.duration + (actx.outputLatency || actx.baseLatency || 0) + 0.3);
+    src.start();
+    ringPlays++;
+  }
+  let ringPlays = 0;
+  // bench check, read only: does it ring, and how (loop outside a room, once every 7 s in one)
+  window.voiceRoomRingState = () => ({ loop: !!(ringEl && !ringEl.paused), inRoom: !!ringRoomTimer, plays: ringPlays, rings: rings.size });
+
+  // ------------------------------------------------------------ the join stream (CALLS.md)
+  // While an account is logged in here with calls on, the page keeps wss-front.mjs's /events open (it lets
+  // only this site's page read it): rings, their end, contact requests, the instant they happen, also with no
+  // notification permission and in the Windows app. Its proof is the account's own ("listen", join.php),
+  // kept as long as the login is. The browser's own reconnect is never used (it would send Last-Event-ID):
+  // after an error a fresh one, a little later.
+  const STREAM = ((document.querySelector('meta[name="vr-stream"]') || {}).content) || '';
+  let es = null;
+  let esTimer = null;
+  let esFails = 0;
+  let esOpening = false;
+  let listenAsk = null;   // one question at a time (the stream and the subscription may both want it at the start)
+  async function listenGrant(fresh) {
+    if (!acctBody()) return null;
+    const s = store.get('voice.login') ? store : session;
+    const have = s.get('voice.listen');
+    if (have && !fresh && grantDays(have) < 20) return have;
+    if (listenAsk) return listenAsk;
+    listenAsk = (async () => {
+      try {
+        const [r, j] = await acctPost({ listen: true, device });
+        if (!r.ok || !j.grant) return null;
+        s.set('voice.listen', j.grant);
+        if (j.vapid) store.set('voice.vapid', j.vapid);
+        return j.grant;
+      } catch (_) { return null; }
+    })();
+    try { return await listenAsk; } finally { listenAsk = null; }
+  }
+  function streamSync() {
+    const want = !!(STREAM && acctBody() && callsOn() && typeof EventSource === 'function');
+    if (!want) { streamClose(); return; }
+    if (es || esTimer || esOpening) return;
+    streamOpen();
+  }
+  function streamClose() {
+    clearTimeout(esTimer);
+    esTimer = null;
+    if (es) { es.close(); es = null; }
+  }
+  function streamRetry() {
+    clearTimeout(esTimer);
+    esTimer = setTimeout(() => { esTimer = null; streamSync(); }, Math.min(60, 5 * Math.max(1, esFails)) * 1000);
+  }
+  async function streamOpen() {
+    esOpening = true;
+    const who = login;
+    const g = await listenGrant(esFails >= 3);   // several failures in a row: a fresh proof
+    esOpening = false;
+    if (who !== login || es || !acctBody() || !callsOn()) { streamSync(); return; }
+    if (!g) { esFails++; streamRetry(); return; }
+    const s = new EventSource(`${STREAM}?g=${encodeURIComponent(g)}`);
+    es = s;
+    const data = (e) => { try { return JSON.parse(e.data); } catch (_) { return null; } };
+    s.addEventListener('call', (e) => { const d = data(e); if (d) ringShow(d); });
+    s.addEventListener('call_end', (e) => { const d = data(e); if (d) ringOver(d); });
+    s.addEventListener('contact', () => { loadContacts(); });
+    s.onopen = () => { esFails = 0; };
+    s.onerror = () => {
+      if (es !== s) return;
+      s.close();
+      es = null;
+      esFails++;
+      streamRetry();
+    };
+  }
+
+  // ------------------------------------------------------------ the service worker's part (sw.js)
+  // A push that arrives while the page is open is handed to it too: rings ring here, their end ends them.
+  // A click in a ring's note: show the ring here, answer it or decline it. For a Decline with no page open,
+  // sw.js finds the account in IndexedDB ("voice-room", only while the login is remembered on this device).
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', (e) => {
+      const m = e.data || {};
+      if (m.type === 'vr-call' && m.d) ringShow(m.d);
+      else if (m.type === 'vr-call-end' && m.d) ringOver(m.d);
+      else if (m.type === 'vr-contact') loadContacts();
+      else if (m.type === 'vr-call-action') callAction(String(m.call || ''), String(m.act || 'open'));
+      else if (m.type === 'vr-show' && m.what === 'contacts') showContacts();
+    });
+  }
+  function idbAcct() {
+    const a = login && store.get('voice.login') ? acctBody() : null;   // a login only for this session stays out
+    try {
+      const rq = indexedDB.open('voice-room', 1);
+      rq.onupgradeneeded = () => rq.result.createObjectStore('kv');
+      rq.onsuccess = () => {
+        const db = rq.result;
+        try {
+          const tx = db.transaction('kv', 'readwrite');
+          if (a) tx.objectStore('kv').put(a, 'acct'); else tx.objectStore('kv').delete('acct');
+          tx.oncomplete = () => db.close();
+          tx.onerror = () => db.close();
+        } catch (_) { db.close(); }
+      };
+    } catch (_) { /* no IndexedDB here: Decline in a note opens the page instead */ }
+  }
+  async function callAction(id, act) {
+    if (!id || !acctBody()) return;
+    if (!rings.has(id)) await checkIncoming(true);
+    const rg = rings.get(id);
+    if (!rg) { if (act !== 'decline') msg(room ? 'roomMsg' : 'joinMsg', T.callOver); return; }
+    if (!rg.el) ringDraw(rg);
+    if (act === 'decline') ringDecline(id);
+    else if (act === 'answer') ringAnswer(id);
+  }
+  // A ring's note opened this page: #call=<id>[&act=answer|decline]; a contact request's: #show=contacts.
+  // Not logged in, it waits for the owner check (owner.php) before it says so: the owner may be the one.
+  let ownerKnown = false;
+  function takeCallFromHash() {
+    const h = location.hash.replace(/^#/, '');
+    const c = /(?:^|&)call=([A-Za-z0-9_-]{8,40})(?:&act=(answer|decline))?(?:&|$)/.exec(h);
+    const show = /(?:^|&)show=contacts(?:&|$)/.test(h);
+    if (!c && !show) return;
+    if (!login && !ownerKnown) return;
+    history.replaceState(null, '', location.pathname + location.search);
+    if (!login) { if (!room) msg('joinMsg', T.callLogin); return; }
+    if (show) { showContacts(); return; }
+    callAction(c[1], c[2] || 'open');
+  }
+  window.addEventListener('hashchange', takeCallFromHash);
+
+  // Logged in as someone else, or out: the old account's calls stop here (its rings, its stream, its
+  // subscription's calls), the new one's start.
+  function callsLoginChanged(before, oldListen) {
+    streamClose();
+    esFails = 0;
+    for (const id of [...rings.keys()]) ringGone(id, '');
+    contacts = { contacts: [], incoming: [], outgoing: [] };
+    renderContacts();
+    renderContactsBadge();
+    $('callBox').hidden = !(room && acctBody());
+    if (!acctBody()) callPickClose();
+    idbAcct();
+    pushSync(before ? oldListen : null).then(renderNotify);
+    callsStart();
+  }
+  function callsStart() {   // as logged in now: the stream, what rings already, requests in the address book
+    streamSync();
+    renderCallsRow();
+    if (!acctBody()) return;
+    if (callsOn()) checkIncoming(true);
+    loadContacts();
+    takeCallFromHash();
+  }
+
   renderNotify();   // the switch under the join card from the start
+  idbAcct();
+  callsStart();
+  pushSync();
 })();
