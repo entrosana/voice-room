@@ -89,10 +89,15 @@ object Updater {
             val j = JSONObject(r.body?.string() ?: error("empty version.json"))
             val apk = j.optString("apk", "VoiceRoom.apk")
             require(Regex("^[A-Za-z0-9._-]+\\.apk$").matches(apk)) { "bad apk name" }
-            Remote(j.getLong("versionCode"), j.getString("versionName"), apk,
-                j.getString("sha256").lowercase(), j.optLong("size", -1))
+            val name = j.getString("versionName")
+            require(versionLike(name)) { "bad version name" } // the card shows it: a version, never a message
+            Remote(j.getLong("versionCode"), name, apk, j.getString("sha256").lowercase(), j.optLong("size", -1))
         }
     }
+
+    /** A version's name as publish.sh writes it ("2.18", "2.18-onetap1"). The update card shows the name from
+     *  version.json, so whoever could change that file must not be able to put a message of their own there. */
+    internal fun versionLike(name: String): Boolean = Regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$").matches(name)
 
     // ------------------------------------------------------------ what can go wrong
 
@@ -169,6 +174,9 @@ object Updater {
     /** Room left over for Android's own copy and what it unpacks, beyond twice the file. */
     private const val SPARE = 16L * 1024 * 1024
 
+    /** Where version.json names no size, a download still ends somewhere: ten times today's APK. */
+    internal const val MOST = 200L * 1024 * 1024
+
     /** Downloads into the app's cache and checks what arrived. [progress] gets 0..100, not on the main thread. */
     suspend fun download(ctx: Context, rem: Remote, progress: (Int) -> Unit): File = withContext(Dispatchers.IO) {
         val out = File(ctx.cacheDir, "update.apk")
@@ -198,11 +206,16 @@ object Updater {
     /**
      * Copies [inp] to [out] and checks it against version.json: the size (where it names one; [length] is
      * what the server announced, -1 = not said) and the SHA-256. A file that is not the published one is
-     * deleted. [alive] is called between the pieces and throws when the download is called off.
+     * deleted, and no more than the named size is ever written ([most] where none is named). [alive] is
+     * called between the pieces and throws when the download is called off.
      */
-    internal fun fetch(inp: InputStream, out: File, rem: Remote, length: Long, alive: () -> Unit, progress: (Int) -> Unit) {
+    internal fun fetch(
+        inp: InputStream, out: File, rem: Remote, length: Long, alive: () -> Unit, progress: (Int) -> Unit, most: Long = MOST,
+    ) {
         if (rem.size > 0 && length >= 0 && length != rem.size) throw damaged() // another file than version.json describes
+        if (length > most) throw damaged() // far larger than this app could be
         val total = if (rem.size > 0) rem.size else length
+        val end = if (rem.size > 0) rem.size else most
         val md = MessageDigest.getInstance("SHA-256")
         var done = 0L
         var last = -1
@@ -214,7 +227,7 @@ object Updater {
                     val n = i.read(buf)
                     if (n < 0) break
                     done += n
-                    if (rem.size > 0 && done > rem.size) break // longer than the published file: not ours, stop here
+                    if (done > end) break // longer than the published file (or than any file of ours): stop here
                     o.write(buf, 0, n)
                     md.update(buf, 0, n)
                     if (total > 0) {
@@ -228,7 +241,7 @@ object Updater {
             }
         }
         val sha = md.digest().joinToString("") { "%02x".format(it) }
-        if ((rem.size > 0 && done != rem.size) || sha != rem.sha256) {
+        if ((rem.size > 0 && done != rem.size) || done > end || sha != rem.sha256) {
             out.delete()
             throw damaged()
         }

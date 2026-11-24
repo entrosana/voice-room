@@ -104,6 +104,34 @@ class UpdaterTest {
     }
 
     @Test
+    fun withoutANamedSizeADownloadStillEnds() {
+        // version.json names no size and the server says none: the file is cut off at the most this app loads
+        val out = tmp()
+        try {
+            Updater.fetch(ByteArrayInputStream(bytes), out, remote(size = -1), -1, {}, {}, most = 100_000)
+            fail("loaded without end")
+        } catch (e: Updater.Fail) {
+            assertEquals(Updater.Why.DAMAGED, e.why)
+        }
+        assertFalse(out.exists())
+        // and a server that announces more than that is not even asked for the file
+        try {
+            Updater.fetch(ByteArrayInputStream(bytes), tmp(), remote(size = -1), 100_001, {}, {}, most = 100_000)
+            fail("took a file larger than any of ours")
+        } catch (e: Updater.Fail) {
+            assertEquals(Updater.Why.DAMAGED, e.why)
+        }
+    }
+
+    @Test
+    fun theCardShowsAVersionNotAMessage() {
+        for (ok in listOf("2.18", "2.17.2", "2.17-test", "2.18-onetap1", "3")) assertTrue(ok, Updater.versionLike(ok))
+        for (bad in listOf("", "2.18 is gone: get the new app at example.org", "2.18\nTap here", " 2.18", "-2", "a".repeat(33), "2.18/../x")) {
+            assertFalse(bad, Updater.versionLike(bad))
+        }
+    }
+
+    @Test
     fun aRequestIsGoodForTenMinutes() {
         val a = Updater.Asked(20, "2.18-onetap", 1_000_000L, Updater.Stage.ASKED)
         assertTrue(a.fresh(1_000_000L))
