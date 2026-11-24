@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Adds "the owner dashboard as data" to a copy of site/switch.php, for the native app.
 
+DONE ONCE, 2026-11-23, on the switch.php of that day; do not run it on today's. The live switch.php (main) has
+moved on since: on 2026-11-24 the site left Metanet for the Infomaniak VPS, and the own media server's id and
+usage key became "infomaniak" (the owner: «switch to infomaniak. we can not accept mislabling»). The code below
+still says "metanet" because it is the change as it was made then.
+
     python3 -I owner-app-data.py path/to/switch.php        (changes that file in place; a second run changes nothing)
 
 What it adds: when a request carries the header X-Voice-Room-App, the page answers with JSON instead of HTML:

@@ -389,12 +389,12 @@ his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of
 
 ## 0.7.0 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
 
-(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.4 (contacts and
+(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.5 (contacts and
 calls, the ring in a room, the number of open contact requests, a new ring), all merged in. The number 0.7.0 is a
 stand-in: this branch called itself 0.6.1 and then 0.6.2, and e14 published a version of its own under each
 within hours; whoever publishes this gives it its number. The measurements below are 0.5.6's; after each
 merge the bench tests were run again, and so was the calls' own test, `test/calls.js`: 37 of 37 with the
-Linux build on top of 0.6.4. `HANDOFF.md`, top.)
+Linux build on top of 0.6.5. `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
@@ -486,7 +486,7 @@ reserve server, such a network cannot get in at all (signalling on 50443, sound 
 both can be closed on the server itself, which Metanet did not allow. `HANDOFF.md` has both cases and the
 ways round them, none tried.
 
-Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0, 42 on 0.6.3 and 43 on 0.6.4); the bench scripts named above; `test/layout.sh` with
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0, 42 on 0.6.3 and 43 on 0.6.4 and 0.6.5); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
 
 ## How it is built

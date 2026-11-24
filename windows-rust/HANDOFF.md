@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-24 (the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.4)
+# Voice Room native (Rust): handoff, 2026-11-24 (the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.5)
 
 > **Newest (cloud session, 2026-11-24): the five, stand-in number 0.7.0**, on the session's branch
 > `sygnif-agent/loving-cannon-jp5qxu` with draft pull request 3 against `native-rust`. The owner, asked what
@@ -8,26 +8,26 @@
 > entries, the keys for every window, the updater's wait and swap) are type-checked for Windows
 > (`test/wincheck.sh`, needs only `rustup target add x86_64-pc-windows-msvc`) and have never run.
 >
-> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.4,
-> five versions in one day (the entries below); all are merged in here (`native-rust` at ee53d29). This branch
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.5,
+> six versions in one day (the entries below); all are merged in here (`native-rust` at eea5acc). This branch
 > called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that number
 > within hours. One number is one build (the owner's rule), and a number one step ahead does not stay free.
 > So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in: **whoever
 > builds and publishes this on e14 gives it its number.** Every later release on `native-rust` conflicts here
 > in the version line of `Cargo.toml` and `Cargo.lock` (keep this branch's while it is the higher one) and is
-> merged in again; so far that line was the only conflict, three times.
+> merged in again; so far that line was the only conflict, four times.
 >
 > **What the merges touched.** Of 0.6.0: both ways into a room (the join card and an answered call) let a
 > download of an update go first; the icon has two kinds of notes (`Tray::note` for a call, `Tray::word` for
-> what "Check for updates" found). Of 0.6.1 to 0.6.4: nothing of the five had to change. After the merge of
-> 0.6.4, in the cloud session: it builds, `cargo test` 43 + 7, the Windows type-check, **`test/calls.js` 37 of
+> what "Check for updates" found). Of 0.6.1 to 0.6.5: nothing of the five had to change. After the merge of
+> 0.6.5, in the cloud session: it builds, `cargo test` 43 + 7, the Windows type-check, **`test/calls.js` 37 of
 > 37** with the Linux release build, and the bench tests of the five again (`keysrun.sh`, `blockedrun.sh`,
 > `outrun.sh`, `micrun.sh`, `whistlerun.sh`, `updaterun.sh` all pass; `ownring.sh` largest difference 0.009;
-> `rusttest.js` 28 of 28), against the page of `main` at 7d375d6 with the page's share merged in. For
+> `rusttest.js` 28 of 28), against the page of `main` at c88b7af with the page's share merged in. For
 > `calls.js` the bench's media server runs on the machine's own address (`LK_NODE_IP=<address>
 > test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`): the test's browser has
 > no microphone and then never reaches 127.0.0.1. Both need the virtual display (`source test/drive.sh;
-> xvfb`). Still e14's before this is published: the same tests with the EXE under Wine, as for 0.6.4.
+> xvfb`). Still e14's before this is published: the same tests with the EXE under Wine, as for 0.6.5.
 >
 > **`test/layout.sh` fails in one card, and not through this branch: the app and the page put the calls
 > switch in different places.** In "Name and password" the app (since 0.6.1) has "Calls ring on this computer"
@@ -39,15 +39,11 @@
 > e14's to change; `PARITY.md` line 6 is open in this one card until then. (This file said for an hour that
 > the difference would go away once `main` was pushed. It was pushed, and the difference is the placement.)
 >
-> **The owner dashboard's reserve block is empty since the server's rename, in every published version**
-> (seen on the bench against `main` at c88b7af, not changed here; it is `native-rust`'s). `main` renamed the
-> own media server from `metanet` to `infomaniak` (9f8c740, live 2026-11-24 23:28): the dashboard's data now
-> carries its figures as `usage.infomaniak`. The app still reads `usage.get("metanet")` (`ui/dash.rs`, "Usage
-> this month"), so that block shows the title "Metanet", "Server" and "Participant-minutes" without values,
-> and the old note "Hosting S, unlimited traffic, already paid. Audio over TCP.". The "Media server" card is
-> right (it takes names from the data). `rusttest.js` and `test/calls.js` pass all the same: neither looks at
-> that block. To close it: read `infomaniak` and fall back to `metanet`, the title and note as the owner page
-> has them now (`site/switch.php`).
+> **The owner dashboard and the server's rename** (for the record; closed by 0.6.5). `main` renamed the own
+> media server from `metanet` to `infomaniak` (9f8c740, live 2026-11-24 23:28), and with it the key of its
+> figures in the dashboard's data. Up to 0.6.4 the app read `usage.metanet`: from 23:28 until 0.6.5 was
+> published at 23:41, its block was headed "Metanet" and had no values (seen on the bench against `main` at
+> c88b7af). `rusttest.js` and `test/calls.js` passed all the same: neither looks at that block.
 >
 > **Seen in the merge, not changed** (it is 0.6.1's, and e14's to decide): the ring in a room keeps the
 > microphone silent only if it was open when the ring began. A microphone opened while the ring sounds is live
@@ -64,8 +60,8 @@
 >    to the cloud session or is fixed there; nothing else in the build changed.
 > 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it this
 >    version works as every version before (no updates from inside, the log says so in its first lines).
-> 3. **The checks as for 0.6.4** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
->    under Wine where 0.6.4 had them).
+> 3. **The checks as for 0.6.5** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
+>    under Wine where 0.6.5 had them).
 > 4. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
@@ -85,7 +81,7 @@
 > 5. **The page's share** is the branch `web-speaker-keys` (from `main`; on GitHub since 2026-11-24 on the
 >    owner's word, draft pull request 4 against `main`): the loudspeaker list and the keys M
 >    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (39 checks). Not live.
->    `main` up to 7d375d6 (Android 2.18.3, the page as live, the move to the new server) is merged into it
+>    `main` up to c88b7af (Android 2.18.3, the page as live, the move to the new server and its new name) is merged into it
 >    without a conflict; with it `bench/calls_test.js` passes its 95 checks.
 >    Until it is, the app has a loudspeaker row and keys the live page does not have.
 >    The same branch carries the **Android app's keys** (the owner, then: «Also for the android version»): M and
@@ -147,6 +143,17 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
+>   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
+>   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10
+>   with this EXE under Wine; the EXE carries the new note and not the old one): the own media server is called
+>   Infomaniak.** The owner: «switch to infomaniak. we can not accept mislabling» (via the owner seat; the site
+>   renamed it at 23:25, main 9f8c740: backend id and usage key "infomaniak"). The dashboard's block reads
+>   usage.infomaniak (usage.metanet only from an older site), heading "Infomaniak", note "Infomaniak VPS Lite in
+>   Switzerland (1 vCPU, 2 GB), paid by the year. Audio over UDP, TCP as fallback." (the page's words).
+>   Current-state paths to ~/voice-room (the repo folder since 23:20; ~/voice-metanet is a link to it); history
+>   lines keep naming Metanet where it was Metanet. The updater, written as 0.6.5, moved to 0.6.6 (git stash
+>   "native updater (written as 0.6.5, to become 0.6.6)").
 > - **0.6.4 (2026-11-24, PUBLISHED 23:07 on the owner's «Yes, publish»; EXE sha256 8b376e66764a57b9…5ab329,
 >   41520128 bytes; zip Bridge/from-sygnif/voiceroom-0.6.4-windows-x64.zip; gate: unit 34+34, rusttest 28, leak
 >   clean, calls 37 + 10 with this EXE under Wine. The first 0.6.4 build of 22:47, ea1d72cb…, had the badge

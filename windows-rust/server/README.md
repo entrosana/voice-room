@@ -106,7 +106,7 @@ Tested, in the cloud session, against copies of `main`'s files (f842140):
 2. **The security page** (`site/security.php`, the other session's file): it lists each app with version,
    file, size, SHA-256 and what the app does and keeps. The native app needs its section there before the link
    is shown. A proposal is below.
-3. **The page:** in the tree whose files are the live ones (`~/voice-metanet`), **never in a worktree of this
+3. **The page:** in the tree whose files are the live ones (`~/voice-room`; `~/voice-metanet` is a link to it), **never in a worktree of this
    branch**: this branch's own `site/` is `native-rust`'s, older than what is live, and the script changes
    those old files just as readily. Deploying them would take the live page back. First check that the three
    live files are that tree's (md5, as it was done for `switch.php`). Then, there, with the script from the
