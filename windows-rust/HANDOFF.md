@@ -59,25 +59,25 @@
 >    and the activity's new block was compiled against Android's own classes; the first real build is
 >    e14's, and no version number is set. The other four needed nothing on Android (pull request 4 says why).
 >
-> **Networks that block the room's ports** (work and school Wi-Fi that lets only 443 out): no app can get
-> through to the Metanet server from there, it has no port 443 to offer (`README.md` on `main`, "Limits").
+> **Networks that block the room's ports** (work and school Wi-Fi that lets only 443 out). **Corrected
+> 2026-11-24, after reading the security page's own words:** it calls the Metanet media server the reserve, so
+> the rooms normally run on LiveKit Cloud, and what this section said before (written as if the Metanet
+> server carried the rooms) was the wrong way round. As it stands, not looked at on the live site:
+> - **On LiveKit Cloud (the normal case):** such a network gets into the rooms. The page is on 443 and
+>   LiveKit Cloud is reached on 443, with its own relay for the sound. What it cannot reach is port 50443,
+>   the join stream: there go the call rings and join notes for open pages and for the Windows apps
+>   (Android has Firebase for them). Whether the page or this app rings a call some other way then, I did not
+>   check. A way to close it, not tried: the stream on 443, through Cloudflare's proxy (a free plan's origin
+>   rule may send a name on to port 50443; the certificate there must then carry that name) or through the
+>   site's own web server (the README found that it hands plain requests on to a local program and only
+>   drops WebSocket upgrades; a stream of events is a plain request, if the server in front does not hold it
+>   back).
+> - **While the site is switched to the reserve server:** such a network cannot get into rooms at all (ports
+>   50443 and 50742 only; `README.md` on `main`, "Limits"). Then the choices are the switch back to LiveKit
+>   Cloud, the reserve server on a small rented machine with 443 and UDP open, or Cloudflare's relay for the
+>   sound (1,000 GB a month free, credentials for 48 hours at most, so join.php would have to hand them out
+>   and all apps take them). None of it tried, none chosen.
 > In the app, only the wait changed: one try and the page's sentence after 15 s, where it was a minute.
-> What does get such a network in is the owner's choice, none of it made:
-> - **The site's switch to LiveKit Cloud**, there since 2026-11-08 (the dashboard; all rooms at once). It works
->   on 443. A single room kept there for mixed company is not built (join.php would hand out that room's
->   server instead of the site's).
-> - **The media server on a small rented machine** with 443 and UDP open, the README's "clean home": nothing
->   to change in any app (join.php hands out another address), sound over UDP instead of TCP, RED usable.
-> - **Cloudflare in the path, no new machine** (checked against Cloudflare's and LiveKit's documentation on
->   2026-11-24, nothing of it tried): signalling through Cloudflare's proxy on 443 (a free plan's origin rule
->   may send it on to port 50443; the certificate there must then carry the proxied name, because overriding
->   the name is not in the free plan), and the sound through Cloudflare's TURN relay on 443 (1,000 GB a month
->   free; it reaches the media server over UDP only, which works if Metanet's firewall lets in the answers to
->   what the media server sends out first, as the note in `livekit.yaml` expects and nobody has seen). Its
->   credentials last 48 hours at most, so join.php would have to hand them out and all three apps would have
->   to take them (the page's library replaces the server's list with the one it is given), or `livekit.yaml`
->   gets fresh ones every day with a restart. Cloudflare would then see who talks with whom, and every
->   join's token.
 
 
 > **Newer than the sections below (e14, 2026-11-23 evening).** The app is on the room page: "Get the app:

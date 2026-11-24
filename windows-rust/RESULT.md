@@ -461,18 +461,20 @@ the spectrum to fit the copy in at 24 kbit/s (12 instead of 20 kHz), and more at
 not judged by ear. Told to expect 5 % or 20 %, the result was the same within the spread of
 single runs. **Where this matters and where not:** on the Metanet server sound runs over TCP: nothing is
 lost there, only late, and join.php says "no RED", so the app changes nothing. It matters on a server
-reached over UDP (LiveKit Cloud). **And it covers only what this app sends.** A browser talking in the same
+reached over UDP, and that is LiveKit Cloud, where the rooms normally run (the security page calls the
+Metanet server the reserve; I first had the two the wrong way round). **And it covers only what this app sends.** A browser talking in the same
 encrypted room: 8.2 % made up at 10 % loss, and a page cannot change that (what the encoder expects is not a
 page's to set; LiveKit's "loss proxying" switch on the bench's media server changed nothing: in 1.13.6's source no
 code switches it on). The Android app
 could do what this app does; it was not touched.
 
-**Networks that block the room's ports.** Not solvable in an app: the Metanet server can only be reached on
-ports 50443 and 50742, and a network that lets nothing but 443 out reaches neither (the README's "Limits").
-What changed in the app: it now says so after one try, about 15 s, as the page does. LiveKit's Rust layer
-tries four times, so the message used to come after a minute (`test/blockedrun.sh`: the bench's firewall drops
-what goes to the media server's sound ports; 16 s with the app's start). What gets such a network in is a
-server-side choice: `HANDOFF.md`.
+**Networks that block the room's ports.** What changed in the app: it now says so after one try, about
+15 s, as the page does. LiveKit's Rust layer tries four times, so the message used to come after a minute
+(`test/blockedrun.sh`: the bench's firewall drops what goes to the media server's sound ports; 16 s with the
+app's start). Who is shut out, corrected after reading the security page (the rooms normally run on LiveKit
+Cloud, the Metanet server is the reserve): on LiveKit Cloud a network that lets only 443 out gets into the
+rooms and misses only the join stream on port 50443 (call rings, join notes); switched to the reserve
+server, it cannot get in at all. `HANDOFF.md` has both cases and the ways round them, none tried.
 
 Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; 40 with the two of 0.6.0 after the merge); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
