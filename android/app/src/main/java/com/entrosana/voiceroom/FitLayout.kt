@@ -27,7 +27,8 @@ import kotlin.math.roundToInt
  * large with Options open as with them folded, and scrolls for what they add (owner 2026-11-23: «it
  * zoomes out when i open options. that shouldnt be. keep original view»; 2.17.2). Until 2.17.1 opening Options
  * made the page taller than the screen, so the whole page was drawn smaller at that moment, and larger
- * again when they were folded.
+ * again when they were folded. Since 2.18 the calls you ring from the room (a line per person, and Hang up)
+ * are such a part too: they come and go, and the page keeps its size.
  *
  * Measured on e14's emulator (2026-11-23), the join page before logging in, the tallest the app shows
  * on its own: drawn at 0.90 on a 392 x 850 dp phone (it scrolled 80 dp until 2.15), 0.85 on 360 x 800 dp,
@@ -50,23 +51,23 @@ class FitLayout @JvmOverloads constructor(ctx: Context, attrs: AttributeSet? = n
     var scale = 1f
         private set
 
-    /** A part of the page that folds open and shut (Options' body). Its height is left out when the page's
-     *  size is chosen: opening it never makes the page smaller. */
-    var folding: View? = null
+    /** Parts of the page that fold open and shut (Options' body; 2.18 the calls you rang). Their height is left
+     *  out when the page's size is chosen: opening one never makes the page smaller. */
+    var folding: List<View> = emptyList()
         set(v) {
-            if (field !== v) {
+            if (field != v) {
                 field = v
                 requestLayout()
             }
         }
 
-    /** How much of the column's height the folding part takes as it was just measured: its own height and
-     *  its margins (Options' body sits 12dp up into its head and keeps 18dp under it). 0 while it is folded. */
-    private fun unfolded(): Int {
-        val v = folding ?: return 0
-        if (v.visibility == View.GONE) return 0
-        val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
-        return (v.measuredHeight + (lp?.topMargin ?: 0) + (lp?.bottomMargin ?: 0)).coerceAtLeast(0)
+    /** How much of the column's height the folding parts take as they were just measured: their own height
+     *  and margins (Options' body sits 12dp up into its head and keeps 18dp under it). 0 for one that is shut. */
+    private fun unfolded(): Int = folding.sumOf { v ->
+        if (v.visibility == View.GONE) 0 else {
+            val lp = v.layoutParams as? ViewGroup.MarginLayoutParams
+            (v.measuredHeight + (lp?.topMargin ?: 0) + (lp?.bottomMargin ?: 0)).coerceAtLeast(0)
+        }
     }
 
     /** How far the keyboard reaches above the navigation bar, px. */

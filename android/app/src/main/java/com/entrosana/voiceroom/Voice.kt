@@ -124,6 +124,30 @@ object T {
     const val NS_OFF = "Nothing is filtered: for music or a quiet room."
     const val NS_STANDARD = "The standard filter: steady noise like a fan."
     const val NS_STRONG = "Keeps your voice, drops typing, fans and traffic. Runs on this phone."
+
+    // contacts and calls (2.18, the web page's words)
+    const val CALL_OVER = "This call is over."
+    const val MIC_NEEDED_CALL = "Voice Room needs the microphone to answer: allow it, then tap Answer again."
+    fun cSent(name: String) = "Request sent to $name. Once they accept, you're in each other's contacts."
+    fun cConnected(name: String) = "$name had asked you too: you are connected now."
+    fun cAccepted(name: String) = "$name is in your contacts now."
+    fun cRemoved(name: String) = "$name is no longer in your contacts."
+    fun cAskRemove(name: String) = "Remove $name from your contacts? You go from theirs too."
+    const val C_SELF = "That's your own name."
+    const val C_ALREADY = "You are connected already."
+    const val C_FULL = "Too many: at most 200 contacts and 20 open requests."
+    const val C_GONE = "That request is no longer there."
+    const val C_NOT_PAIR = "you're not in their contacts" // the owner sees every account (owner, 2026-11-24: «Owner sees all also»)
+    const val C_OWNER = "As the owner you see everyone with an individual login here, and you can call any of them. They see you once you are in each other's contacts."
+    const val CALLS_TOO_MANY = "You have rung 30 times in the last hour. Please try again later."
+    const val CALL_NOT_IN = "You can call only from inside this room, logged in as yourself."
+    const val CALL_BUSY = "Couldn't check the room just now. Please try again."
+    const val CALL_NONE = "No contacts yet. Add people under Contacts in your menu, outside the room; once they accept, you can call them here."
+    val CALL_STATE = mapOf(
+        "ringing" to "Ringing…", "answering" to "Answering…", "answered" to "Joined", "declined" to "Declined",
+        "missed" to "No answer", "cancelled" to "Hung up", "gone" to "Over", "here" to "Already in this room",
+        "not_contact" to "Not in your contacts",
+    )
 }
 
 /** Noise suppression (2.9, as on the web page): Off; Standard = WebRTC's own filter (what 2.8 had);
@@ -258,8 +282,10 @@ class VoiceApp : Application() {
     override fun onCreate() {
         super.onCreate()
         Cookies.init(this)
+        Login.load(Prefs(this)) // 2.18: a ring, or the registration at start, needs to know the account
         Notify.channel(this) // exists before the first join note, which Android may draw itself
-        Notify.startup(this) // 2.7: registered with Google (Firebase) only while notifications are on
+        Calls.channels(this) // and the calls' channels before the first ring
+        Notify.startup(this) // 2.7: registered with Google (Firebase) only while wanted (2.18: or calls for an account)
     }
 }
 

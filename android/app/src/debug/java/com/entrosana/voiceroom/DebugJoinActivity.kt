@@ -13,8 +13,11 @@ import org.json.JSONObject
  * sound instead of the emulator's silent microphone), --ez selftest true (key derivation check),
  * --ei jank_ms 300 (keeps the main thread busy, 0 = off), --ez no_seal true|false (a private room's
  * microphone seal off: the bench's control run), --ei seal_probe_ms N (the seal's probe: wait N ms more, -1 = off),
- * --es simulate full_reconnect (the server rebuilds this connection, see DebugHooks.simulate) and
- * --ez clip true (logs what the clipboard holds: Android 10+ lets only the focused app read it).
+ * --es simulate full_reconnect (the server rebuilds this connection, see DebugHooks.simulate),
+ * --ez clip true (logs what the clipboard holds: Android 10+ lets only the focused app read it) and (2.18)
+ * --es push <base64url of {"type":"call",...}> (an FCM data message as notify.php sends it, handed to the app
+ * as PushService would: the bench has no Firebase; nothing else happens, no screen comes up). Base64, because
+ * the device's shell takes the quotes out of JSON typed on its command line.
  */
 class DebugJoinActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -28,6 +31,17 @@ class DebugJoinActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (intent.getBooleanExtra("clip", false)) return // read once focused (onWindowFocusChanged), then gone
+        intent.getStringExtra("push")?.let { b64 ->
+            val j = JSONObject(String(android.util.Base64.decode(b64, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP), Charsets.UTF_8))
+            val d = j.keys().asSequence().associateWith { j.optString(it) }
+            Log.i("VoiceRoomDebug", "push: ${d["type"]}")
+            when (d["type"]) {
+                "call" -> Calls.onRing(applicationContext, d)
+                "call_end" -> Calls.onRingEnd(applicationContext, d)
+            }
+            finish()
+            return
+        }
         if (intent.hasExtra("fake_voice")) DebugHooks.setFakeVoice(this, intent.getBooleanExtra("fake_voice", false))
         intent.getStringExtra("fake_sound")?.let { DebugHooks.setFakeSound(this, it) } // noise | mix | voice (2.9)
         intent.getStringExtra("ns")?.let { Prefs(this).ns = NoiseMode.of(it) } // off | standard | strong, before joining (2.9)

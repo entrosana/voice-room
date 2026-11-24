@@ -16,6 +16,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.SpannableStringBuilder
+import android.text.TextUtils
+import android.view.Gravity
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
@@ -45,6 +47,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.updateLayoutParams
+import com.google.android.material.checkbox.MaterialCheckBox
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
@@ -55,8 +58,10 @@ import io.livekit.android.room.participant.Participant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /**
@@ -162,6 +167,32 @@ class MainActivity : AppCompatActivity() {
     private lateinit var nInfo: TextView
     private lateinit var bgBtn: TextView
     private lateinit var autoBtn: TextView
+    // contacts and calls (2.18)
+    private lateinit var contactsCard: View
+    private lateinit var cOwnerNote: TextView
+    private lateinit var cReqHead: View
+    private lateinit var cReqs: LinearLayout
+    private lateinit var cList: LinearLayout
+    private lateinit var cEmpty: View
+    private lateinit var cWaitHead: View
+    private lateinit var cWait: LinearLayout
+    private lateinit var cAddName: EditText
+    private lateinit var cAddBtn: TextView
+    private lateinit var cMsg: TextView
+    private lateinit var callBtn: TextView
+    private lateinit var callFold: View
+    private lateinit var callOut: LinearLayout
+    private lateinit var hangBtn: TextView
+    private lateinit var callMsg: TextView
+    private lateinit var callsBox: View // 2.18: the calls switch, with the profile settings (placeCallsBox)
+    private lateinit var callsRule: View
+    private lateinit var callsHead: View
+    private lateinit var callsSwitch: MaterialSwitch
+    private lateinit var cInfo: TextView
+    private lateinit var callsFixBtn: TextView
+    private val outCalls = LinkedHashMap<String, Calls.Out>() // the calls you rang from the room you are in
+    private var callPoll: Job? = null
+    private var callFade: Job? = null
 
     private class Row(
         val view: View, val ring: RingView, val name: TextView, val state: TextView,
@@ -197,8 +228,9 @@ class MainActivity : AppCompatActivity() {
     private var pending: Pending? = null
     private var micBlocked = false
 
-    /** Outside the room one card shows at a time: join, log in, choose a password, name / password, or your private room. */
-    private enum class Card { JOIN, LOGIN, SETUP, ACCOUNT, PRIVATE }
+    /** Outside the room one card shows at a time: join, log in, choose a password, name / password, your private
+     *  room, or (2.18) your contacts. */
+    private enum class Card { JOIN, LOGIN, SETUP, ACCOUNT, PRIVATE, CONTACTS }
 
     private var card = Card.JOIN
 
@@ -212,6 +244,11 @@ class MainActivity : AppCompatActivity() {
             renderNotify()
             sayNotify("Notifications are blocked for Voice Room. Allow them in the phone's settings.", true)
         }
+    }
+    // 2.18 "Calls ring here": the notification permission, asked from the calls row
+    private val askNotifyCalls = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) openNotificationSettings()
+        lifecycleScope.launch { runCatching { Notify.sync(this@MainActivity) }; renderNotify() }
     }
     private var setupKey: String? = null // the personal link a password is being chosen with
 
@@ -270,7 +307,8 @@ class MainActivity : AppCompatActivity() {
         // foldable, split screen) and, since 2.16, draws the page a little smaller when it is slightly taller
         // than the screen, so it scrolls only when it must.
         fit = findViewById(R.id.fit)
-        fit.folding = findViewById(R.id.optsBody) // open Options do not make the page smaller: it scrolls
+        // open Options, and (2.18) the calls you rang, do not make the page smaller: it scrolls
+        fit.folding = listOf(findViewById(R.id.optsBody), findViewById(R.id.callFold))
         ViewCompat.setOnApplyWindowInsetsListener(page) { v, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
@@ -300,7 +338,10 @@ class MainActivity : AppCompatActivity() {
         renderNs()
         renderVolume()
         renderRoomHead()
-        if (savedInstanceState == null) takeLink(intent)
+        if (savedInstanceState == null) {
+            takeLink(intent)
+            takeCallIntent(intent)
+        }
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -325,6 +366,10 @@ class MainActivity : AppCompatActivity() {
                 launch { Voice.output.collect { renderOutput() } }
                 launch { Voice.outputs.collect { renderOutput() } }
                 launch { Voice.where.collect { renderRoomHead() } }
+                // 2.18, contacts and calls
+                launch { Calls.book.collect { b -> renderContacts(b); renderAccount() } }
+                launch { Calls.bookStale.collect { if (it) { Calls.bookStale.value = false; loadBook() } } }
+                launch { Notify.synced.collect { renderNotify() } }
             }
         }
     }
@@ -333,6 +378,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         takeLink(intent)
+        takeCallIntent(intent)
     }
 
     override fun onStart() {
@@ -351,6 +397,10 @@ class MainActivity : AppCompatActivity() {
         // back from Android's "always run in background?" question (a dialog over this screen:
         // only onResume runs) or from the battery / Autostart settings
         renderNotify()
+        if (account()) {
+            Calls.check(this) // 2.18: a call that rings now, should its push not have arrived
+            if (card == Card.CONTACTS) loadBook()
+        }
     }
 
     override fun onStop() {
@@ -456,6 +506,35 @@ class MainActivity : AppCompatActivity() {
         nInfo = findViewById(R.id.nInfo)
         bgBtn = findViewById(R.id.bgBtn)
         autoBtn = findViewById(R.id.autoBtn)
+        contactsCard = findViewById(R.id.contactsCard)
+        cOwnerNote = findViewById(R.id.cOwnerNote)
+        cReqHead = findViewById(R.id.cReqHead)
+        cReqs = findViewById(R.id.cReqs)
+        cList = findViewById(R.id.cList)
+        cEmpty = findViewById(R.id.cEmpty)
+        cWaitHead = findViewById(R.id.cWaitHead)
+        cWait = findViewById(R.id.cWait)
+        cAddName = findViewById(R.id.cAddName)
+        cAddBtn = findViewById(R.id.cAddBtn)
+        cMsg = findViewById(R.id.cMsg)
+        callBtn = findViewById(R.id.callBtn)
+        callFold = findViewById(R.id.callFold)
+        callOut = findViewById(R.id.callOut)
+        hangBtn = findViewById(R.id.hangBtn)
+        callMsg = findViewById(R.id.callMsg)
+        callsBox = findViewById(R.id.callsBox)
+        callsRule = findViewById(R.id.callsRule)
+        callsHead = findViewById(R.id.callsHead)
+        callsSwitch = findViewById(R.id.callsSwitch)
+        cInfo = findViewById(R.id.cInfo)
+        callsFixBtn = findViewById(R.id.callsFixBtn)
+        cAddBtn.setOnClickListener { onContactAdd() }
+        cAddName.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { onContactAdd(); true } else false }
+        findViewById<View>(R.id.cBack).setOnClickListener { showCard(Card.JOIN) }
+        callBtn.setOnClickListener { pickCallees() }
+        hangBtn.setOnClickListener { hangUp() }
+        callsSwitch.setOnClickListener { onCallsSwitch() }
+        callsFixBtn.setOnClickListener { fixCalls() }
 
         acctBtn.setOnClickListener { onAccount() }
         joinBtn.setOnClickListener { onJoin() }
@@ -530,7 +609,9 @@ class MainActivity : AppCompatActivity() {
     private fun renderAccount() {
         val inn = Login.token != null
         val name = Login.name?.takeIf { it.isNotEmpty() }
-        acctBtn.text = if (inn) name ?: "Logged in" else "Log in"
+        placeCallsBox() // 2.18: the calls switch with the profile settings, or for the owner under the join card
+        val asks = if (inn) Calls.book.value.incoming.size else 0 // 2.18: contact requests waiting for you
+        acctBtn.text = if (inn) (name ?: "Logged in") + (if (asks > 0) "  ·  $asks new" else "") else "Log in"
         acctBtn.setTextColor(getColor(if (inn) R.color.seal else R.color.ink))
         asLine.visibility = if (inn) View.VISIBLE else View.GONE
         asLine.text = SpannableStringBuilder("Joining as ")
@@ -542,8 +623,13 @@ class MainActivity : AppCompatActivity() {
     private fun accountChanged() {
         rooms = emptyList()
         roomsFor = null
+        Notify.accountChanged(this) // 2.18: the old account's calls stop here; this one's registration follows
+        outCalls.clear()
+        renderCalls()
         renderAccount()
         loadRooms()
+        if (account()) loadBook()
+        renderNotify()
     }
 
     private fun showCard(c: Card) {
@@ -555,6 +641,7 @@ class MainActivity : AppCompatActivity() {
         setupCard.visibility = if (c == Card.SETUP) View.VISIBLE else View.GONE
         accountCard.visibility = if (c == Card.ACCOUNT) View.VISIBLE else View.GONE
         privateCard.visibility = if (c == Card.PRIVATE) View.VISIBLE else View.GONE
+        contactsCard.visibility = if (c == Card.CONTACTS) View.VISIBLE else View.GONE
     }
 
     private fun showLogin(name: String? = null, note: String? = null) {
@@ -580,6 +667,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAccount() {
         showCard(Card.ACCOUNT)
+        renderCallsRow()
         accName.setText(Login.name.orEmpty())
         for (f in listOf(accPw, accNew, accNew2)) f.setText("")
         say(accountMsg, null)
@@ -596,11 +684,14 @@ class MainActivity : AppCompatActivity() {
             // the owner changes name and password on the dashboard, which opens in the app since 2.17.1
             menu.add(0, 1, 0, if (owner) "Owner dashboard" else "Name and password")
             if (!owner) menu.add(0, 3, 1, "Your private room") // 2.7: one per individual login, not the owner's
-            menu.add(0, 2, 2, "Log out")
+            val asks = Calls.book.value.incoming.size // 2.18: the address book, every account's (the owner's too)
+            menu.add(0, 4, 2, if (asks > 0) "Contacts ($asks new)" else "Contacts")
+            menu.add(0, 2, 3, "Log out")
             setOnMenuItemClickListener { item ->
                 when {
                     item.itemId == 2 -> logout()
                     item.itemId == 3 -> showPrivate()
+                    item.itemId == 4 -> showContacts()
                     owner -> dashboard.launch(Intent(this@MainActivity, OwnerDashboardActivity::class.java))
                     else -> showAccount()
                 }
@@ -1346,8 +1437,11 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------- in-app update
 
-    private companion object {
-        var lastCheck = 0L
+    companion object {
+        private var lastCheck = 0L
+
+        /** 2.18: RingActivity answered a call (Calls.answered holds the reply): enter that room. */
+        const val ACTION_ENTER = "com.entrosana.voiceroom.ENTER_CALL"
     }
 
     /** [asked]: the version line was tapped, so also say when there is nothing new. */
@@ -1424,8 +1518,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             nInfo.visibility = View.GONE
         }
-        bgBtn.visibility = if (on && !bg) View.VISIBLE else View.GONE
-        autoBtn.visibility = if (on && auto) View.VISIBLE else View.GONE
+        val calls = can && Notify.callsRegistered(this) // 2.18: a closed app must be woken for a ring too
+        bgBtn.visibility = if ((on || calls) && !bg) View.VISIBLE else View.GONE
+        autoBtn.visibility = if ((on || calls) && auto) View.VISIBLE else View.GONE
+        renderCallsRow()
     }
 
     private fun sayNotify(text: String, err: Boolean) {
@@ -1461,6 +1557,448 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // ------------------------------------------- contacts and calls (2.18, CALLS.md)
+    // Owner 2026-11-24: «Should be adressable to individual users, adding a contactbook Feature with contacts who
+    // connected their Accounts. Then when i am in a room i can open adress book and select connected contacts to
+    // call into the room», «Both accept», «Owner sees all also». The address book is a card outside the room
+    // (account menu "Contacts"); in the room, Call picks contacts to ring into it, and a line per person follows
+    // each call (join.php "call state" every 2 s while any rings). A call to you rings in Calls / RingActivity.
+
+    private fun account() = Login.token != null
+
+    /** join.php: this login no longer works. Logged out here, as everywhere in the app. */
+    private fun loginDead(e: ApiError): Boolean {
+        if (e.status == 401 && e.code == "login" && account()) {
+            loggedOut()
+            return true
+        }
+        return false
+    }
+
+    private fun showContacts() {
+        if (!account() || Voice.phase.value != Voice.Phase.IDLE) return
+        showCard(Card.CONTACTS)
+        say(cMsg, null)
+        renderContacts(Calls.book.value)
+        loadBook()
+    }
+
+    private fun loadBook() {
+        if (!account()) return
+        lifecycleScope.launch {
+            try {
+                Calls.loadBook()
+            } catch (e: ApiError) {
+                loginDead(e)
+            } catch (e: Exception) { /* the last list stays */ }
+        }
+    }
+
+    private fun contactRow(name: String, note: String?, vararg acts: Pair<String, () -> Unit>): View {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_row)
+            setPadding(dp(14), dp(8), dp(8), dp(8))
+            minimumHeight = dp(52)
+        }
+        val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        text.addView(TextView(this).apply {
+            this.text = name
+            setTextColor(getColor(R.color.ink))
+            textSize = 16f
+            isSingleLine = true
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        if (note != null) {
+            text.addView(TextView(this).apply {
+                this.text = note
+                setTextColor(getColor(R.color.muted))
+                textSize = 13f
+            })
+        }
+        row.addView(text, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        for ((label, act) in acts) {
+            val warn = label == "Decline" || label == "Remove"
+            row.addView(
+                TextView(this).apply {
+                    this.text = label
+                    textSize = 13f
+                    gravity = Gravity.CENTER
+                    setTextColor(getColor(if (warn) R.color.warn else R.color.ink2))
+                    background = ContextCompat.getDrawable(this@MainActivity, if (warn) R.drawable.pill_warn else R.drawable.pill_ghost)
+                    setPadding(dp(12), 0, dp(12), 0)
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { act() }
+                },
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginStart = dp(6) },
+            )
+        }
+        return row
+    }
+
+    private fun renderContacts(b: Calls.Book) {
+        cOwnerNote.text = T.C_OWNER
+        cOwnerNote.visibility = if (Login.token == OWNER) View.VISIBLE else View.GONE
+        cReqHead.visibility = if (b.incoming.isEmpty()) View.GONE else View.VISIBLE
+        cReqs.removeAllViews()
+        for (q in b.incoming) {
+            cReqs.addView(contactRow(q.name, "wants to add you",
+                "Accept" to { contactAct("accept", q.id, q.name) }, "Decline" to { contactAct("decline", q.id, q.name) }))
+        }
+        cList.removeAllViews()
+        // the owner's list holds every account; Remove only where both accepted (nothing to remove otherwise)
+        for (c in b.contacts) cList.addView(if (c.pair) contactRow(c.name, null, "Remove" to { askRemove(c) }) else contactRow(c.name, T.C_NOT_PAIR))
+        cEmpty.visibility = if (b.contacts.isEmpty()) View.VISIBLE else View.GONE
+        cWaitHead.visibility = if (b.outgoing.isEmpty()) View.GONE else View.VISIBLE
+        cWait.removeAllViews()
+        for (o in b.outgoing) cWait.addView(contactRow(o.name, null, "Cancel" to { contactAct("cancel", o.rid, o.name) }))
+    }
+
+    private fun askRemove(c: Calls.Contact) {
+        MaterialAlertDialogBuilder(this)
+            .setMessage(T.cAskRemove(c.name))
+            .setPositiveButton("Remove") { _, _ -> contactAct("remove", c.id, c.name) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun contactAct(op: String, id: String, name: String) {
+        lifecycleScope.launch {
+            try {
+                Calls.act(op, id)
+                say(cMsg, when (op) { "accept" -> T.cAccepted(name); "remove" -> T.cRemoved(name); else -> null })
+            } catch (e: ApiError) {
+                if (loginDead(e)) return@launch
+                say(cMsg, when {
+                    e.status == 409 && e.code == "full" -> T.C_FULL
+                    e.status == 404 -> T.C_GONE
+                    e.status == 429 -> T.LIMITED
+                    else -> T.SERVER
+                }, true)
+            } catch (e: Exception) {
+                say(cMsg, T.NETWORK, true)
+            }
+            loadBook()
+        }
+    }
+
+    private fun onContactAdd() {
+        val name = cAddName.text.toString().trim()
+        if (name.isEmpty() || name.length > 32) {
+            say(cMsg, T.BAD_NAME, true)
+            cAddName.requestFocus()
+            return
+        }
+        cAddBtn.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                val st = Calls.add(name)
+                cAddName.setText("")
+                say(cMsg, if (st == "connected") T.cConnected(name) else T.cSent(name))
+            } catch (e: ApiError) {
+                if (!loginDead(e)) {
+                    say(cMsg, when {
+                        e.status == 409 && e.code == "self" -> T.C_SELF
+                        e.status == 409 && e.code == "already" -> T.C_ALREADY
+                        e.status == 409 -> T.C_FULL
+                        e.status == 400 -> T.BAD_NAME
+                        e.status == 429 -> T.LIMITED
+                        else -> T.SERVER
+                    }, true)
+                }
+            } catch (e: Exception) {
+                say(cMsg, T.NETWORK, true)
+            } finally {
+                cAddBtn.isEnabled = true
+            }
+            loadBook()
+        }
+    }
+
+    /** The accounts in this room now (LiveKit's participant attribute "person", from join.php). */
+    private fun roomPersons(): Set<String> {
+        val r = Voice.room ?: return emptySet()
+        return (listOf<Participant>(r.localParticipant) + r.remoteParticipants.values)
+            .mapNotNull { it.attributes["person"]?.takeIf { p -> p.isNotEmpty() } }.toSet()
+    }
+
+    private fun callSay(text: String?, err: Boolean = false) {
+        say(callMsg, text, err)
+        renderCalls()
+    }
+
+    /** "Call into this room": your contacts with tick boxes (those in the room are here, not tickable), then Call. */
+    private fun pickCallees() {
+        callSay(null)
+        lifecycleScope.launch {
+            val b = try {
+                Calls.loadBook()
+            } catch (e: ApiError) {
+                if (!loginDead(e)) callSay(T.SERVER, true)
+                return@launch
+            } catch (e: Exception) {
+                callSay(T.NETWORK, true)
+                return@launch
+            }
+            if (Voice.phase.value == Voice.Phase.IDLE) return@launch
+            if (b.contacts.isEmpty()) {
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Call into this room").setMessage(T.CALL_NONE)
+                    .setPositiveButton("Close", null).show()
+                return@launch
+            }
+            val here = roomPersons()
+            val box = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(20), dp(8), dp(20), 0)
+            }
+            val checks = ArrayList<Pair<String, CheckBox>>()
+            for (c in b.contacts) {
+                val isHere = c.id in here
+                val cb = MaterialCheckBox(this@MainActivity).apply {
+                    text = if (isHere) "${c.name}  ·  here" else c.name
+                    textSize = 16f
+                    isEnabled = !isHere
+                }
+                box.addView(cb)
+                if (!isHere) checks += c.id to cb
+            }
+            val d = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Call into this room")
+                .setMessage("They hear it ring for 30 seconds, and answering brings them into this room.")
+                .setView(ScrollView(this@MainActivity).apply { addView(box) })
+                .setPositiveButton("Call") { _, _ -> ringNow(checks.filter { it.second.isChecked }.map { it.first }.take(11)) }
+                .setNegativeButton("Close", null)
+                .show()
+            val go = d.getButton(AlertDialog.BUTTON_POSITIVE)
+            go.isEnabled = false
+            for ((_, cb) in checks) cb.setOnCheckedChangeListener { _, _ -> go.isEnabled = checks.any { it.second.isChecked } }
+        }
+    }
+
+    private fun ringNow(to: List<String>) {
+        if (to.isEmpty() || Voice.phase.value == Voice.Phase.IDLE) return
+        val room = Voice.where.value.id
+        lifecycleScope.launch {
+            try {
+                for (o in Calls.ring(room, to)) outCalls[o.id ?: "to-${o.to}"] = o
+                callSay(null)
+                pollCalls()
+            } catch (e: ApiError) {
+                if (loginDead(e)) return@launch
+                callSay(when {
+                    e.status == 409 -> T.FULL
+                    e.status == 429 -> T.CALLS_TOO_MANY
+                    e.status == 404 -> T.ROOM_GONE
+                    e.status == 403 -> T.CALL_NOT_IN
+                    e.status == 503 -> T.CALL_BUSY
+                    else -> T.SERVER
+                }, true)
+            } catch (e: Exception) {
+                callSay(T.NETWORK, true)
+            }
+        }
+    }
+
+    private fun pollCalls() {
+        if (callPoll?.isActive == true) return
+        callPoll = lifecycleScope.launch {
+            while (isActive && Voice.phase.value != Voice.Phase.IDLE) {
+                val ids = outCalls.values.filter { it.live }.mapNotNull { it.id }
+                if (ids.isEmpty()) break
+                delay(2000)
+                val st = runCatching { Calls.states(ids) }.getOrNull() ?: continue
+                for ((id, state) in st) {
+                    val c = outCalls[id] ?: continue
+                    if (c.state != state) {
+                        c.state = state
+                        if (!c.live) c.end = SystemClock.elapsedRealtime()
+                    }
+                }
+                renderCalls()
+            }
+            callPoll = null
+        }
+    }
+
+    private fun hangUp() {
+        val live = outCalls.values.filter { it.live && it.id != null }
+        if (live.isEmpty()) return
+        lifecycleScope.launch {
+            for (c in live) {
+                c.state = runCatching { Calls.cancel(c.id!!) }.getOrDefault("cancelled")
+                c.end = SystemClock.elapsedRealtime()
+            }
+            renderCalls()
+        }
+    }
+
+    private fun renderCalls() {
+        val now = SystemClock.elapsedRealtime()
+        outCalls.entries.removeAll { !it.value.live && it.value.end > 0 && now - it.value.end > 60_000 } // over a minute ago: gone
+        callOut.removeAllViews()
+        for (c in outCalls.values) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = ContextCompat.getDrawable(this@MainActivity, R.drawable.bg_row)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+            }
+            row.addView(TextView(this).apply {
+                text = c.name.ifEmpty { "…" }
+                setTextColor(getColor(R.color.ink))
+                textSize = 15f
+                isSingleLine = true
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(TextView(this).apply {
+                text = T.CALL_STATE[c.state] ?: c.state
+                typeface = Typeface.MONOSPACE
+                textSize = 13f
+                setTextColor(getColor(when (c.state) {
+                    "ringing", "answering" -> R.color.seal
+                    "answered" -> R.color.verify
+                    "declined", "missed" -> R.color.warn
+                    else -> R.color.muted
+                }))
+            })
+            callOut.addView(row)
+        }
+        hangBtn.visibility = if (outCalls.values.any { it.live }) View.VISIBLE else View.GONE
+        callFold.visibility = if (outCalls.isEmpty() && callMsg.visibility != View.VISIBLE) View.GONE else View.VISIBLE
+        callFade?.cancel()
+        callFade = if (outCalls.isNotEmpty() && outCalls.values.none { it.live }) lifecycleScope.launch { delay(61_000); renderCalls() } else null
+    }
+
+    // "Calls ring here" (2.18): per phone, on unless switched off (owner 2026-11-24: «Standard is on for call
+    // switch»); it needs notifications, and on Android 14 the
+    // call screen over the lock screen is a permission of its own. A closed app is woken through Firebase.
+    /** Where the calls switch is (owner 2026-11-24: «Locate it where indi accounts have their settings of profile
+     *  management»): an individual login's in "Name and password", under "On this phone"; the owner has no such card
+     *  in the app (his profile is the dashboard), so his is under the join card, with the notification switch. */
+    private fun placeCallsBox() {
+        val owner = Login.token == OWNER
+        val target = (if (owner) notifyCard else accountCard) as ViewGroup
+        if (callsBox.parent !== target) {
+            (callsBox.parent as? ViewGroup)?.removeView(callsBox)
+            if (owner) target.addView(callsBox) else target.addView(callsBox, target.indexOfChild(findViewById(R.id.accountCancel)))
+        }
+        callsRule.visibility = if (owner) View.GONE else View.VISIBLE
+        callsHead.visibility = if (owner) View.GONE else View.VISIBLE
+    }
+
+    private fun renderCallsRow() {
+        val show = account() && Notify.available(this)
+        callsBox.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val on = Notify.callsOn(this)
+        callsSwitch.isChecked = on
+        var fix: String? = null
+        val text = when {
+            !on -> "Off for this phone. Switch it on to let calls to you ring here, also when the app is closed."
+            !Notify.allowed(this) -> { fix = "Allow notifications"; "Notifications are off for Voice Room, so calls can't ring here." }
+            !Calls.fullScreenOk(this) -> { fix = "Allow the call screen"; "Calls ring as a notification. To ring over the lock screen too, allow Voice Room's full-screen notifications." }
+            !Notify.callsRegistered(this) -> Notify.lastFail?.let { "Calls can't reach this phone: $it" }
+                ?: "Calls ring here once this phone is registered."
+            !Notify.background(this) -> "On, but Android may hold calls back while the app is closed."
+            else -> "Calls to you ring on this phone, also when the app is closed."
+        }
+        cInfo.visibility = View.VISIBLE
+        cInfo.text = text
+        cInfo.setTextColor(getColor(if (fix != null) R.color.warn else R.color.muted))
+        callsFixBtn.text = fix.orEmpty()
+        callsFixBtn.visibility = if (fix != null) View.VISIBLE else View.GONE
+    }
+
+    private fun onCallsSwitch() {
+        val on = callsSwitch.isChecked
+        callsSwitch.isEnabled = false
+        lifecycleScope.launch {
+            try {
+                Notify.setCalls(this@MainActivity, on)
+            } catch (e: Notify.Fail) {
+                renderNotify()
+                cInfo.text = e.text
+                cInfo.setTextColor(getColor(R.color.warn))
+            }
+            callsSwitch.isEnabled = true
+            renderNotify()
+            if (on && !Notify.allowed(this@MainActivity) && Build.VERSION.SDK_INT >= 33) askNotifyCalls.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun fixCalls() {
+        when {
+            !Notify.allowed(this) ->
+                if (Build.VERSION.SDK_INT >= 33) askNotifyCalls.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings()
+            !Calls.fullScreenOk(this) -> runCatching {
+                startActivity(Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$packageName")))
+            }.onFailure { openAppSettings() }
+        }
+    }
+
+    private fun openNotificationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }.onFailure { openAppSettings() }
+    }
+
+    /** RingActivity answered (ACTION_ENTER), or a contact request's note was tapped ("show": contacts). */
+    private fun takeCallIntent(i: Intent?) {
+        if (i == null) return
+        if (i.action == ACTION_ENTER) {
+            i.action = null // once
+            val a = Calls.answered ?: return
+            Calls.answered = null
+            enterFromCall(a)
+        }
+        if (i.getStringExtra("show") == "contacts" || i.getStringExtra("type") == "contact") {
+            i.removeExtra("show")
+            i.removeExtra("type")
+            if (account()) showContacts()
+        }
+    }
+
+    private fun enterFromCall(a: Calls.Answered) {
+        if (Voice.phase.value != Voice.Phase.IDLE) { // answering while in another room: that one first (CALLS.md)
+            VoiceService.send(this, VoiceService.ACTION_LEAVE)
+            lifecycleScope.launch {
+                withTimeoutOrNull(6000) { Voice.phase.first { it == Voice.Phase.IDLE } }
+                delay(300)
+                enterAnswered(a.reply, a.key)
+            }
+        } else {
+            enterAnswered(a.reply, a.key)
+        }
+    }
+
+    /** The answer's reply is a join reply for that room: in, as after Join (doJoin's last steps). */
+    private fun enterAnswered(j: JSONObject, key: String?) {
+        if (j.optBoolean("e2ee") != (key != null)) { // never into an encrypted room without its key, nor the other way
+            Voice.joinMsg.value = Voice.Msg(T.SERVER, true)
+            return
+        }
+        val id = j.optString("room_id", RoomInfo.MAIN)
+        val listed = roomList().firstOrNull { it.id == id }
+        showCard(Card.JOIN)
+        Voice.joinMsg.value = null
+        Voice.where.value = Voice.Where(
+            id, j.optString("room_name", listed?.name ?: ""), key != null,
+            mine = own?.id == id && Login.token != null && Login.token != OWNER,
+            link = listed?.link,
+        )
+        Voice.key = key
+        Voice.phase.value = Voice.Phase.JOINING
+        try {
+            VoiceService.join(this, j)
+        } catch (e: Exception) {
+            Voice.key = null
+            Voice.phase.value = Voice.Phase.IDLE
+            Voice.joinMsg.value = Voice.Msg(T.CONNECT_FAIL, true)
+        }
+    }
+
     // ------------------------------------------------------------- the room
 
     private fun renderPhase(ph: Voice.Phase) {
@@ -1469,12 +2007,19 @@ class MainActivity : AppCompatActivity() {
         roomCard.visibility = if (inRoom) View.VISIBLE else View.GONE
         if (inRoom) {
             roomPicker.close()
-            for (v in listOf(joinCard, loginCard, setupCard, accountCard, privateCard)) v.visibility = View.GONE
+            for (v in listOf(joinCard, loginCard, setupCard, accountCard, privateCard, contactsCard)) v.visibility = View.GONE
         } else {
             showCard(card)
             if (wasInRoom) loadRooms() // back from a room: who is where now
         }
         wasInRoom = inRoom
+        callBtn.visibility = if (inRoom && account()) View.VISIBLE else View.GONE // 2.18: Call, for an account
+        if (!inRoom && outCalls.isNotEmpty()) { // left the room: what still rings into it stops
+            hangUp()
+            outCalls.clear()
+            say(callMsg, null)
+        }
+        renderCalls()
         renderRoomHead()
         updateCard.visibility = if (!inRoom && (offer != null || updating)) View.VISIBLE else View.GONE
         renderVersion()
