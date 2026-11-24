@@ -1,7 +1,8 @@
 // The loudspeaker list and the keys (2026-11-24) on the bench, never the live room. Two browsers in the main
 // room: Tom talks, Lena is the one looked at.
 //   keys: M mutes and unmutes; muted, the space bar talks while it is held, and a short tap ends muted;
-//         not with Ctrl held, not while a button has the keyboard, and a window that loses the keyboard ends it
+//         not with Ctrl held; right after a click on Mute both keys work, walked to with Tab the space bar
+//         presses the button; a window that loses the keyboard ends a hold
 //   loudspeaker: the list shows the browser's loudspeakers; the one picked carries every voice (each audio
 //         element's sinkId) and is remembered for the next join; "Default" is the system's own again
 // TALK, SILENT: recordings for the two fake microphones (48 kHz mono wav), or NB: the folder with
@@ -64,10 +65,34 @@ const outs = (p) => p.evaluate(() => {
     check('the window loses the keyboard while the bar is held: muted', await settle(p, true));
     await p.keyboard.up('Space'); await p.waitForTimeout(300);
     check('the late release changes nothing', await muted(p));
-    await p.focus('#leaveBtn'); await p.keyboard.press('m'); await p.waitForTimeout(400);
-    check('M while a button has the keyboard is the button\'s: still muted, still in the room', await muted(p) && !(await p.$eval('#room', (e) => e.hidden)));
-    await p.focus('#muteBtn'); await p.keyboard.press('Space');
-    check('the space bar on the Mute button presses the button, once: on', await settle(p, false) && await p.waitForTimeout(500).then(() => muted(p)).then((m) => !m));
+    // right after a click on Mute with the mouse, the button "has the keyboard": both keys must simply work
+    await p.click('h1'); await p.keyboard.press('m'); await settle(p, false);
+    await p.click('#muteBtn');
+    check('Mute clicked with the mouse: muted', await settle(p, true));
+    await p.keyboard.press('m');
+    check('M right after that click unmutes', await settle(p, false));
+    await p.click('#muteBtn'); await settle(p, true);
+    await p.keyboard.down('Space');
+    check('the space bar right after that click talks while held', await settle(p, false));
+    await p.keyboard.up('Space');
+    check('and its release mutes, without pressing the button as well', await settle(p, true) && await p.waitForTimeout(600).then(() => muted(p)));
+    // walked to with Tab, a button keeps the space bar: it presses the button, once
+    await p.click('h1');
+    for (let i = 0; i < 30 && (await p.evaluate(() => document.activeElement.id)) !== 'muteBtn'; i++) await p.keyboard.press('Tab');
+    check('Tab reaches the Mute button', (await p.evaluate(() => document.activeElement.id)) === 'muteBtn');
+    await p.keyboard.press('Space');
+    check('walked to with Tab, the space bar presses the Mute button, once: on', await settle(p, false) && await p.waitForTimeout(500).then(() => muted(p)).then((m) => !m));
+    await p.keyboard.press('m');
+    check('M works there too: muted', await settle(p, true));
+    await p.keyboard.press('Tab');
+    check('Tab goes on to Leave', (await p.evaluate(() => document.activeElement.id)) === 'leaveBtn');
+    await p.keyboard.press('m');
+    check('M on the Leave button mutes or unmutes and does not leave', await settle(p, false) && !(await p.$eval('#room', (e) => e.hidden)));
+    // a button pressed with Enter is being worked with the keyboard: the space bar is its own again
+    await p.click('#muteBtn'); const afterClick = await muted(p);
+    await p.keyboard.press('Enter'); await settle(p, !afterClick);
+    await p.keyboard.press('Space');
+    check('clicked, then pressed with Enter: the space bar presses the button too', await settle(p, afterClick));
     const scrolled = await p.evaluate(() => window.scrollY);
     await p.click('h1'); await p.keyboard.press('m'); await settle(p, true);
     await p.keyboard.down('Space'); await p.waitForTimeout(300); await p.keyboard.up('Space'); await settle(p, true);
@@ -85,6 +110,20 @@ const outs = (p) => p.evaluate(() => {
     await p.selectOption('#outSel', second); await p.waitForTimeout(700);
     o = await outs(p);
     check('picked: Tom\'s voice goes to that loudspeaker, and it is remembered', o.picked === second && o.sinks.length >= 1 && o.sinks.every((s) => s === second) && o.stored === second && o.msg === '', JSON.stringify(o));
+    // picked with the mouse, the list gives the keyboard back: M mutes instead of jumping to an entry
+    await p.dispatchEvent('#outSel', 'pointerdown'); await p.focus('#outSel');
+    await p.selectOption('#outSel', second); await p.waitForTimeout(300);
+    check('a list picked from with the mouse lets go of the keyboard', (await p.evaluate(() => document.activeElement.id)) !== 'outSel');
+    const wasMuted = await muted(p);
+    await p.keyboard.press('m');
+    check('so M mutes or unmutes right after', await settle(p, !wasMuted) && (await outs(p)).picked === second);
+    await p.keyboard.press('m'); await settle(p, wasMuted);
+    // worked with the keyboard, the list keeps it, and its keys stay its own
+    await p.focus('#outSel'); await p.keyboard.press('ArrowUp'); await p.waitForTimeout(300);
+    check('a list worked with the arrow keys keeps the keyboard', (await p.evaluate(() => document.activeElement.id)) === 'outSel', (await outs(p)).picked);
+    await p.keyboard.press('m'); await p.waitForTimeout(400);
+    check('and M there is the list\'s key, not ours', (await muted(p)) === wasMuted);
+    await p.click('h1'); await p.selectOption('#outSel', second); await p.waitForTimeout(500);
     // louder than 50 %: the voice goes through the page's own sound engine, which must play there too
     await p.$eval('#volRange', (e) => { e.value = '80'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
     await p.waitForTimeout(300);

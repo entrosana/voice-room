@@ -1670,18 +1670,37 @@
 
   // ------------------------------------------------------------------- keys
   // In the room, from the keyboard (owner, 2026-11-24: «keyboard shortcuts push to talk»): M mutes and
-  // unmutes; while you are muted, the space bar talks for as long as it is held. Not while you type or
-  // a button, a list or the slider has the keyboard (the space bar is theirs there), and not together
-  // with Ctrl, Alt or the Windows or Command key: those are the browser's and the system's own.
+  // unmutes; while you are muted, the space bar talks for as long as it is held. Not together with Ctrl,
+  // Alt or the Windows or Command key: those are the browser's and the system's own.
+  //
+  // Whose key it is: where you type or pick from a list, every key is that field's. A button takes the
+  // space bar only when it is being worked with the keyboard: walked to with Tab, or pressed with
+  // Enter. After a click with the mouse a button still "has the keyboard" as the browser sees it, but
+  // nobody means that button by the space bar then, and M was never a button's key: right after
+  // clicking Mute, both keys must simply work.
   let talkKey = false;   // the space bar is holding the microphone open
-  const keyIsTheirs = (el) => !!(el && el.closest && el.closest(
-    'input, textarea, select, button, summary, a[href], [contenteditable], [role="button"], [role="option"], [role="radio"], [role="listbox"]'));
+  let walked = false;    // the keyboard is in use on the buttons (Tab, Enter) since the last click
+  let listKeys = false;  // a list was last worked with keys, not picked from with the mouse
+  const typing = (el) => !!(el && el.closest && el.closest(
+    'input:not([type="range"]), textarea, select, [contenteditable], [role="listbox"], [role="option"]'));
+  const pressable = (el) => !!(el && el.closest && el.closest('button, summary, [role="button"]'));
   const talkEnd = () => { if (talkKey) { talkKey = false; setMic(false); } };
+  document.addEventListener('pointerdown', () => { walked = false; listKeys = false; }, true);
   document.addEventListener('keydown', (ev) => {
-    if (!room || ev.ctrlKey || ev.altKey || ev.metaKey || keyIsTheirs(ev.target)) return;
+    if (ev.key === 'Tab' || ev.key === 'Enter') walked = true;
+    if (ev.target && ev.target.tagName === 'SELECT') listKeys = true;
+  }, true);
+  document.addEventListener('keydown', (ev) => {
+    if (!room || ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
     if (ev.key === 'm' || ev.key === 'M') {
       if (!ev.repeat) { ev.preventDefault(); talkKey = false; setMic(); }
     } else if (ev.key === ' ') {
+      if (pressable(ev.target)) {
+        if (walked) return;   // worked with the keyboard: the space bar presses that button, as everywhere
+        // clicked earlier with the mouse: the keyboard goes back to the page, so the key's release
+        // cannot press the button either (browsers press a button when the space bar comes up)
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      }
       ev.preventDefault();   // a held space bar would scroll the page
       if (ev.repeat || talkKey || room.localParticipant.isMicrophoneEnabled) return;
       talkKey = true;
@@ -1690,6 +1709,11 @@
   });
   document.addEventListener('keyup', (ev) => { if (ev.key === ' ') talkEnd(); });
   window.addEventListener('blur', talkEnd);   // the key's release would go to another window
+  // A list picked from with the mouse gives the keyboard back to the page: left on the list, M would
+  // jump to an entry that starts with M (another microphone) instead of muting.
+  for (const id of ['micSel', 'outSel']) {
+    $(id).addEventListener('change', () => { if (!listKeys) $(id).blur(); });
+  }
 
   // ---------------------------------------------------------- microphone trouble
   // (mic-ux proposals 1-3, applied 2026-11-12.) Which sentence fits the error the browser gave.
@@ -1883,6 +1907,9 @@
     const id = outSel.value;
     const before = outId;
     if (!room || !id || id === before) return;
+    // worked with the arrow keys, the list keeps the keyboard (switched off for the moment of the change,
+    // it would lose it, and the next arrow key would scroll the page)
+    const hadKeys = document.activeElement === outSel;
     outBusy = true;
     outSel.disabled = true;
     msg('roomMsg', '');
@@ -1894,7 +1921,8 @@
       msg('roomMsg', T.outBack, true);
     }
     outBusy = false;
-    renderOuts();
+    await renderOuts();
+    if (hadKeys && room && document.activeElement === document.body) outSel.focus();
   });
 
   $('leaveBtn').addEventListener('click', () => { if (room) room.disconnect(); });
