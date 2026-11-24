@@ -3,10 +3,16 @@
 
 #include <algorithm>
 #include <cstring>
+#include <optional>
+#include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "absl/strings/match.h"
 #include "api/audio/builtin_audio_processing_builder.h"
+#include "api/audio_codecs/audio_encoder.h"
+#include "api/make_ref_counted.h"
 #include "api/environment/environment.h"
 #include "api/media_types.h"
 #include "api/rtp_parameters.h"
@@ -274,4 +280,134 @@ extern "C" int voiceroom_set_send_bitrate(int bits_per_second) {
     }
   }
   return took;
+}
+
+// ---- the least loss the Opus encoder is to expect
+
+namespace {
+
+std::atomic<int> g_min_loss_percent{0};
+std::atomic<int> g_expected_loss_percent{-1};
+
+// An audio encoder that hands everything on to the one inside it, except what it is told about lost
+// packets: never less than the floor it was made with. The first thing the encoder inside hears is the
+// floor itself, so it protects from its first packet on (its own average starts at the first value).
+class LossFloorEncoder final : public webrtc::AudioEncoder {
+ public:
+  LossFloorEncoder(std::unique_ptr<webrtc::AudioEncoder> inner, float floor)
+      : inner_(std::move(inner)), floor_(floor) {
+    Tell(0.0f);
+  }
+
+  int SampleRateHz() const override { return inner_->SampleRateHz(); }
+  size_t NumChannels() const override { return inner_->NumChannels(); }
+  int RtpTimestampRateHz() const override { return inner_->RtpTimestampRateHz(); }
+  size_t Num10MsFramesInNextPacket() const override { return inner_->Num10MsFramesInNextPacket(); }
+  size_t Max10MsFramesInAPacket() const override { return inner_->Max10MsFramesInAPacket(); }
+  int GetTargetBitrate() const override { return inner_->GetTargetBitrate(); }
+  void Reset() override { inner_->Reset(); }
+  bool SetFec(bool enable) override { return inner_->SetFec(enable); }
+  bool SetDtx(bool enable) override { return inner_->SetDtx(enable); }
+  bool GetDtx() const override { return inner_->GetDtx(); }
+  bool SetApplication(Application application) override { return inner_->SetApplication(application); }
+  void SetMaxPlaybackRate(int frequency_hz) override { inner_->SetMaxPlaybackRate(frequency_hz); }
+  std::span<std::unique_ptr<webrtc::AudioEncoder>> ReclaimContainedEncoders() override {
+    return inner_->ReclaimContainedEncoders();
+  }
+  bool EnableAudioNetworkAdaptor(absl::string_view config) override {
+    return inner_->EnableAudioNetworkAdaptor(config);
+  }
+  void DisableAudioNetworkAdaptor() override { inner_->DisableAudioNetworkAdaptor(); }
+  void OnReceivedUplinkPacketLossFraction(float uplink_packet_loss_fraction) override {
+    Tell(uplink_packet_loss_fraction);
+  }
+  void OnReceivedTargetAudioBitrate(int target_bps) override {
+    inner_->OnReceivedTargetAudioBitrate(target_bps);
+  }
+  void OnReceivedUplinkBandwidth(int target_audio_bitrate_bps,
+                                 std::optional<int64_t> bwe_period_ms) override {
+    inner_->OnReceivedUplinkBandwidth(target_audio_bitrate_bps, bwe_period_ms);
+  }
+  void OnReceivedUplinkAllocation(webrtc::BitrateAllocationUpdate update) override {
+    inner_->OnReceivedUplinkAllocation(update);
+  }
+  void OnReceivedRtt(int rtt_ms) override { inner_->OnReceivedRtt(rtt_ms); }
+  void OnReceivedOverhead(size_t overhead_bytes_per_packet) override {
+    inner_->OnReceivedOverhead(overhead_bytes_per_packet);
+  }
+  void SetReceiverFrameLengthRange(int min_frame_length_ms, int max_frame_length_ms) override {
+    inner_->SetReceiverFrameLengthRange(min_frame_length_ms, max_frame_length_ms);
+  }
+  webrtc::ANAStats GetANAStats() const override { return inner_->GetANAStats(); }
+  std::optional<std::pair<webrtc::TimeDelta, webrtc::TimeDelta>> GetFrameLengthRange() const override {
+    return inner_->GetFrameLengthRange();
+  }
+  std::optional<std::pair<webrtc::DataRate, webrtc::DataRate>> GetBitrateRange() const override {
+    return inner_->GetBitrateRange();
+  }
+
+ protected:
+  EncodedInfo EncodeImpl(uint32_t rtp_timestamp,
+                         std::span<const int16_t> audio,
+                         webrtc::Buffer* encoded) override {
+    return inner_->Encode(rtp_timestamp, audio, encoded);
+  }
+
+ private:
+  void Tell(float reported) {
+    const float expect = std::max(reported, floor_);
+    inner_->OnReceivedUplinkPacketLossFraction(expect);
+    g_expected_loss_percent.store(static_cast<int>(expect * 100.0f + 0.5f));
+  }
+
+  const std::unique_ptr<webrtc::AudioEncoder> inner_;
+  const float floor_;
+};
+
+class LossFloorFactory : public webrtc::AudioEncoderFactory {
+ public:
+  explicit LossFloorFactory(webrtc::scoped_refptr<webrtc::AudioEncoderFactory> inner)
+      : inner_(std::move(inner)) {}
+
+  std::vector<webrtc::AudioCodecSpec> GetSupportedEncoders() override {
+    return inner_->GetSupportedEncoders();
+  }
+  std::optional<webrtc::AudioCodecInfo> QueryAudioEncoder(const webrtc::SdpAudioFormat& format) override {
+    return inner_->QueryAudioEncoder(format);
+  }
+  absl_nullable std::unique_ptr<webrtc::AudioEncoder> Create(const webrtc::Environment& env,
+                                                             const webrtc::SdpAudioFormat& format,
+                                                             Options options) override {
+    std::unique_ptr<webrtc::AudioEncoder> made = inner_->Create(env, format, options);
+    const int floor = g_min_loss_percent.load();
+    if (!made || floor <= 0 || !absl::EqualsIgnoreCase(format.name, "opus")) {
+      return made;  // nothing asked for: WebRTC's encoder as it is
+    }
+    return std::make_unique<LossFloorEncoder>(std::move(made), static_cast<float>(floor) / 100.0f);
+  }
+
+ private:
+  const webrtc::scoped_refptr<webrtc::AudioEncoderFactory> inner_;
+};
+
+}  // namespace
+
+namespace livekit_ffi {
+
+webrtc::scoped_refptr<webrtc::AudioEncoderFactory> voiceroom_audio_encoder_factory(
+    webrtc::scoped_refptr<webrtc::AudioEncoderFactory> builtin) {
+  return webrtc::make_ref_counted<LossFloorFactory>(std::move(builtin));
+}
+
+}  // namespace livekit_ffi
+
+extern "C" void voiceroom_set_min_expected_loss(int percent) {
+  g_min_loss_percent.store(std::clamp(percent, 0, 20));
+  if (percent <= 0) {
+    g_expected_loss_percent.store(-1);
+  }
+}
+
+extern "C" int voiceroom_expected_loss(void) {
+  return g_expected_loss_percent.load();
 }

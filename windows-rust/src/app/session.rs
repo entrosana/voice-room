@@ -1382,6 +1382,17 @@ async fn start_mic(
         LocalAudioTrack::create_audio_track("microphone", a.rtc_source())
     };
     let options = engine::publish_options(needs.red, needs.e2ee, prefs.bitrate);
+    // lost packets: RED where the room has it; in an encrypted room on a server reached over UDP, Opus's own
+    // second copy (engine.rs `loss_floor`); over TCP nothing is lost
+    let floor = engine::loss_floor(needs.red, needs.e2ee);
+    log::info!(
+        "lost packets: {}",
+        match (options.red, floor) {
+            (true, 0) => "covered by RED (a copy of each packet in the next)".to_string(),
+            (_, 0) => "nothing added (the media server is reached over TCP, or the site does not ask for it)".to_string(),
+            (_, n) => format!("Opus carries a second copy of each packet in the next (told to expect at least {n} % lost)"),
+        }
+    );
     if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
         log::warn!("publish: {e}");
         return Err(MIC_FAILED);

@@ -11,6 +11,8 @@
 //! --mic platform  the real microphone and loudspeakers through WebRTC's own audio device module
 //!                 (WASAPI on Windows), with echo cancellation, noise suppression and gain control
 //! --mic tone      a test tone (880 Hz) instead of a microphone; no sound device is touched (bench tests)
+//! --mic file:WAV  a recording instead of a microphone, played round and round (48 kHz, one channel,
+//!                 16 bit); no sound device is touched (bench tests)
 //! --mic none      listen only
 //! While joined: m + Enter mutes or unmutes the microphone, q + Enter leaves.
 //!
@@ -251,6 +253,8 @@ struct Opts {
     room: String,
     mic: Mic,
     mic_device: Option<String>,
+    /// --mic file:WAV: the recording sent in place of a microphone.
+    mic_file: Option<Arc<Vec<i16>>>,
     speaker_device: Option<String>,
     aec: bool,
     ns: bool,
@@ -338,6 +342,7 @@ impl Opts {
             room: String::new(),
             mic: Mic::Platform,
             mic_device: None,
+            mic_file: None,
             speaker_device: None,
             aec: true,
             ns: true,
@@ -371,7 +376,11 @@ fn parse(args: &[String]) -> Result<Opts> {
                     "none" => Mic::None,
                     "tone" => Mic::Tone(TONE_HZ),
                     t if t.starts_with("tone:") => Mic::Tone(t[5..].parse().context("tone:HZ needs a number")?),
-                    _ => bail!("--mic is platform, tone, tone:HZ or none"),
+                    f if f.starts_with("file:") => {
+                        o.mic_file = Some(recording(&f[5..])?);
+                        Mic::Tone(0.0)
+                    }
+                    _ => bail!("--mic is platform, tone, tone:HZ, file:WAV or none"),
                 }
             }
             "--mic-device" => o.mic_device = Some(val()?),
@@ -517,13 +526,46 @@ fn pick_room(list: &[api::RoomInfo], want: &str, resolved: Option<&str>) -> Resu
         .ok_or_else(|| anyhow!("no room \"{want}\" (an unlisted room needs its link's part after #)"))
 }
 
-/// A steady test tone in place of a microphone, 10 ms at a time. The source's queue paces it.
-fn tone(source: NativeAudioSource, hz: f64, stop: Arc<AtomicBool>) {
+/// The samples of a recording to send in place of a microphone (--mic file:WAV): 48 kHz, one channel,
+/// 16 bit, as the bench's speech recordings are.
+fn recording(path: &str) -> Result<Arc<Vec<i16>>> {
+    let b = std::fs::read(path).with_context(|| format!("could not read {path}"))?;
+    let le16 = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+    let le32 = |at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);
+    if b.len() < 44 || &b[0..4] != b"RIFF" || &b[8..12] != b"WAVE" {
+        bail!("{path} is not a WAV file");
+    }
+    let (mut at, mut fits, mut samples) = (12, false, Vec::new());
+    while at + 8 <= b.len() {
+        let size = le32(at + 4) as usize;
+        let body = at + 8;
+        if &b[at..at + 4] == b"fmt " && body + 16 <= b.len() {
+            // PCM, one channel, 48 kHz, 16 bit
+            fits = le16(body) == 1 && le16(body + 2) == 1 && le32(body + 4) == 48_000 && le16(body + 14) == 16;
+        } else if &b[at..at + 4] == b"data" {
+            let end = (body + size).min(b.len());
+            samples = b[body..end].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
+        }
+        at = body + size + (size & 1);
+    }
+    if !fits || samples.len() < 480 {
+        bail!("{path} must be a 48 kHz, one-channel, 16-bit WAV recording");
+    }
+    Ok(Arc::new(samples))
+}
+
+/// A steady test tone in place of a microphone, or a recording played round and round, 10 ms at a time.
+/// The source's queue paces it.
+fn tone(source: NativeAudioSource, hz: f64, file: Option<Arc<Vec<i16>>>, stop: Arc<AtomicBool>) {
     tokio::spawn(async move {
         let mut n: u64 = 0;
         while !stop.load(Ordering::Relaxed) {
             let mut frame = AudioFrame::new(48_000, 1, 480);
             for (i, s) in frame.data.to_mut().iter_mut().enumerate() {
+                if let Some(f) = &file {
+                    *s = f[((n + i as u64) % f.len() as u64) as usize];
+                    continue;
+                }
                 let t = (n + i as u64) as f64 / 48_000.0;
                 *s = (0.3 * (2.0 * std::f64::consts::PI * hz * t).sin() * 32767.0) as i16;
             }
@@ -630,16 +672,21 @@ async fn join(o: &Opts) -> Result<Value> {
         Mic::Platform => Some(LocalAudioTrack::create_audio_track("microphone", audio.as_ref().unwrap().rtc_source())),
         Mic::Tone(hz) => {
             let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 200);
-            tone(source.clone(), hz, stop.clone());
+            tone(source.clone(), hz, o.mic_file.clone(), stop.clone());
             Some(LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source)))
         }
         Mic::None => None,
     };
     if let Some(t) = &track {
         let po = engine::publish_options(j.red, j.e2ee, o.bitrate);
+        let floor = engine::loss_floor(j.red, j.e2ee);
+        if floor > 0 {
+            say!("lost packets: Opus carries a second copy of each packet in the next (told to expect at least {floor} % lost)");
+        }
         me.publish_track(LocalTrack::Audio(t.clone()), po).await.context("could not publish the microphone")?;
         say!("microphone on ({})", match o.mic {
             Mic::Platform => "sound device".to_string(),
+            Mic::Tone(_) if o.mic_file.is_some() => "a recording".to_string(),
             Mic::Tone(hz) => format!("test tone {hz} Hz"),
             Mic::None => String::new(),
         });
@@ -760,6 +807,8 @@ async fn join(o: &Opts) -> Result<Value> {
         "key_ms": derive_ms.map(|x| x as u64),
         "seconds": r1(started.elapsed().as_secs_f64()),
         "sent": { "bytes": bytes, "packets": packets },
+        // what the microphone's Opus encoder was last told to expect lost, in percent (null: left to WebRTC)
+        "expected_loss": engine::expected_loss(),
         "heard": heard,
         "left": left,
         "log": log,

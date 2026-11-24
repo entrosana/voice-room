@@ -3,14 +3,17 @@
 // encrypted one. While they are in, this machine's firewall drops LOSS % of the packets the media server sends
 // (nft: needs root; the rule lives in a table of its own and is taken out again). Ben's WebRTC statistics for
 // Anna's voice say what came of it: how many packets were lost, how much of the sound had to be made up
-// ("concealed"), and how many lost packets Opus's own redundancy gave back (FEC).
+// ("concealed"), and how many of the packets that arrived carried Opus's own second copy of the packet
+// before (its in-band FEC; 0 means the talker's encoder was never told to add it).
 //
 //   MODE=udp (default)  sound over UDP, as on LiveKit Cloud: lost packets are lost
 //   MODE=tcp            UDP to the media server is blocked first, so sound runs over TCP as on the Metanet
 //                       server: nothing is lost, the firewall's drops become waits (the playing falls behind)
 //
 //   RB=test/bench TALK=speech.wav [LOSS=10] [SECONDS=30] [MODE=udp] [ROOMS="Lounge Crypt"] node lossrun.js
-// TALKER=path/to/voiceroom-cli puts the native client in Anna's place (it sends a tone).
+// TALKER=path/to/voiceroom-cli puts the native client in Anna's place, with the same recording as its
+// microphone. In an encrypted room it tells its Opus encoder to expect loss (engine.rs `loss_floor`);
+// VOICEROOM_LOSS_FLOOR=n in the environment sets another percent, 0 leaves the encoder to itself.
 // Prints one line per room; LOSSRUN_JSON=file also writes the numbers.
 const { chromium } = require('playwright');
 const { execFileSync, spawn } = require('child_process');
@@ -88,11 +91,14 @@ async function enter(p, room) {
   await p.click('#joinBtn'); await connected(p);
 }
 function native(room) {   // the native console client as the talker: a tone for as long as the run takes
-  const args = ['join', '--site', SITE, '--login', 'Anna', '--login-password', 'annapw', '--room', room.toLowerCase(), '--mic', 'tone', '--seconds', String(SECONDS + 25), '--json'];
-  if (room === 'Crypt') args.push('--password', PW);
+  const args = ['join', '--site', SITE, '--name', 'Nat', '--password', room === 'Crypt' ? PW : 'mainpass', '--room', room.toLowerCase(),
+    '--mic', 'file:' + process.env.TALK, '--seconds', String(SECONDS + 25), '--json'];
+  if (process.env.BITRATE) args.push('--bitrate', process.env.BITRATE);
   const c = spawn(process.env.TALKER, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  let err = ''; c.stderr.on('data', (d) => { err += d; });
-  return { stop: () => c.kill('SIGINT'), err: () => err };
+  let err = '', out = ''; c.stderr.on('data', (d) => { err += d; }); c.stdout.on('data', (d) => { out += d; });
+  // stopped, it prints its summary: what its encoder was told to expect lost
+  const done = new Promise((res) => c.on('close', () => { try { res(JSON.parse(out.slice(out.indexOf('{')))); } catch (_) { res({}); } }));
+  return { stop: () => { c.kill('SIGINT'); return done; }, err: () => err };
 }
 
 (async () => {
@@ -156,10 +162,15 @@ function native(room) {   // the native console client as the talker: a tone for
       };
       results.push(r);
       console.log(`${room.padEnd(7)} ${MODE} loss ${LOSS}%  over ${r.transport || '?'}  heard as ${r.codec_in || '?'}  sent as ${r.codec_out}`);
-      console.log(`        lost ${r.lost_pct}% of ${got + lost} packets · made up ${r.concealed_pct}% of the sound in ${r.concealment_events} places · FEC gave back ${r.fec_packets}`
+      console.log(`        lost ${r.lost_pct}% of ${got + lost} packets · made up ${r.concealed_pct}% of the sound in ${r.concealment_events} places · ${r.fec_packets} packets carried Opus's second copy`
         + ` · playing ${r.delay_ms} ms behind, sped up by ${r.sped_up_ms} ms, slowed by ${r.slowed_ms} ms · the talker was told of ${r.loss_told_to_talker.length ? `${r.loss_told_to_talker[1]}% loss on average, ${r.loss_told_to_talker[0]}% at most` : 'nothing (native)'}`);
       if (r.errors.length) console.log('        page errors: ' + r.errors.join(' | '));
-      if (tool) tool.stop();
+      if (tool) {
+        const sum = await tool.stop();
+        r.native_expected_loss = sum.expected_loss === undefined ? null : sum.expected_loss;
+        console.log(`        the native talker's encoder was told to expect ${r.native_expected_loss === null ? 'what WebRTC makes of the reports' : r.native_expected_loss + '% lost'}`
+          + (sum.sent ? ` · it sent ${Math.round(sum.sent.bytes * 8 / Math.max(1, sum.seconds) / 100) / 10} kbit/s` : ''));
+      }
       if (anna) await anna.b.close();
       await ben.b.close();
       await sleep(1500);

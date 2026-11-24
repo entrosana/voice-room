@@ -83,6 +83,9 @@ pub fn e2ee(key: String) -> E2eeOptions {
 /// How the microphone is published: Opus with DTX at the given bitrate. RED (a backup copy of the
 /// previous packet) as join.php says, but never with encryption: the media server cannot read
 /// encrypted RED blocks; the page and the Android app leave it off there too.
+///
+/// Where RED would be used but the room is encrypted, Opus protects itself instead (`loss_floor`):
+/// call that before publishing.
 pub fn publish_options(red_allowed: bool, encrypted: bool, bitrate: u64) -> TrackPublishOptions {
     let mut po = TrackPublishOptions::default();
     po.source = TrackSource::Microphone;
@@ -90,4 +93,40 @@ pub fn publish_options(red_allowed: bool, encrypted: bool, bitrate: u64) -> Trac
     po.red = red_allowed && !encrypted;
     po.audio_encoding = Some(AudioEncoding { max_bitrate: bitrate });
     po
+}
+
+extern "C" {
+    // vendor/webrtc-sys/src/voiceroom_hooks.cpp
+    fn voiceroom_set_min_expected_loss(percent: i32);
+    fn voiceroom_expected_loss() -> i32;
+}
+
+/// The share of packets Opus is told to expect lost in an encrypted room on a media server reached
+/// over UDP, in percent. Measured on the bench (windows-rust/RESULT.md, "Lost packets"): with one packet
+/// in ten lost on the way to the listener, 2.2 % of the sound has to be made up instead of 9.9 %, at
+/// the same bitrate (RED in a room that is not encrypted: 0.9 %, at 1.6 times the bitrate). 5 and 20
+/// measured the same within the run-to-run spread; 10 is in the middle of what the copy costs the
+/// first one in quality.
+pub const LOSS_FLOOR: i32 = 10;
+
+/// Opus's own protection against lost packets, for the microphone published next: a second, smaller
+/// copy of each 20 ms rides in the packet after it, so a single lost packet can be made up. Left to
+/// itself the encoder does that only when the media server reports loss on the way up to it; of loss on
+/// the way down to a listener it never hears. So where RED is not there to cover that (join.php allows
+/// RED, which says the media server is reached over UDP, but the room is encrypted), the encoder is told
+/// to expect `LOSS_FLOOR` percent whatever is reported. Everywhere else it is left as WebRTC has it:
+/// over TCP nothing is lost, and with RED the copy would be sent twice.
+/// Returns the percent set (0: left alone). VOICEROOM_LOSS_FLOOR=n sets n everywhere (bench tests).
+pub fn loss_floor(red_allowed: bool, encrypted: bool) -> i32 {
+    let forced = std::env::var("VOICEROOM_LOSS_FLOOR").ok().and_then(|v| v.parse::<i32>().ok());
+    let percent = forced.unwrap_or(if red_allowed && encrypted { LOSS_FLOOR } else { 0 }).clamp(0, 20);
+    unsafe { voiceroom_set_min_expected_loss(percent) };
+    percent
+}
+
+/// What the Opus encoder of the published microphone was last told to expect, in percent (None: it is
+/// left as WebRTC has it, or none was made yet).
+pub fn expected_loss() -> Option<i32> {
+    let p = unsafe { voiceroom_expected_loss() };
+    (p >= 0).then_some(p)
 }
