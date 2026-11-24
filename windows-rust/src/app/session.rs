@@ -1788,6 +1788,9 @@ async fn in_room(
     };
     let j = prep.join;
     let mut ro = RoomOptions::default();
+    // One try, as the page: where a network blocks the room's ports, each try waits 15 s for an answer that
+    // never comes, and LiveKit's own three more tries would make it a minute before the message.
+    ro.join_retries = 0;
     if j.e2ee {
         match prep.key {
             Some(key) => ro.encryption = Some(engine::e2ee(key)),
