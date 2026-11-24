@@ -1,10 +1,12 @@
 # Voice Room — voice.entrosana.com
 
 Password-gated LiveKit voice room, reachable from anywhere (no tailnet needed),
-hosted on Metanet shared hosting (hercules, `ssh metanet`). Built 2026-11-08.
+hosted on an Infomaniak VPS Lite in Switzerland (`ssh voicehost`) since 2026-11-24.
+Built 2026-11-08 on Metanet shared hosting (hercules); sections that describe Metanet
+below are that history. The own SFU's backend word is `infomaniak` (`metanet` still reads as it).
 
 - **Link for guests:** https://voice.entrosana.com → name + room password → talk.
-- **Password:** `voice-room password` (vault `sygnif/metanet/VOICE_ROOM_PASSWORD`).
+- **Password:** `voice-room password` (vault `sygnif/voice-room/VOICE_ROOM_PASSWORD`).
 - **Design:** entrosana.com palette and grain ground; only a quiet
   "provided by [spiral] entrosana" credit. English only, whatever the browser language.
 
@@ -87,7 +89,7 @@ personal link's password card is open (app.js renderPill).
 - **Android APK** (`android/`): Trusted Web Activity, package
   `com.entrosana.voiceroom`, opens the site fullscreen in Chrome. Signing key
   `android/keystore/voiceroom.jks` (password + base64 copy in the vault:
-  `sygnif/metanet/VOICE_APK_KEYSTORE_{PASS,B64}`; updates need this key).
+  `sygnif/voice-room/VOICE_APK_KEYSTORE_{PASS,B64}`; updates need this key).
   SHA-256 `DF:7F:15:E8:…:13:BF:C7` is published in
   `/.well-known/assetlinks.json` (without it the app shows an address bar).
   Build: toolchain `~/android-toolchain`, `gradle assembleRelease` with
@@ -252,7 +254,7 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
   already inside; one announcement per person per 5 min.
 - Crypto: payload encrypted per RFC 8291 (aes128gcm) to each device, VAPID
   ES256 per RFC 8292; verified against Python `cryptography` (decrypt + JWT
-  signature). Key `~/voice-data/vapid.pem` (vault `sygnif/metanet/VOICE_VAPID_PEM`).
+  signature). Key `~/voice-data/vapid.pem` (vault `sygnif/voice-room/VOICE_VAPID_PEM`).
   Subscriptions in `~/voice-data/subs.json`; only push-service hosts accepted
   (FCM, Mozilla, Apple, Windows). Grants from join.php: HMAC with `notify.secret`.
 - Owner: `voice-room notify` (who has it on), `voice-room notify test`.
@@ -263,7 +265,7 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
 
 - https://voice.entrosana.com/owner (also /switch). One-tap sign-in with the
   owner link (`voice-room ownerlink` makes a new one, old one stops; vault
-  `sygnif/metanet/VOICE_OWNER_LINK`) or the owner password ("Remember me").
+  `sygnif/voice-room/VOICE_OWNER_LINK`) or the owner password ("Remember me").
   Since 2026-11-09 an owner sign-in has no time limit (owner's wish): the
   cookie value carries expiry 0 and the browser cookie (400 days, the browser
   maximum) is renewed on every visit to /owner or the room. It ends with
@@ -277,7 +279,7 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
   password signs out every other owner device (this one is re-issued), the
   owner link keeps working. Any length; stored as bcrypt over SHA-256, the
   CLI's plain bcrypt hashes still verify. The dashboard cannot reach the e14
-  vault, so after a change there `sygnif/metanet/VOICE_OWNER_PASSWORD` is stale.
+  vault, so after a change there `sygnif/voice-room/VOICE_OWNER_PASSWORD` is stale.
 - **One login (2026-11-09):** the owner's username + password also work under
   **Log in** on the room page (join.php `{user, password, remember}` tries the
   people first, then the owner). That signs the browser in as owner, the same
@@ -325,16 +327,16 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
 ## Switching media servers (since 2026-11-08)
 
 - **Web:** https://voice.entrosana.com/switch, signed in with the OWNER password
-  (`pass sygnif/metanet/VOICE_OWNER_PASSWORD`, rotate with `voice-room ownerpw`;
+  (`pass sygnif/voice-room/VOICE_OWNER_PASSWORD`, rotate with `voice-room ownerpw`;
   not the room password). Shows the active server and who is in the room;
   refuses to switch while people are inside unless "switch even if people are
   in the room" is ticked, which disconnects them so they rejoin on the new one.
   Signed cookie, SameSite=Strict, no time limit with "Remember me" (see the
   owner dashboard notes above), same 8-tries lockout as the room.
-- **CLI:** `voice-room backend`, `voice-room switch cloud|metanet [--force]`
+- **CLI:** `voice-room backend`, `voice-room switch cloud|infomaniak [--force]`
   (same logic, `voice_switch()` in `data/lib.php`).
 - Both servers' keys live in `~/voice-data/backends.php`; the active one is the
-  word in `~/voice-data/backend` (missing = metanet). `voice-room init` rewrites
+  word in `~/voice-data/backend` (missing = infomaniak; the old word metanet reads as infomaniak). `voice-room init` rewrites
   the keys from the vault without changing which one is active.
 - Every switch is logged in the join log (`voice-room log`).
 
@@ -346,8 +348,8 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
   `~/livekit/bin/lk` on Metanet); vault `sygnif/livekit-cloud/VOICE_{URL,API_KEY,API_SECRET}`.
   Checked 2026-11-08: ListRooms ok, token `/rtc/validate` 200.
 - Switch: `voice-room switch cloud` (refuses while anyone is in the room;
-  `--force` overrides). Back: `voice-room switch metanet`. Link and password
-  stay the same; the page and password check stay on Metanet.
+  `--force` overrides). Back: `voice-room switch infomaniak`. Link and password
+  stay the same; the page and password check stay on the VPS.
 - On cloud: media over UDP with TURN on 443, RED on (join.php sends `red`),
   12-person cap via the token's `roomConfig`. The Metanet SFU keeps running as
   fallback until removed; the e14 cert timer only matters for that backend.
@@ -383,14 +385,14 @@ Changing the password does not disconnect people already inside; use `--kick`.
 
 ## Where things live
 
-| e14 `~/voice-metanet/` | Metanet | |
+| e14 `~/voice-room/` | VPS (Metanet until 2026-11-24) | |
 |---|---|---|
 | `site/*` | `~/voice.entrosana.com/` | webroot (page, join.php, SDK 2.22.2, font) |
 | `data/lib.php`, `data/admin.php` | `~/voice-data/` (700) | + `config.php`, `password.hash`, `state/` (600) |
 | `livekit.yaml`, `voice-ctl`, `wss-front.mjs` | `~/livekit/` | + `bin/livekit-server`, `keys.yaml` (600), `tls/` (600) |
 | `push-cert.sh`, `tls/` | | acme.sh reloadcmd |
 
-Vault: `sygnif/metanet/LIVEKIT_VOICE_API_{KEY,SECRET}`, `sygnif/metanet/VOICE_ROOM_PASSWORD`.
+Vault: `sygnif/voice-room/LIVEKIT_VOICE_API_{KEY,SECRET}`, `sygnif/voice-room/VOICE_ROOM_PASSWORD`.
 Logs on Metanet: `~/.sygnif/logs/livekit-voice{,-front}.out`, `livekit-voice-watch.log`,
 join attempts `~/voice-data/state/joins.log` (`voice-room log`).
 

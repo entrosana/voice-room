@@ -122,7 +122,7 @@ class VoiceService : LifecycleService() {
     // The plop when someone joins the room you are in, and the same plop backwards when someone leaves
     // (owner 2026-11-17: «create plopp sound for some one joining», «play it in reverse when someone
     // leaves», «use this as plop sound», «keep it high quality»): res/raw/plopp_join and plopp_leave,
-    // 44.1 kHz 16-bit stereo as delivered (made by voice-metanet/sounds/make.py). Played on the call's
+    // 44.1 kHz 16-bit stereo as delivered (made by voice-room/sounds/make.py). Played on the call's
     // own audio path, so it comes out where the voices do (headset or loudspeaker) at the call volume.
     private var sfx: SoundPool? = null
     private var sfxJoin = 0

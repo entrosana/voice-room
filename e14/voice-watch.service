@@ -1,8 +1,8 @@
 [Unit]
-Description=Voice Room: watch Metanet's minute job, IP removal, reserve server and the free plan (voice-watch)
+Description=Voice Room: watch the VPS minute job, IP removal, reserve server and the free plan (voice-watch)
 After=network-online.target
 
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/voice-metanet/voice-watch
+ExecStart=%h/voice-room/voice-watch

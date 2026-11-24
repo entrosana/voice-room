@@ -1,8 +1,8 @@
 [Unit]
-Description=Voice Room: nightly encrypted copy of the live data from Metanet (voice-backup)
+Description=Voice Room: nightly encrypted copy of the live data from the Infomaniak VPS (voice-backup)
 After=network-online.target
 
 [Service]
 Type=oneshot
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/voice-metanet/voice-backup
+ExecStart=%h/voice-room/voice-backup

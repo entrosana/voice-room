@@ -1,5 +1,5 @@
 # Voice Room repository (github.com/entrosana/voice-room): what never goes into git.
-# Secrets live in the vault (pass sygnif/metanet/...) and in ~/voice-data on Metanet, never here.
+# Secrets live in the vault (pass sygnif/voice-room/...) and in ~/voice-data on the VPS, never here.
 
 # TLS key and certificate for wss-front (renewed by acme.sh, pushed by push-cert.sh)
 /tls/

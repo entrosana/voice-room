@@ -5,7 +5,7 @@ You read this from GitHub; you cannot reach the live server, the owner's devices
 
 ## The project in one screen
 
-- `site/` the web app at https://voice.entrosana.com (PHP + JS, Metanet shared hosting), `data/` its PHP library
+- `site/` the web app at https://voice.entrosana.com (PHP + JS, on the Infomaniak VPS since 2026-11-24, Metanet before), `data/` its PHP library
   and admin script (live in `~/voice-data` on the server), `voice-room` the owner's control script (e14 only).
 - `android/` the Android app (Kotlin). Published 2.16 (versionCode 18) since 2026-11-23 11:48. On `main` the source
   is already 2.17-test (versionCode 19): a test build for the owner's Sony Xperia, sent to him, not published.

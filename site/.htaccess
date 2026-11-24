@@ -1,4 +1,4 @@
-# voice.entrosana.com on Metanet. Source of truth: e14 ~/voice-metanet/site/.htaccess
+# voice.entrosana.com on Metanet. Source of truth: e14 ~/voice-room/site/.htaccess
 # Only the page, its assets and join.php exist; everything else is a 404.
 # Signaling does NOT go through here: Plesk's nginx drops WebSocket upgrades,
 # so the page talks to wss://voice.entrosana.com:50443 (wss-front.mjs) instead.

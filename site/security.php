@@ -53,7 +53,7 @@ header('Strict-Transport-Security: max-age=31536000');
 header('X-Robots-Tag: noindex, nofollow');
 header('Cache-Control: no-cache');
 
-// Missing or unknown counts as metanet, as in voice_backend().
+// Missing or unknown counts as the own server (infomaniak), as in voice_backend().
 $cloud = trim((string)@file_get_contents(dirname(__DIR__) . '/voice-data/backend')) === 'cloud';
 $v = function (string $f): string {   // absolute: the subpages sit one level down
     return htmlspecialchars('/' . $f . '?v=' . (string)@filemtime(__DIR__ . '/' . $f), ENT_QUOTES);
