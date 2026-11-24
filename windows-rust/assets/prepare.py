@@ -66,5 +66,10 @@ subprocess.run([sys.executable, '-I', os.path.join(HERE, 'icon.py')], check=True
 # the room's two sounds, the owner's own files: a plop when someone joins, the same backwards when someone leaves
 for name in ('plopp-join.wav', 'plopp-leave.wav'):
     shutil.copyfile(os.path.join(REPO, 'site', name), os.path.join(HERE, name))
+# the ring of a call (CALLS.md): sounds/ring.wav, made by sounds/make_ring.py on main; a checkout without it
+# keeps the copy in assets/
+ring = os.path.join(REPO, 'sounds', 'ring.wav')
+if os.path.exists(ring):
+    shutil.copyfile(ring, os.path.join(HERE, 'ring.wav'))
 print('assets written:', ', '.join(sorted(os.listdir(os.path.join(HERE, 'icons')))))
 print('fonts:', ', '.join(f"{n} {os.path.getsize(os.path.join(HERE, 'fonts', n)) // 1024} KB" for n in sorted(os.listdir(os.path.join(HERE, 'fonts')))))

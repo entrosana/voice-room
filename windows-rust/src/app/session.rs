@@ -67,6 +67,16 @@ const DID_NOT_WORK: &str = "That didn't work.";
 const BAD_LINK: &str = "That personal link doesn't work. Ask the owner for a new one.";
 const LINK_USED: &str = "This link was already used to choose a password. Log in with your name and that password.";
 const PW_SAVED: &str = "Password saved. You are logged in.";
+// contacts and calls (CALLS.md)
+const CALL_OVER: &str = "That call is over.";
+const CALL_PW: &str = "This room is end-to-end encrypted: enter its password to answer.";
+const ROOM_FULL: &str = "That room is full.";
+const TO_CALL: &str = "Answering the call…";
+const CONTACT_SELF: &str = "That's your own name.";
+const CONTACT_FULL: &str = "Too many contacts or open requests.";
+const CONTACT_GONE: &str = "That request is gone.";
+const CALLS_LIMIT: &str = "Too many calls in the last hour. Try again later.";
+const NOT_IN_ROOM: &str = "Calls go out from the room you are in, once you are connected.";
 
 /// "Noise suppression" in Options: nothing, WebRTC's own filter, or RNNoise.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -175,6 +185,40 @@ pub struct State {
     /// A room link was opened (pasted, or given at start): the room it means, for the window to choose.
     /// The number counts up with each, so the window takes each one once.
     pub link_pick: (u64, String),
+    /// "Calls ring on this computer" (CALLS.md): on unless switched off, kept in account.json.
+    pub calls: bool,
+    /// The address book as the site last sent it, whether it was read since the login, and whether a
+    /// request came in since (the join stream said so): then it is read again.
+    pub book: api::Book,
+    pub book_loaded: bool,
+    pub book_stale: bool,
+    /// The call ringing for you now.
+    pub ring: Option<Ringing>,
+    /// Counts the rings that came while you were in a room: the room plays one plop for each (the ring
+    /// itself would reach the others through the microphone).
+    pub ring_cue: u64,
+    /// The calls you placed from the room you are in, and what the site last said about the last try.
+    pub placed: Vec<api::Placed>,
+    pub placed_msg: String,
+    pub placed_err: bool,
+}
+
+/// A call ringing for you, and what this device is doing with it.
+#[derive(Clone, Debug, Default)]
+pub struct Ringing {
+    pub call: api::Incoming,
+    /// This device picked it up (the answer is on its way, or an encrypted room's password is asked for):
+    /// the site's "answered" for it is this device's own.
+    pub answering: bool,
+    pub msg: String,
+    pub err: bool,
+}
+
+/// How the room thread goes into a room: the join card, or answering the call that rings.
+pub enum Via {
+    Join { room: api::RoomInfo, name: String, password: String },
+    /// The call in State::ring, with an encrypted room's password (or "").
+    Answer(String),
 }
 
 /// The owner dashboard, as the site hands it to the app (api.rs `dashboard`).
@@ -255,6 +299,21 @@ pub enum Cmd {
     OpenLink(String),
     /// The password chosen with a personal link.
     Setup { key: String, name: String, password: String, remember: bool },
+    /// The address book: read it.
+    BookLoad,
+    /// One change to it: "add" (a name), "accept", "decline", "remove" (an account id), "cancel" (a request id).
+    Contact { op: &'static str, value: String },
+    /// "Calls ring on this computer".
+    Calls(bool),
+    /// In a room: ring these contacts (account ids) into it.
+    Ring(Vec<String>),
+    /// Hang up the calls of yours that still ring.
+    HangUp,
+    /// Forget the lines about the calls you placed.
+    ClearPlaced,
+    /// The call that rings for you: answer it (with an encrypted room's password, or ""), or say no.
+    Answer(String),
+    Decline,
 }
 
 pub struct Config {
@@ -285,6 +344,7 @@ struct Kept {
     owner_cookie: Option<String>,
     grant: String,
     notify: bool,
+    calls: bool,
 }
 
 fn kept(dir: &Option<PathBuf>) -> Kept {
@@ -295,6 +355,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
         owner_cookie: v.get("owner_cookie").and_then(Value::as_str).map(str::to_string).filter(|c| !c.is_empty()),
         grant: text(&v, "grant"),
         notify: v.get("notify").and_then(Value::as_bool).unwrap_or(true), // on from the start, as the current app
+        calls: v.get("calls").and_then(Value::as_bool).unwrap_or(true),
         login,
     }
 }
@@ -302,7 +363,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
 /// Writes account.json when something in it changed. From the room's thread only.
 fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
     let Some(dir) = &cfg.data_dir else { return };
-    let (login, remember) = st.lock().map(|s| (s.login.clone(), s.remember)).unwrap_or_default();
+    let (login, remember, calls) = st.lock().map(|s| (s.login.clone(), s.remember, s.calls)).unwrap_or((None, false, true));
     let (notify, grant) = watch.lock().map(|w| (w.notify, w.grant.clone())).unwrap_or((true, String::new()));
     let login = login.filter(|_| remember);
     let cookie = login.as_ref().filter(|l| l.owner).and_then(|_| site.owner_cookie());
@@ -311,6 +372,7 @@ fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
         "owner_cookie": cookie,
         "grant": grant,
         "notify": notify,
+        "calls": calls,
     });
     let text = serde_json::to_string_pretty(&v).unwrap_or_default();
     static LAST: Mutex<String> = Mutex::new(String::new());
@@ -346,7 +408,7 @@ pub struct Handle {
     pub watch: watch::Shared,
 }
 
-fn set(st: &Shared, f: impl FnOnce(&mut State)) {
+pub(crate) fn set(st: &Shared, f: impl FnOnce(&mut State)) {
     if let Ok(mut s) = st.lock() {
         f(&mut s);
     }
@@ -368,10 +430,11 @@ pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
         remember: kept.login.is_some(),
         login: kept.login,
         notify: kept.notify,
+        calls: kept.calls,
         joined_once: !kept.grant.is_empty(),
         ..Default::default()
     }));
-    let watch = watch::new(kept.notify, kept.grant);
+    let watch = watch::new(kept.notify, kept.grant, kept.calls);
     let sound = Arc::new(Sound::default());
     let levels = levels::Shared::default();
     let (st, le, wa, cookie) = (state.clone(), levels.clone(), watch.clone(), kept.owner_cookie);
@@ -458,9 +521,13 @@ fn who(st: &Shared, guest: &str) -> api::Who {
 /// The login stopped working (removed, or its password changed elsewhere): back to the general login.
 fn logged_out(site: &api::Site, st: &Shared) {
     site.set_owner_cookie(None);
+    sound::ring(false);
     set(st, |s| {
         s.login = None;
         s.my_room = None;
+        s.book = api::Book::default();
+        s.book_loaded = false;
+        s.ring = None;
         s.busy = false;
         s.card_msg.clear();
         s.join_msg = LOGGED_OUT.to_string();
@@ -492,7 +559,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
         }
     };
     site.set_owner_cookie(owner_cookie);
-    watch::start(site.clone(), cfg.events_url.clone(), watch.clone(), cfg.tray.clone());
+    watch::start(site.clone(), cfg.events_url.clone(), watch.clone(), cfg.tray.clone(), st.clone(), ctx.clone());
     let mut prefs = Prefs { noise_suppression: cfg.noise_suppression, volume: cfg.volume, bitrate: cfg.bitrate };
     audio::start();
     audio::set_volume(prefs.volume);
@@ -504,6 +571,8 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
     }
     let mut want = Want::default();
     refresh(&site, &st, &mut want).await;
+    let mut heard_as = Listened::default();
+    heard_as.again(&cfg, &site, &st, &watch).await;
     ctx.request_repaint();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.tick().await;
@@ -512,6 +581,30 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
             cmd = rx.recv() => match cmd {
                 None => break,
                 Some(Cmd::Refresh) => refresh(&site, &st, &mut want).await,
+                // into a room by the join card or by answering a call; a call answered while in a room leaves
+                // that room for the caller's
+                Some(Cmd::Join { room, name, password }) => {
+                    let mut via = Via::Join { room, name, password };
+                    while let Some(pw) = in_room(&cfg, &site, via, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await {
+                        via = Via::Answer(pw);
+                    }
+                    refresh(&site, &st, &mut want).await;
+                }
+                Some(Cmd::Answer(pw)) => {
+                    let mut via = Via::Answer(pw);
+                    while let Some(pw) = in_room(&cfg, &site, via, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await {
+                        via = Via::Answer(pw);
+                    }
+                    refresh(&site, &st, &mut want).await;
+                }
+                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline | Cmd::ClearPlaced)) => {
+                    calls_cmd(&site, &st, &watch, c).await;
+                }
+                Some(Cmd::Ring(_)) => set(&st, |s| {
+                    s.placed_msg = NOT_IN_ROOM.to_string();
+                    s.placed_err = true;
+                }),
+                Some(Cmd::HangUp) => {}
                 Some(Cmd::RoomLink(token)) => {
                     want = Want { token: Some(token), fresh: true };
                     refresh(&site, &st, &mut want).await;
@@ -525,10 +618,6 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                             refresh(&site, &st, &mut want).await;
                         }
                     }
-                }
-                Some(Cmd::Join { room, name, password }) => {
-                    in_room(&cfg, &site, room, name, password, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await;
-                    refresh(&site, &st, &mut want).await;
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
                 Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
@@ -550,10 +639,307 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     refresh(&site, &st, &mut want).await;
                 }
             },
-            _ = tick.tick() => refresh(&site, &st, &mut want).await,
+            _ = tick.tick() => {
+                refresh(&site, &st, &mut want).await;
+                // a contact request came in through the join stream: the address book as it is now
+                if st.lock().map(|s| s.book_stale && s.login.is_some()).unwrap_or(false) {
+                    load_book(&site, &st).await;
+                }
+            }
         }
+        // logged in or out, or a day went by: the join stream's proof for this account's calls
+        heard_as.again(&cfg, &site, &st, &watch).await;
         keep(&cfg, &site, &st, &watch);
         ctx.request_repaint();
+    }
+}
+
+/// The join stream brings an account's calls only with a join proof of that account (join.php "listen"):
+/// asked for at the start, after each login or logout, and once a day (the site takes one for 90 days).
+#[derive(Default)]
+struct Listened {
+    /// Whose proof the stream has: the login's token, "owner", or "" for none.
+    who: String,
+    at: Option<std::time::Instant>,
+}
+
+impl Listened {
+    async fn again(&mut self, cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
+        let asker = who(st, "");
+        let now_who = match &asker {
+            api::Who::Login(t) => t.clone(),
+            api::Who::Owner => "owner".to_string(),
+            api::Who::Guest(_) => String::new(),
+        };
+        let stale = self.at.map(|t| t.elapsed() > Duration::from_secs(86_400)).unwrap_or(true);
+        if now_who == self.who && !(stale && !now_who.is_empty()) {
+            return;
+        }
+        let grant = if now_who.is_empty() {
+            String::new()
+        } else {
+            match site.listen(&asker, &cfg.device).await {
+                Ok(g) => g.unwrap_or_default(),
+                Err(e) => {
+                    log::info!("calls: no proof to listen with yet ({e:#}); asked again in a minute");
+                    self.at = Some(std::time::Instant::now() - Duration::from_secs(86_400 - 60));
+                    return;
+                }
+            }
+        };
+        log::info!("calls: {}", if grant.is_empty() { "not listened for (no account)" } else { "the join stream listens for this account's calls" });
+        if let Ok(mut w) = watch.lock() {
+            w.account_grant = grant;
+        }
+        self.who = now_who;
+        self.at = Some(std::time::Instant::now());
+        // the book of the account now (or none); a ring of the one before is not this one's
+        if self.who.is_empty() {
+            set(st, |s| {
+                s.book = api::Book::default();
+                s.book_loaded = false;
+            });
+        } else {
+            load_book(site, st).await;
+        }
+    }
+}
+
+/// The account behind the address book and the calls; None: a guest (logged out).
+fn account_of(st: &Shared) -> Option<api::Who> {
+    match who(st, "") {
+        api::Who::Guest(_) => None,
+        w => Some(w),
+    }
+}
+
+async fn load_book(site: &api::Site, st: &Shared) {
+    let Some(asker) = account_of(st) else { return };
+    match site.book(&asker).await {
+        Ok(b) => set(st, |s| {
+            s.book = b;
+            s.book_loaded = true;
+            s.book_stale = false;
+            s.busy = false;
+        }),
+        Err(e) if e.downcast_ref::<api::JoinRefused>().map(|r| r.status == 401).unwrap_or(false) => logged_out(site, st),
+        Err(_) => card(st, NETWORK, true),
+    }
+}
+
+/// The address book's changes, the "Calls ring on this computer" switch, saying no to a ring: the same in a
+/// room and outside one.
+async fn calls_cmd(site: &api::Site, st: &Shared, watch: &watch::Shared, cmd: Cmd) {
+    match cmd {
+        Cmd::BookLoad => load_book(site, st).await,
+        Cmd::Contact { op, value } => {
+            let Some(asker) = account_of(st) else { return };
+            // the name for what is said afterwards: the one typed, or the contact's own
+            let book = st.lock().map(|s| s.book.clone()).unwrap_or_default();
+            let name = if op == "add" {
+                value.trim().to_string()
+            } else {
+                book.contacts.iter().chain(book.incoming.iter()).find(|c| c.id == value).map(|c| c.name.clone()).unwrap_or_default()
+            };
+            set(st, |s| s.busy = true);
+            let said = match site.contact(&asker, op, &value).await {
+                Ok((200, _, state)) => match (op, state.as_str()) {
+                    ("add", "connected") | ("accept", _) => Some((format!("{name} is in your contacts now."), false)),
+                    ("add", _) => Some((format!("Request sent to {name}. Once it is accepted, you can call each other."), false)),
+                    ("remove", _) => Some((format!("{name} is no longer in your contacts."), false)),
+                    _ => None,
+                },
+                Ok((401, _, _)) => return logged_out(site, st),
+                Ok((429, _, _)) => Some((LIMITED.to_string(), true)),
+                Ok((_, code, _)) => Some((
+                    match code.as_str() {
+                        "self" => CONTACT_SELF.to_string(),
+                        "already" => format!("{name} is in your contacts already."),
+                        "full" => CONTACT_FULL.to_string(),
+                        "name" => BAD_NAME.to_string(),
+                        "request" => CONTACT_GONE.to_string(),
+                        _ => DID_NOT_WORK.to_string(),
+                    },
+                    true,
+                )),
+                Err(_) => Some((NETWORK.to_string(), true)),
+            };
+            let (text, err) = said.unwrap_or_default();
+            card(st, &text, err);
+            load_book(site, st).await;
+        }
+        Cmd::Calls(on) => {
+            set(st, |s| s.calls = on);
+            if let Ok(mut w) = watch.lock() {
+                w.calls = on;
+            }
+            if !on {
+                ring_off(st, None);
+            }
+            log::info!("calls ring on this computer: {}", if on { "on" } else { "off" });
+        }
+        Cmd::Decline => {
+            let ring = st.lock().ok().and_then(|s| s.ring.clone());
+            if let (Some(r), Some(asker)) = (ring, account_of(st)) {
+                if let Ok(mut w) = watch.lock() {
+                    w.ended.insert(r.call.id.clone());
+                }
+                ring_off(st, Some(&r.call.id));
+                match site.call_end(&asker, "decline", &r.call.id).await {
+                    Ok(state) => log::info!("call declined (the site: {state})"),
+                    Err(e) => log::warn!("the site did not hear the no: {e:#}"),
+                }
+            }
+        }
+        Cmd::ClearPlaced => set(st, |s| {
+            s.placed.clear();
+            s.placed_msg.clear();
+        }),
+        _ => {}
+    }
+}
+
+/// The ring stops (that call's, or any): no card, no sound.
+pub(crate) fn ring_off(st: &Shared, id: Option<&str>) {
+    let mut was = false;
+    set(st, |s| {
+        if s.ring.as_ref().map(|r| id.map(|i| r.call.id == i).unwrap_or(true)).unwrap_or(false) {
+            s.ring = None;
+            was = true;
+        }
+    });
+    if was {
+        sound::ring(false);
+    }
+}
+
+/// Rings contacts into the room you are in (CALLS.md "call ring").
+async fn place_calls(site: &api::Site, st: &Shared, room_id: &str, to: &[String]) {
+    let Some(asker) = account_of(st) else { return };
+    let said = match site.ring(&asker, room_id, to).await {
+        Ok(Ok((_, calls))) => {
+            log::info!("calls placed: {}", calls.iter().map(|c| c.state.as_str()).collect::<Vec<_>>().join(", "));
+            set(st, |s| {
+                for c in calls {
+                    // the same person again: the newer line replaces the older
+                    s.placed.retain(|x| x.to != c.to);
+                    s.placed.push(c);
+                }
+            });
+            None
+        }
+        Ok(Err((401, _))) => return logged_out(site, st),
+        Ok(Err((status, code))) => Some(match (status, code.as_str()) {
+            (429, "too_many_calls") => CALLS_LIMIT.to_string(),
+            (429, _) => LIMITED.to_string(),
+            (403, _) => NOT_IN_ROOM.to_string(),
+            (404, _) => ROOM_GONE.to_string(),
+            (409, "room_full") => ROOM_FULL.to_string(),
+            _ => DID_NOT_WORK.to_string(),
+        }),
+        Err(_) => Some(NETWORK.to_string()),
+    };
+    set(st, |s| {
+        s.placed_err = said.is_some();
+        s.placed_msg = said.unwrap_or_default();
+    });
+}
+
+/// Calls of yours that still ring (or are being picked up).
+fn placed_live(st: &Shared) -> Vec<String> {
+    st.lock()
+        .map(|s| s.placed.iter().filter(|c| !c.id.is_empty() && matches!(c.state.as_str(), "ringing" | "answering")).map(|c| c.id.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// How the calls that still ring stand now.
+async fn poll_placed(site: &api::Site, st: &Shared) {
+    let ids = placed_live(st);
+    let Some(asker) = account_of(st) else { return };
+    if ids.is_empty() {
+        return;
+    }
+    if let Ok(states) = site.call_states(&asker, &ids).await {
+        set(st, |s| {
+            for (id, state) in states {
+                if let Some(c) = s.placed.iter_mut().find(|c| c.id == id) {
+                    c.state = state;
+                }
+            }
+        });
+    }
+}
+
+/// Hangs up every call of yours that still rings.
+async fn hang_up(site: &api::Site, st: &Shared) {
+    let Some(asker) = account_of(st) else { return };
+    for id in placed_live(st) {
+        if let Ok(state) = site.call_end(&asker, "cancel", &id).await {
+            set(st, |s| {
+                if let Some(c) = s.placed.iter_mut().find(|c| c.id == id) {
+                    c.state = state;
+                }
+            });
+        }
+    }
+}
+
+/// Answering did not bring you in: say why on the ring (it can be tried again), or end it.
+fn answer_failed(st: &Shared, e: &anyhow::Error) {
+    let (keep, text) = match e.downcast_ref::<engine::NotIn>() {
+        Some(engine::NotIn::NeedsPassword) => (true, CALL_PW),
+        Some(engine::NotIn::Refused(c)) if c == "auth" => (true, WRONG_PW),
+        Some(engine::NotIn::Refused(c)) if c == "rate_limited" => (true, LIMITED),
+        Some(engine::NotIn::Refused(c)) if c == "room_full" => (false, ROOM_FULL),
+        Some(engine::NotIn::Refused(c)) if c == "room" => (false, ROOM_GONE),
+        Some(engine::NotIn::Over(_)) => (false, CALL_OVER),
+        Some(_) => (true, SERVER),
+        None if e.downcast_ref::<api::NoAnswer>().is_some() => (true, NETWORK),
+        None => (true, SERVER),
+    };
+    log::info!("answering the call: {e:#}");
+    set(st, |s| {
+        s.phase = Phase::Idle;
+        match s.ring.as_mut().filter(|_| keep) {
+            Some(r) => {
+                r.msg = text.to_string();
+                r.err = true;
+            }
+            None => {
+                s.ring = None;
+                s.join_msg = text.to_string();
+                s.join_err = true;
+            }
+        }
+    });
+    if !keep {
+        sound::ring(false);
+    }
+}
+
+/// The room an answered call leads into, as the room list knows it (else as the answer names it).
+fn room_info_for(st: &Shared, j: &api::Join) -> api::RoomInfo {
+    if let Some(r) = st.lock().ok().and_then(|s| s.rooms.iter().find(|r| r.id == j.room_id).cloned()) {
+        return r;
+    }
+    let kind = if j.room_id == "main" {
+        "main"
+    } else if j.room_id.starts_with('x') {
+        "private"
+    } else {
+        "owner"
+    };
+    api::RoomInfo {
+        id: j.room_id.clone(),
+        name: j.room_name.clone(),
+        kind: kind.to_string(),
+        pw: false,
+        e2ee: j.e2ee,
+        own: false,
+        mine: false,
+        unlisted: true,
+        people: None,
+        link: String::new(),
     }
 }
 
@@ -1437,12 +1823,12 @@ async fn moderation(site: &api::Site, st: &Shared, info: &api::RoomInfo) {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// One stay in a room, from the join (or the answered call) to leaving. Some(password): a call was answered
+/// in the room, so this one was left for the caller's (with that room's password, if it is encrypted).
 async fn in_room(
     cfg: &Config,
     site: &Arc<api::Site>,
-    info: api::RoomInfo,
-    name: String,
-    password: String,
+    via: Via,
     prefs: &mut Prefs,
     rx: &mut UnboundedReceiver<Cmd>,
     st: &Shared,
@@ -1450,7 +1836,23 @@ async fn in_room(
     levels: &levels::Shared,
     watch: &watch::Shared,
     ctx: &egui::Context,
-) {
+) -> Option<String> {
+    let answering = match &via {
+        Via::Answer(_) => {
+            let ring = st.lock().ok().and_then(|s| s.ring.clone())?;
+            // picked up here: the site's "answered" from now on is this device's own, and the sound stops
+            set(st, |s| {
+                if let Some(r) = s.ring.as_mut() {
+                    r.answering = true;
+                    r.msg.clear();
+                    r.err = false;
+                }
+            });
+            sound::ring(false);
+            Some(ring)
+        }
+        Via::Join { .. } => None,
+    };
     set(st, |s| {
         s.phase = Phase::Joining;
         s.join_msg.clear();
@@ -1470,21 +1872,45 @@ async fn in_room(
             s.join_err = true;
         });
         ctx.request_repaint();
+        None
     };
 
     // The sound devices come before the join. Without a microphone the room is joined all the same, as on
     // the page: you hear the others, and "Enable microphone" looks for one again.
     let mut audio = if cfg.test_tone { None } else { open_audio(prefs) };
-    let asker = who(st, &name);
-    let prep = match engine::prepare(site, &info, &asker, &password, &cfg.device).await {
-        Ok(p) => p,
-        Err(e) => match in_words(&e) {
-            Some(msg) => return fail(msg),
-            None => {
-                set(st, |s| s.phase = Phase::Idle);
-                return logged_out(site, st);
+    let (info, prep) = match via {
+        Via::Join { room, name, password } => {
+            let asker = who(st, &name);
+            match engine::prepare(site, &room, &asker, &password, &cfg.device).await {
+                Ok(p) => (room, p),
+                Err(e) => match in_words(&e) {
+                    Some(msg) => return fail(msg),
+                    None => {
+                        set(st, |s| s.phase = Phase::Idle);
+                        logged_out(site, st);
+                        return None;
+                    }
+                },
             }
-        },
+        }
+        Via::Answer(password) => {
+            let ring = answering.as_ref()?;
+            match engine::prepare_answer(site, &who(st, ""), &ring.call.id, &password, &cfg.device).await {
+                Ok(p) => {
+                    if let Ok(mut w) = watch.lock() {
+                        w.ended.insert(ring.call.id.clone());
+                    }
+                    set(st, |s| s.ring = None);
+                    log::info!("call answered: into the caller's room");
+                    (room_info_for(st, &p.join), p)
+                }
+                Err(e) => {
+                    answer_failed(st, &e);
+                    ctx.request_repaint();
+                    return None;
+                }
+            }
+        }
     };
     let j = prep.join;
     let mut ro = RoomOptions::default();
@@ -1574,6 +2000,15 @@ async fn in_room(
     let mut recover_at: Option<tokio::time::Instant> = None;
     let joined_at = tokio::time::Instant::now();
     let mut link_script = test_link();
+    // calls (CALLS.md): the ones you place are looked at every 2 s while they ring; a call that rings for
+    // you while you are here plays one plop (through the gate), not the ring; answering it leaves this room
+    let mut call_tick = tokio::time::interval(Duration::from_secs(2));
+    let mut cue_seen = st.lock().map(|s| s.ring_cue).unwrap_or(0);
+    let mut answer_next: Option<String> = None;
+    set(st, |s| {
+        s.placed.clear();
+        s.placed_msg.clear();
+    });
     show_people(&room, muted, st);
     moderation(site, st, &info).await;
     ctx.request_repaint();
@@ -1726,8 +2161,22 @@ async fn in_room(
                     tokio::time::sleep(Duration::from_millis(700)).await;
                     moderation(site, st, &info).await;
                 }
+                Some(Cmd::Ring(to)) => {
+                    place_calls(site, st, &info.id, &to).await;
+                    call_tick.reset();
+                }
+                Some(Cmd::HangUp) => hang_up(site, st).await,
+                Some(Cmd::Answer(pw)) => {
+                    answer_next = Some(pw);
+                    break TO_CALL;
+                }
+                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline | Cmd::ClearPlaced)) => {
+                    calls_cmd(site, st, watch, c).await;
+                    keep(cfg, site, st, watch);
+                }
                 Some(_) => {}
             },
+            _ = call_tick.tick(), if !placed_live(st).is_empty() => poll_placed(site, st).await,
             _ = async { tokio::time::sleep_until(notice_until.unwrap()).await }, if notice_until.is_some() => {
                 notice_until = None;
                 set(st, |s| s.room_msg.clear());
@@ -1744,6 +2193,11 @@ async fn in_room(
             }
             _ = sfx_tick.tick() => {
                 sfx.watch(&room).await;
+                let cue = st.lock().map(|s| s.ring_cue).unwrap_or(cue_seen);
+                if cue != cue_seen {
+                    cue_seen = cue;
+                    sfx.play(sound::Plop::Join); // a call rings for you: one plop, gated like the others
+                }
                 // a headset plugged in or out: the microphone list follows, as the page's does
                 mics_tick += 1;
                 if mics_tick % 3 == 0 {
@@ -1776,6 +2230,8 @@ async fn in_room(
     if let Ok(mut w) = watch.lock() {
         w.in_room = false;
     }
+    // a call of yours that still rings would bring someone into a room you are no longer in
+    hang_up(site, st).await;
     let _ = room.close().await;
     drop(audio);
     if let Ok(mut heard) = sound.heard.lock() {
@@ -1796,10 +2252,13 @@ async fn in_room(
         s.mic_retry = false;
         s.moderator = false;
         s.weak = false;
+        s.placed.clear();
+        s.placed_msg.clear();
         s.join_msg = how.to_string();
-        s.join_err = how != LEFT;
+        s.join_err = how != LEFT && how != TO_CALL;
     });
     ctx.request_repaint();
+    answer_next
 }
 
 #[cfg(test)]

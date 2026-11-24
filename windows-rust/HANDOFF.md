@@ -19,6 +19,23 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.0 (2026-11-24, PUBLISHED 16:15 on the owner's «Yes», EXE sha256 23589ffd0ab62c19…c4ab5794, 41497088
+>   bytes; zip in Nextcloud Bridge/from-sygnif/voiceroom-0.6.0-windows-x64.zip): contacts and calls.** Gate: unit 31
+>   Linux + 31 under Wine, rusttest 28, leak test clean, test/calls.js 23 (Linux release) and 10 (this EXE under
+>   Wine via test/voiceroom-gui-wine, CALLS_ONLY=answer). The owner: «adressable to individual
+>   users, adding a contactbook Feature with contacts who connected their Accounts. Then when i am in a room i
+>   can open adress book and select connected contacts to call into the room», «Both accept», then «Owner sees
+>   all also» (his book lists every account, `Contact::pair` false where not both-accepted: no Remove). The contract is
+>   main's `CALLS.md`; the server part (main: lib.php, join.php, notify.php, fcm.php, wss-front.mjs) must be live
+>   before this app is published (an old join.php would take "contacts" for a join). In the app: "Contacts" in
+>   the name menu (`ui::contacts_card`), "Call someone into this room" (`ui::call_section`, `Cmd::Ring`, polled
+>   every 2 s in `in_room`), the ring card (`ui::ring_card`; `Cmd::Answer` leaves a room for the caller's via
+>   `session::Via::Answer`, `engine::prepare_answer` for an encrypted room), the stream's `call`/`call_end`/
+>   `contact` events (`watch.rs`, with a join proof of the account from join.php "listen"), the ring
+>   (`sound::ring`, `assets/ring.wav` = main's `sounds/ring.wav`, looped outside a room, one gated plop in a room),
+>   "Calls ring on this computer" (account.json "calls"). Bench: `test/calls.js` (23 checks, needs main's bench
+>   with the calls code and its own plain-http wss-front.mjs), `cargo test` 31. Not tried: Windows' own balloon
+>   and PlaySound loop (Linux builds play nothing), a real laptop.
 > Checks for each: unit tests on Linux and under Wine, `rusttest.js` 28/28 and `leakscan.js` with the EXE
 > under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word.
 

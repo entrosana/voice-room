@@ -101,6 +101,18 @@ impl Tray {
         self.job(Job::Balloon { head: text.to_string(), text: " ".to_string(), plop, quiet: true });
     }
 
+    /// A notification with a title line and a text, quiet (a call: the ring is its sound; a missed call).
+    pub fn note(&self, head: &str, text: &str) {
+        log::info!("notification: a call's");
+        let text = if text.trim().is_empty() { " " } else { text };
+        self.job(Job::Balloon { head: head.to_string(), text: text.to_string(), plop: false, quiet: true });
+    }
+
+    /// The window comes up (a call rings): shown, restored, in front where Windows allows it.
+    pub fn bring_up(&self) {
+        os::bring_up(&self.0);
+    }
+
     /// What the icon says when the mouse rests on it: who is in the room.
     pub fn tip(&self, text: &str) {
         if let Ok(mut t) = self.0.tip.lock() {
@@ -142,6 +154,7 @@ mod os {
     pub fn hide(_: &Inner) {}
     pub fn remove(_: &Inner) {}
     pub fn wake(_: &Inner) {}
+    pub fn bring_up(_: &Inner) {}
     pub fn already_running(_: bool) -> bool {
         false
     }
@@ -339,6 +352,14 @@ mod os {
         let hwnd = inner.icon.load(Ordering::Relaxed) as HWND;
         if !hwnd.is_null() {
             unsafe { PostMessageW(hwnd, WM_JOBS, 0, 0) };
+        }
+    }
+
+    /// The icon's own window shows the app's window (as a second start does): it may bring it forward.
+    pub fn bring_up(inner: &Inner) {
+        let hwnd = inner.icon.load(Ordering::Relaxed) as HWND;
+        if !hwnd.is_null() {
+            unsafe { PostMessageW(hwnd, WM_SHOW, 0, 0) };
         }
     }
 
