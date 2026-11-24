@@ -132,6 +132,14 @@ impl Tray {
         os::remove(&self.0);
     }
 
+    /// The app ends for an update (update.rs, 0.6.6): the new version is already started and waits for this one.
+    pub fn end(&self) {
+        self.remove();
+        log::info!("the app ends: the update takes its place");
+        log::logger().flush();
+        std::process::exit(0);
+    }
+
     fn job(&self, job: Job) {
         if !self.0.added.load(Ordering::Relaxed) {
             return;
@@ -558,6 +566,19 @@ mod os {
             AppendMenuW(m, MF_POPUP, keys as usize, wide("Microphone keys in every window").as_ptr());
         }
         item(7, "Show a test notification", 0);
+        // the update (0.6.6): only outside a room
+        let (idle, offer) = inner
+            .link
+            .get()
+            .and_then(|l| l.state.lock().ok().map(|s| (s.phase == Phase::Idle, s.update.as_ref().map(|o| o.version.clone()))))
+            .unwrap_or((false, None));
+        if idle {
+            AppendMenuW(m, MF_SEPARATOR, 0, null());
+            if let Some(v) = &offer {
+                item(8, &format!("Update to Voice Room native {v}"), 0);
+            }
+            item(9, "Check for updates", 0);
+        }
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         item(4, "Quit Voice Room", 0);
         let mut pt = POINT { x: 0, y: 0 };
@@ -587,6 +608,12 @@ mod os {
                 let talk = (c as usize).checked_sub(M_TALK + 1).and_then(|i| TALK.get(i));
                 log::info!("icon menu: the key to hold for talking in every window: {}", talk.map(|k| k.label).unwrap_or("none"));
                 send(inner, Cmd::SysKeys(SysKeys { talk, ..chosen }));
+            }
+            8 | 9 => {
+                if let Some(l) = inner.link.get() {
+                    let _ = l.tx.send(if cmd == 8 { Cmd::Update } else { Cmd::UpdateCheck });
+                }
+                show(inner);
             }
             7 => {
                 // does Windows show this app's notifications at all? (Do Not Disturb, app turned off)

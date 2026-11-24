@@ -8,7 +8,7 @@ owner has said to deploy it.
 | | Script | What | State |
 |---|---|---|---|
 | 1 | `owner-app-data.py` | the owner dashboard as data, for the app's own dashboard | live since 2026-11-23 |
-| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); from 0.7.0 `publish.sh` signs the version file |
+| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); since 0.6.6 `publish.sh` signs the version file (e14's updater) |
 | 3 | the branch `web-speaker-keys` (pull request 4 against `main`) | the page's loudspeaker list and its keys M and space bar | **not live**: written 2026-11-24, tested on the bench only |
 
 Since 2026-11-24, about 20:30, the site runs on a rented machine at Infomaniak (`ssh voicehost` on e14) and no
@@ -73,7 +73,7 @@ beside it». The page's line then reads:
 
 `../publish.sh` is the other half, the twin of `windows/publish.sh`: it uploads `dist/VoiceRoomNative.exe`, then
 writes `download/windows-native.json` from that very file (`{"version", "exe", "sha256", "size"}`, the fields
-the WebView2 app's `windows.json` has, and from 0.7.0 `"sig"`, the signature the app's updater asks for: "The
+the WebView2 app's `windows.json` has, and since 0.6.6 `"sig"`, the signature the app's updater asks for: "The
 update key" below), and compares what the site hands out with what it uploaded. It builds nothing, and it refuses an EXE whose version details
 are not `Cargo.toml`'s version. `./publish.sh --dry` only prints what it would publish.
 
@@ -125,27 +125,17 @@ Tested, in the cloud session, against copies of `main`'s files (f842140):
 **To take the link off again:** remove `download/windows-native.json` on the server (apps that look for
 updates then find none and stay as they are).
 
-### The update key (from 0.7.0): once, on e14, on the owner's word
+### The update key (since 0.6.6, e14's)
 
-From 0.7.0 the app takes an update only if `download/windows-native.json` carries a signature (`"sig"`) over
-its version, file name, size and SHA-256, made with the key whose public half is compiled into the app
-(`../update-key.pub`). The site alone can then not make an app run something: whoever changes the EXE or
-the version file on the server lacks the key. Without a line in `update-key.pub` a build takes no update, and
-`publish.sh` publishes the version file unsigned, as before.
+Since 0.6.6 the app updates itself, with e14's own updater (`../src/app/update.rs`; `../HANDOFF.md`, the
+entry "0.6.6"): it takes a version only if `download/windows-native.json` carries a signature (`"sig"`) that
+holds for the key built into the app, and `publish.sh` makes that signature with the key's private half from
+the vault. The site alone can then not make an app run something. With the key lost, no installed app can be
+updated any more: it belongs in the vault's backup.
 
-1. Make the key (the two commands stand in `../update-key.pub`): the private half goes straight into `pass`
-   (`voice-room/native-update-key`) and nowhere else; the public half becomes the one line of that file.
-   Commit the file. **Keep the `pass` entry in the vault's backup:** with the key lost, no installed app can
-   be updated any more (they trust the key they were built with), and each user fetches the next version by hand.
-2. Build the EXE after that (the key is compiled in) and publish with `./publish.sh` as before: it signs with
-   the key from `pass`, checks the signature, and refuses an EXE that does not carry that key or a key
-   whose public half is not the file's.
-3. The first version with a key reaches people by hand, like every version so far; from the next one on the
-   app offers it itself.
-
-Not proven: the swap of the running EXE on Windows (written as the WebView2 app does it; on the bench it is
-proven with the Linux program: `../test/updaterun.sh`). The link is gone with the
-next page load; the EXE can stay or go.
+(This section described another updater for a day: the cloud session had built one as well, with the key's
+public half in a file `update-key.pub` and no key made. It was taken out on 2026-11-25 when 0.6.6 came with
+e14's own; `../HANDOFF.md`, top.)
 
 ### What the owner should know before he says yes
 
@@ -153,9 +143,8 @@ next page load; the EXE can stay or go.
   line with its own "Voice Room for Windows 2.5.1 · Check for updates" (`windows/main.go`, the script it puts
   into the page). They see the link in a browser. Telling them inside the app takes a new version of that
   app. The Android app does not show that line at all.
-- **The native app updates itself from 0.7.0 on, once it has a key** (`../../UPDATES.md`, and "The update
-  key" below). Versions before that, and a build without a key, are replaced by hand: fetched from the page
-  again and put in the old one's place.
+- **The native app updates itself since 0.6.6** (`../../UPDATES.md`, and "The update key" above). Versions
+  before that are replaced by hand: fetched from the page again and put in the old one's place.
 - **Not code-signed**, like the current app: SmartScreen asks at the first start (More info, Run anyway); a PC
   with Smart App Control switched on does not start it at all.
 - **Side by side:** the two apps have names of their own for the EXE, the folder under `%LOCALAPPDATA%`
@@ -221,7 +210,7 @@ What 0.7.0 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choic
 talk»): "Your loudspeaker" in Options under the microphone, and in the room M to mute and unmute and the
 space bar to talk while held: `site/index.php`, `site/app.js`, `bench/keysout.js` (39 checks;
 `bench/optstest.js` passes unchanged), `README.md`, with `main` up to 161ee08 (contacts and calls) merged in,
-and the Android app's keys beside them (`../HANDOFF.md`, top, point 5). They are the branch
+and the Android app's keys beside them (`../HANDOFF.md`, top, point 4). They are the branch
 `web-speaker-keys` on GitHub, pushed on the owner's word (2026-11-24), with the draft pull request
 https://github.com/entrosana/voice-room/pull/4 against `main`. (Until that word they were kept in this
 folder as a patch; that file is gone again, the branch is the one place.)

@@ -27,9 +27,16 @@ mod session {
         Reconnecting,
     }
 
+    /// update.rs's offer, as far as the icon's menu reads it (e14's updater, 0.6.6).
+    #[derive(Clone, Debug, Default)]
+    pub struct Offer {
+        pub version: String,
+    }
+
     #[derive(Default)]
     pub struct State {
         pub phase: Phase,
+        pub update: Option<Offer>,
         pub sys_keys: mic_keys::SysKeys,
     }
 
@@ -41,6 +48,8 @@ mod session {
         Talk(mic_keys::Hold, bool),
         SysKeys(mic_keys::SysKeys),
         Notify(bool),
+        Update,
+        UpdateCheck,
     }
 }
 

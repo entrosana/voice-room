@@ -7,7 +7,15 @@
 set -euo pipefail
 B=$(cd "$(dirname "$0")" && pwd)
 PORT=${PORT:-8790}; CT=${CT:-vr-rooms}   # a second bench: PORT=8791 CT=vr-rooms-android ./setup.sh (in its own copy of this folder)
-[ -f "$B/livekit.pid" ] && kill "$(cat "$B/livekit.pid")" 2>/dev/null || true
+# the media server of the run before goes first, and for good: on a plain kill LiveKit waits for its
+# participants, and a new one started meanwhile finds the port taken and ends at once
+if [ -f "$B/livekit.pid" ]; then
+  old=$(cat "$B/livekit.pid")
+  kill "$old" 2>/dev/null || true
+  for _ in $(seq 1 12); do kill -0 "$old" 2>/dev/null || break; sleep 0.25; done
+  kill -9 "$old" 2>/dev/null || true
+  for _ in $(seq 1 12); do kill -0 "$old" 2>/dev/null || break; sleep 0.25; done
+fi
 rm -f "$B/livekit.pid"
 if [ -z "${LK_BIN:-}" ] && docker info >/dev/null 2>&1; then
   docker rm -f "$CT" >/dev/null 2>&1 || true

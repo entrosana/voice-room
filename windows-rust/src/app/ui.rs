@@ -66,6 +66,8 @@ pub struct Hooks {
     pub auto_call: Vec<String>,
     /// Only the ground is drawn (the picture test/ground.sh lays beside a browser's).
     pub ground_test: bool,
+    /// The update on the bench (test/update.js): "Update" is clicked by itself once a version is on offer.
+    pub auto_update: bool,
 }
 
 /// Outside the room one card shows at a time.
@@ -104,6 +106,8 @@ pub struct App {
     menu_open: bool,
     /// The stale address book was asked for again (once per stale spell; see `topbar`).
     book_asked: bool,
+    /// The bench's "Update" click was made (Hooks::auto_update): once.
+    update_sent: bool,
     /// What the window itself has to say in the open card (a field left empty, two passwords that
     /// differ); else the room thread's message shows.
     local_msg: Option<(String, bool)>,
@@ -192,6 +196,7 @@ impl App {
             focus: false,
             menu_open: false,
             book_asked: false,
+            update_sent: false,
             local_msg: None,
             login_name: String::new(),
             login_pw: String::new(),
@@ -445,16 +450,27 @@ impl eframe::App for App {
         }
         self.closing(ctx);
 
-        // never taller than the screen (the current app: 94 % of the work area)
+        // never taller than the screen's work area (the current app: 94 % of it), and inside it with the title bar.
+        // The window opens 880 points tall, centred on the whole screen: on a small one (1920x1080 at 150 % = 720
+        // points) its top was above the screen, and only shrinking it left it there (the owner, 0.6.5: «why is
+        // the app apearing cut off»). So it is fitted to the work area (without the taskbar) and moved into it.
         if !self.sized && (std::env::var_os("VOICEROOM_SCALE").is_some() || std::env::var_os("VOICEROOM_HEIGHT").is_some()) {
             self.sized = true; // an enlarged test window keeps its size
         }
         if !self.sized {
-            if let Some(m) = ctx.input(|i| i.viewport().monitor_size) {
+            if let Some(area) = work_area(ctx) {
                 self.sized = true;
-                let h = (m.y * 0.94 - 40.0).min(880.0);
-                if h < 880.0 && h > 400.0 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(470.0, h)));
+                let h = (area.height() * 0.94 - 40.0).min(880.0).max(400.0);
+                let size = vec2(470.0, h);
+                if h < 880.0 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                let frame = vec2(16.0, 40.0); // borders and title bar, roughly
+                let want = pos2(area.center().x - (size.x + frame.x) / 2.0, (area.center().y - (size.y + frame.y) / 2.0).max(area.top()));
+                let off = ctx.input(|i| i.viewport().outer_rect).map(|o| o.top() < area.top() || o.bottom() > area.bottom() + 1.0).unwrap_or(true);
+                if h < 880.0 || off {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(want));
+                    log::info!("window: {}x{} points, moved into the work area {}x{} at {},{}", size.x, h.round(), area.width().round(), area.height().round(), want.x.round(), want.y.round());
                 }
             }
         }
@@ -908,6 +924,19 @@ impl App {
                 (st.join_msg.clone(), st.join_err)
             };
             msg(ui, p, s, &text, err);
+            // the update (0.6.6, update.rs), as on Android: "… is available." and its button. This card is not
+            // shown in a room, and the session looks only outside one
+            if !st.update_msg.is_empty() {
+                ui.add_space(10.0);
+                msg(ui, p, s, &st.update_msg, st.update_err);
+                if st.update.is_some() && !st.update_busy {
+                    ui.add_space(6.0);
+                    let auto = self.hooks.auto_update && !std::mem::replace(&mut self.update_sent, true);
+                    if widgets::small_ctl(ui, p, s, "Update", false).clicked() || auto {
+                        self.send(Cmd::Update);
+                    }
+                }
+            }
             // where the page says "Get the app: Android · Windows": which app this is
             ui.add_space(14.0);
             let g = theme::line(ui, &format!("native rust build {VERSION}"), theme::mono(s.small), p.muted, 0.04 * s.small);
@@ -2017,3 +2046,19 @@ fn credit(ui: &mut Ui, p: &Pal) {
     }
 }
 
+
+/// The screen's work area (without the taskbar) in points: Windows' own (the primary screen, where the window opens);
+/// elsewhere the monitor the window is on.
+fn work_area(ctx: &egui::Context) -> Option<Rect> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) != 0 && r.bottom > r.top {
+            let ppp = ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0);
+            return Some(Rect::from_min_max(pos2(r.left as f32 / ppp, r.top as f32 / ppp), pos2(r.right as f32 / ppp, r.bottom as f32 / ppp)));
+        }
+    }
+    ctx.input(|i| i.viewport().monitor_size).map(|m| Rect::from_min_size(Pos2::ZERO, m))
+}

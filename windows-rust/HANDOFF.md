@@ -1,33 +1,44 @@
-# Voice Room native (Rust): handoff, 2026-11-24 (the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.5)
+# Voice Room native (Rust): handoff, 2026-11-25 (four of the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.6)
 
-> **Newest (cloud session, 2026-11-24): the five, stand-in number 0.7.0**, on the session's branch
+> **Newest (cloud session, 2026-11-25): four of the five, stand-in number 0.7.0**, on the session's branch
 > `sygnif-agent/loving-cannon-jp5qxu` with draft pull request 3 against `native-rust`. The owner, asked what
 > the apps still lack: «Do loudspeaker choice, loss protection, network restrictions, updates for native,
-> keyboard shortcuts push to talk. Only this nothing else». What each became and how it was measured:
-> `RESULT.md`, "0.7.0". **All of it is proven on the bench only.** The Windows-only parts (the icon's new menu
-> entries, the keys for every window, the updater's wait and swap) are type-checked for Windows
+> keyboard shortcuts push to talk. Only this nothing else». Here are the loudspeaker choice, the keys, the
+> protection against lost packets and what an app can do about networks that block the room's ports. What
+> each became and how it was measured: `RESULT.md`, "0.7.0". **All of it is proven on the bench only.** The
+> Windows-only parts (the icon's new menu entries, the keys for every window) are type-checked for Windows
 > (`test/wincheck.sh`, needs only `rustup target add x86_64-pc-windows-msvc`) and have never run.
 >
-> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.5,
-> six versions in one day (the entries below); all are merged in here (`native-rust` at eea5acc). This branch
-> called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that number
-> within hours. One number is one build (the owner's rule), and a number one step ahead does not stay free.
-> So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in: **whoever
-> builds and publishes this on e14 gives it its number.** Every later release on `native-rust` conflicts here
-> in the version line of `Cargo.toml` and `Cargo.lock` (keep this branch's while it is the higher one) and is
-> merged in again; so far that line was the only conflict, four times.
+> **The fifth, updates for native, is e14's own since 0.6.6.** This branch had an updater too (bench-proven,
+> without a key). On 2026-11-25 e14 published 0.6.6 with one of its own, on the owner's word, with a real key
+> and another signed text. One app cannot have two, and the one that is out there with its key counts: this
+> branch's was taken out (10d4f98; what it was is in the history up to 9bc17eb and in `RESULT.md`). In e14's,
+> read in the code and not changed: while the new version downloads, the app's outer loop waits for it
+> (`update_run` is awaited where the commands are taken), so Join, Answer and Decline clicked meanwhile are
+> acted on only when the download has ended, and on Windows a download that succeeds ends the app. Its test
+> `test/update.js` was not run here: it signs with the bench's test key, whose private half is on e14 and not
+> in the repository. Its unit tests run (they are among the 42 below).
 >
-> **What the merges touched.** Of 0.6.0: both ways into a room (the join card and an answered call) let a
-> download of an update go first; the icon has two kinds of notes (`Tray::note` for a call, `Tray::word` for
-> what "Check for updates" found). Of 0.6.1 to 0.6.5: nothing of the five had to change. After the merge of
-> 0.6.5, in the cloud session: it builds, `cargo test` 43 + 7, the Windows type-check, **`test/calls.js` 37 of
-> 37** with the Linux release build, and the bench tests of the five again (`keysrun.sh`, `blockedrun.sh`,
-> `outrun.sh`, `micrun.sh`, `whistlerun.sh`, `updaterun.sh` all pass; `ownring.sh` largest difference 0.009;
-> `rusttest.js` 28 of 28), against the page of `main` at c88b7af with the page's share merged in. For
-> `calls.js` the bench's media server runs on the machine's own address (`LK_NODE_IP=<address>
-> test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`): the test's browser has
-> no microphone and then never reaches 127.0.0.1. Both need the virtual display (`source test/drive.sh;
-> xvfb`). Still e14's before this is published: the same tests with the EXE under Wine, as for 0.6.5.
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.6,
+> seven versions in a little over a day (the entries below); all are merged in here (`native-rust` at
+> 318e49e). This branch called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own
+> under that number within hours. One number is one build (the owner's rule), and a number one step ahead does
+> not stay free. So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in:
+> **whoever builds and publishes this on e14 gives it its number.** Every later release on `native-rust`
+> conflicts here in the version line of `Cargo.toml` and `Cargo.lock` (keep this branch's while it is the
+> higher one) and is merged in again. Up to 0.6.5 that line was the only conflict. 0.6.6 collided with this
+> branch's updater in seven files; with that taken out first, what was left was the version line and the
+> icon's menu, which now has both the keys' entries and e14's two for updates.
+>
+> **After the merge of 0.6.6**, in the cloud session: it builds, `cargo test` 42 + 7, the Windows
+> type-check, **`test/calls.js` 37 of 37** with the Linux release build, and the bench tests of the four
+> again (`keysrun.sh`, `blockedrun.sh`, `outrun.sh`, `micrun.sh`, `whistlerun.sh` all pass; `ownring.sh`
+> largest difference 0.006; `rusttest.js` 28 of 28), against the page of `main` at c88b7af with the page's
+> share merged in. For `calls.js` the bench's media server runs on the machine's own address
+> (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`):
+> the test's browser has no microphone and then never reaches 127.0.0.1. Both need the virtual display
+> (`source test/drive.sh; xvfb`). Still e14's before this is published: the same tests with the EXE under
+> Wine, as for 0.6.6.
 >
 > **`test/layout.sh` fails in one card, and not through this branch: the app and the page put the calls
 > switch in different places.** In "Name and password" the app (since 0.6.1) has "Calls ring on this computer"
@@ -58,11 +69,9 @@
 >    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
 >    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
 >    to the cloud session or is fixed there; nothing else in the build changed.
-> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it this
->    version works as every version before (no updates from inside, the log says so in its first lines).
-> 3. **The checks as for 0.6.5** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
->    under Wine where 0.6.5 had them).
-> 4. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
+> 2. **The checks as for 0.6.6** (unit tests, `rusttest.js`, `leakscan.js`, `test/calls.js` and
+>    `test/update.js`, with the EXE under Wine where 0.6.6 had them).
+> 3. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
 >      `playing through the chosen loudspeaker, …`, `the chosen loudspeaker is gone: the system's own takes over`.
@@ -73,12 +82,10 @@
 >      program in front, in a room: it mutes, or talks while held; after leaving the room the key is the other
 >      programs' again. Log: `the key F8 for every window: Windows registered it` (or `refused it`, with a
 >      notification), `icon menu: the key to …`.
->    - Updates (needs the key, and a second, higher version to offer): the line above the join card,
->      "Update", the restart. Log: every line that begins `updates:`.
 >    - Lost packets: one line at each join, `lost packets: …`. `Opus carries a second copy…` only in an
 >      encrypted room while the site runs on LiveKit Cloud; on the reserve server it must say `nothing added`
 >      as long as that server's entry in `backends.php` says no RED (below).
-> 5. **The page's share** is the branch `web-speaker-keys` (from `main`; on GitHub since 2026-11-24 on the
+> 4. **The page's share** is the branch `web-speaker-keys` (from `main`; on GitHub since 2026-11-24 on the
 >    owner's word, draft pull request 4 against `main`): the loudspeaker list and the keys M
 >    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (39 checks). Not live.
 >    `main` up to c88b7af (Android 2.18.3, the page as live, the move to the new server and its new name) is merged into it
@@ -143,6 +150,33 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.6 (2026-11-25, PUBLISHED 00:11 on the owner's «Yes, publish»; EXE sha256 7458907209d1f715…5f2314,
+>   41688064 bytes; zip Bridge/from-sygnif/voiceroom-0.6.6-windows-x64.zip; gate (second run, with the window
+>   fix): unit 38+38, rusttest 28, leak clean, calls 37 + 10, update bench 24/24, dry publish signed; the live
+>   windows-native.json's "sig" verified against `update::KEY`; Bird's security section is live with it;
+>   uncommitted): the app updates itself** (the owner «ok it
+>   should», «task rust with 0.6.5», later moved to 0.6.6; ~/vr-native-050/UPDATES.md "Windows: what changes").
+>   `src/app/update.rs`: windows-native.json carries "sig", an Ed25519 signature over a fixed text (`payload`:
+>   version, exe, size, sha256); the app takes an offer only if the signature holds for the key built in
+>   (`update::KEY`; private half in pass `sygnif/voiceroom/WINDOWS_UPDATE_KEY`, made 2026-11-24 on his «Yes, create
+>   it», used only by publish.sh), the version is newer and the download has the signed size and SHA-256. Looks at
+>   the start (first 10 s round) and every 6 h in the session's outer loop, so never in a room. Notice in the join
+>   card ("Voice Room native X is available." + Update, `Hooks::auto_update` for the bench) and the icon's menu
+>   ("Update to …", "Check for updates"). The swap: download to VoiceRoomNative.exe.new beside the EXE, rename the
+>   running EXE to .old, put the new one in place, start it with `--updated <pid>`, `Tray::end`; the new one
+>   waits for the old pid (`update::wait_for`), then removes .old (`remove_leftover`, also at every start). No
+>   admin rights; an unwritable folder changes nothing and says so. publish.sh signs (key through a pipe only),
+>   verifies the signature and refuses an EXE carrying the bench key or not carrying the pass key. Bench:
+>   `test/update.js` with the feature `bench-update-key` (test key, no secret): forged, older/same, raised version,
+>   wrong file, never in a room, the notice, the Linux take, one real self-update under Wine. First bench run
+>   (as 0.6.5) 24/24; the first 0.6.6 gate (without the window fix) all green incl. update 24/24 and a dry
+>   publish signed with the pass key. Users install 0.6.6 by hand once; 0.6.5 and older have no updater.
+>   Also in 0.6.6: the window opens inside the work area (the owner, 0.6.5: «why is the app apearing cut off»; via
+>   Bird): it opened 880 points tall centred on the whole screen and was only shrunk, so on 1920x1080 at 150 %
+>   (720 points) its top stayed above the screen. Now `ui::work_area` (Windows' SPI_GETWORKAREA in points, else
+>   the monitor) fits the height (94 % - 40, at most 880) and moves the window into it (OuterPosition, top never
+>   above the work area). Checked on a 1280x720 virtual screen: Linux 470x637 at y 22, the EXE under Wine its
+>   content at y 52 (title bar room above), bottom 689.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10
@@ -413,8 +447,8 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 
 ## Also open, and what the owner queued (2026-11-23)
 
-1. **Updates from inside the apps** (the Rust app's are built on the cloud session's branch, stand-in number 0.7.0, and wait for a key, see the top of this
-   file; Android as below): his raw plan, refined, is `UPDATES.md` at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
+1. **Updates from inside the apps** (the Rust app has them since 0.6.6, e14's own, see its entry above;
+   Android as below): his raw plan, refined, is `UPDATES.md` at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
    update, because Play Protect blocked 2.15, which installed it itself; the raw plan's "one tap" needs that
    permission back, so the plan sets the two ways side by side and recommends the order (stay, register with
    Google, then test). Windows: the updater goes into the Rust app, with a signed version file. From 2027

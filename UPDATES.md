@@ -81,6 +81,12 @@ Either way:
 
 ## Windows: what changes
 
+**Built in native 0.6.6 (2026-11-25), as described below** (`windows-rust/src/app/update.rs`; the owner's «ok it
+should»). The signed text is `voiceroom-native-update`, version, file name, size and SHA-256, one per line; the
+signature (Ed25519) is the version file's "sig". Bench: `windows-rust/test/update.js` (a forged signature, an
+older or the same version, an old signature under a raised version, a wrong file, never in a room, the notice,
+one real self-update under Wine). Users install 0.6.6 by hand once: 0.6.5 and older have no updater.
+
 The updater is built into the Rust app and reads that app's own file, `download/windows-native.json`. The
 WebView2 app keeps the updater and the file it has: the two apps are offered side by side (the owner's choice,
 2026-11-23), each with its own link on the room page.
@@ -108,14 +114,6 @@ WebView2 app keeps the updater and the file it has: the two apps are offered sid
    individuals only from the USA and Canada (organisations in the EU can), a certificate costs 150 to 300
    dollars a year with a hardware key.
 
-**Built in the Rust app's 0.7.0 (2026-11-24), bench-proven, not yet run on Windows:** points 1 to 5 as
-written (`windows-rust/src/app/update.rs`; the notice is a line above the join card with "Update", and the
-icon's menu has "Check for updates" or "Update to Voice Room <version>"). The signature is Ed25519; the
-signed text is "Voice Room native update", then version, file name, size and SHA-256, one per line. Point 6:
-a swap that fails says so in the notice and leaves the program as it was (provoked on the bench only for a
-download that is not the announced file). **It starts working once there is a key:** point 3 under "Needed
-from the owner"; the steps are in `windows-rust/server/README.md`, "The update key".
-
 ## "Synced automatically"
 
 Read as: nobody has to remember anything.
@@ -136,7 +134,8 @@ is a different job: say which.
 2. His word for each publish, as now; and for the second Windows link (three files of the page, a section on
    the security page, then the Rust app's first publish: `windows-rust/server/README.md`).
 3. A signing key for Windows: made on e14, the private half in `pass` and used by `publish.sh` there, never on
-   the server; the public half goes into the source.
+   the server; the public half goes into the source. **Done 2026-11-24** on his «Yes, create it»: pass
+   `sygnif/voiceroom/WINDOWS_UPDATE_KEY` (Ed25519), the public half is `update::KEY`.
 4. A test on his phone and on his laptop: neither can be tested from a cloud session or on e14.
 5. Google's registration for the Android app, before the announced months of 2027 reach his users' country:
    which of the two accounts, and doing it (it is his identity).
@@ -152,6 +151,7 @@ is a different job: say which.
 
 1. The Rust app's updater (new; testable on the bench with a version file of its own and a test key). It is
    the larger gain: today's Windows app neither looks by itself nor can tell a forged update from a real one.
+   **Built in native 0.6.6.**
 2. Android, way A's wording, with the next Android build on e14.
 3. Google's registration; then the queued task: way B, one tap, as a test version that is not published.
 4. The second Windows link on the room page: prepared (`windows-rust/server/README.md`), live only on his word,

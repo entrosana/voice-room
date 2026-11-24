@@ -389,17 +389,17 @@ his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of
 
 ## 0.7.0 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
 
-(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.5 (contacts and
-calls, the ring in a room, the number of open contact requests, a new ring), all merged in. The number 0.7.0 is a
+(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.6 (contacts and
+calls, the ring in a room, the number of open contact requests, a new ring, an updater of its own), all merged in. The number 0.7.0 is a
 stand-in: this branch called itself 0.6.1 and then 0.6.2, and e14 published a version of its own under each
 within hours; whoever publishes this gives it its number. The measurements below are 0.5.6's; after each
 merge the bench tests were run again, and so was the calls' own test, `test/calls.js`: 37 of 37 with the
-Linux build on top of 0.6.5. `HANDOFF.md`, top.)
+Linux build on top of 0.6.5; after 0.6.6 see `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
 everything below is proven on the bench only. Nothing of it has run on Windows, and the parts that exist
-only on Windows (the icon's menu entries, the keys for every window, the updater's swap of a running EXE)
+only on Windows (the icon's menu entries, the keys for every window)
 are type-checked against the Windows bindings (`test/wincheck.sh`) and no more. The page's share of the
 loudspeaker choice and the keys is on the branch `web-speaker-keys` (from `main`; draft pull request 4), not
 live.
@@ -429,18 +429,13 @@ registered only while you are in a room, and a key another program holds is said
 keys only for the hold: of a combination one key comes up first, and the other would start typing into the
 window in front. **This part has never run.**
 
-**Updates from inside the app.** The plan of `../UPDATES.md`, built: the app looks at
-`download/windows-native.json` four seconds after its start and every six hours, never in a room. A newer
-version shows a line above the join card with "Update"; the click fetches the EXE beside the running one,
-checks its size and SHA-256 against the version file, puts it in the program's place, starts it and ends;
-the new one waits for the old to end and clears its file away. **The version file must be signed** (Ed25519
-over version, file name, size and hash) with a key whose public half is compiled into the app
-(`update-key.pub`): the site alone cannot make the app run something. There is no key yet, so a build takes
-no update and says so in its log; making the key is the owner's and e14's step (`HANDOFF.md`).
-`test/updaterun.sh`, with a key of the test's own: found by itself, nothing fetched before the click;
-fetched, swapped, restarted, the old file gone; a file that is not the signed one refused and the program
-untouched; a version file signed with another key ignored; a signed offer of an older version ignored.
-`publish.sh` signs, and refuses an EXE that does not carry the key it signs with.
+**Updates from inside the app: built here, then taken out again.** This branch had the plan of
+`../UPDATES.md` built and bench-proven (a signed version file, a notice with "Update", the swap and restart;
+`test/updaterun.sh`), without a key. On 2026-11-25 e14 published 0.6.6 with an updater of its own, on the
+owner's word, with a real key and another signed text. One app cannot have two, so this branch's was removed
+(commit 10d4f98; the code is in the history up to 9bc17eb) and e14's is the app's updater: `HANDOFF.md`, the
+entry "0.6.6", and `src/app/update.rs`. Its test, `test/update.js`, was not run in the cloud session: the
+bench's test key it signs with is on e14 only.
 
 **Lost packets in encrypted rooms.** In a room that is not encrypted, RED carries a copy of each packet in
 the next. In an encrypted room it cannot (the media server would have to read it), and Opus's own second copy
@@ -486,7 +481,7 @@ reserve server, such a network cannot get in at all (signalling on 50443, sound 
 both can be closed on the server itself, which Metanet did not allow. `HANDOFF.md` has both cases and the
 ways round them, none tried.
 
-Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0, 42 on 0.6.3 and 43 on 0.6.4 and 0.6.5); the bench scripts named above; `test/layout.sh` with
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0, 42 on 0.6.3, 43 on 0.6.4 and 0.6.5; without this branch's updater and with e14's, 42 on 0.6.6); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
 
 ## How it is built
