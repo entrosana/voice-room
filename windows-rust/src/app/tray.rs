@@ -101,6 +101,12 @@ impl Tray {
         self.job(Job::Balloon { head: text.to_string(), text: " ".to_string(), plop, quiet: true });
     }
 
+    /// A word from the app itself (what "Check for updates" found), without a sound.
+    pub fn note(&self, text: &str) {
+        log::info!("notification: {text}");
+        self.job(Job::Balloon { head: text.to_string(), text: " ".to_string(), plop: false, quiet: true });
+    }
+
     /// What the icon says when the mouse rests on it: who is in the room.
     pub fn tip(&self, text: &str) {
         if let Ok(mut t) = self.0.tip.lock() {
@@ -390,6 +396,15 @@ mod os {
         let label = if ready { "Notify me when someone joins".to_string() } else { "Notify me when someone joins (join the room once first)".to_string() };
         item(2, &label, if notify { MF_CHECKED } else { 0 });
         item(3, "Start with Windows", if autostart() { MF_CHECKED } else { 0 });
+        // updates (update.rs): look now, or, when a newer version is known, fetch it (the click is this one)
+        let newer = inner.link.get().and_then(|l| l.state.lock().ok().and_then(|s| match &s.update {
+            crate::update::View::Available { version } | crate::update::View::Failed { version, .. } => Some(version.clone()),
+            _ => None,
+        }));
+        match &newer {
+            Some(version) => item(8, &format!("Update to Voice Room {version}"), 0),
+            None => item(8, "Check for updates", 0),
+        }
         item(7, "Show a test notification", 0);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         item(4, "Quit Voice Room", 0);
@@ -409,6 +424,14 @@ mod os {
             }
             3 => set_autostart(!autostart()),
             4 => quit(inner),
+            8 => {
+                if newer.is_some() {
+                    show(inner); // the window shows how far it is
+                }
+                if let Some(l) = inner.link.get() {
+                    let _ = l.tx.send(if newer.is_some() { Cmd::Update } else { Cmd::CheckUpdate });
+                }
+            }
             7 => {
                 // does Windows show this app's notifications at all? (Do Not Disturb, app turned off)
                 balloon(inner, "Test Joined", " ", NIIF_NOSOUND);

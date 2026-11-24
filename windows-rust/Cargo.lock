@@ -5019,6 +5019,7 @@ dependencies = [
  "pbkdf2",
  "raw-window-handle",
  "reqwest",
+ "ring",
  "rpassword",
  "serde_json",
  "sha2",

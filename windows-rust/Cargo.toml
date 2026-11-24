@@ -32,6 +32,8 @@ pbkdf2 = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
 base64 = "0.22"
+# the signature under the site's version file (update.rs): Ed25519, from the library the TLS already brings in
+ring = "0.17"
 getrandom = "0.2"
 # a password typed at the console is not shown
 rpassword = "7"
