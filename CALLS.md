@@ -127,8 +127,12 @@ push there must show something); the page drops a stale ring when it opens (call
 
 With `caps: ["call"]`: data only, priority high, TTL 30 s, all fields strings:
 
-    {type: "call", call, from, room, room_id, e2ee: "1"|"", until, title, body, tag}
+    {type: "call", call, caller, room, room_id, e2ee: "1"|"", until, title, body, tag}
     {type: "call_end", call, why: "answered"|"declined"|"missed"|"cancelled", title, body, tag}
+
+The caller's name is `caller`, not `from`: FCM refuses the data key "from" (HTTP 400 "Invalid data payload key:
+from"; also reserved: "notification", "message_type", keys starting with "google" or "gcm"). Android up to 2.18.1
+reads `from`, so it rings with "Someone"; read `caller`, falling back to `from`.
 
 `call_end` with answered/declined just stops the ring; missed/cancelled turn it into "Missed call from
 <name>". Without caps: a notification like a join note (channel `joins`, sound), the missed note replaces
