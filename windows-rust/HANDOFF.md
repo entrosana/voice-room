@@ -19,6 +19,17 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
+>   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
+>   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10
+>   with this EXE under Wine; the EXE carries the new note and not the old one): the own media server is called
+>   Infomaniak.** The owner: «switch to infomaniak. we can not accept mislabling» (via the owner seat; the site
+>   renamed it at 23:25, main 9f8c740: backend id and usage key "infomaniak"). The dashboard's block reads
+>   usage.infomaniak (usage.metanet only from an older site), heading "Infomaniak", note "Infomaniak VPS Lite in
+>   Switzerland (1 vCPU, 2 GB), paid by the year. Audio over UDP, TCP as fallback." (the page's words).
+>   Current-state paths to ~/voice-room (the repo folder since 23:20; ~/voice-metanet is a link to it); history
+>   lines keep naming Metanet where it was Metanet. The updater, written as 0.6.5, moved to 0.6.6 (git stash
+>   "native updater (written as 0.6.5, to become 0.6.6)").
 > - **0.6.4 (2026-11-24, PUBLISHED 23:07 on the owner's «Yes, publish»; EXE sha256 8b376e66764a57b9…5ab329,
 >   41520128 bytes; zip Bridge/from-sygnif/voiceroom-0.6.4-windows-x64.zip; gate: unit 34+34, rusttest 28, leak
 >   clean, calls 37 + 10 with this EXE under Wine. The first 0.6.4 build of 22:47, ea1d72cb…, had the badge

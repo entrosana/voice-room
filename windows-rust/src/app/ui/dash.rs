@@ -511,7 +511,10 @@ impl App {
                     }
                 }
             });
-            block(ui, "Metanet", usage.get("metanet").unwrap_or(&Value::Null), &|ui, v| {
+            // the own media server: on the Infomaniak VPS since 2026-11-24 (the owner: «switch to infomaniak. we can not
+            // accept mislabling»); the site sends it as usage.infomaniak, an older site as usage.metanet
+            let own = usage.get("infomaniak").or_else(|| usage.get("metanet")).unwrap_or(&Value::Null);
+            block(ui, "Infomaniak", own, &|ui, v| {
                 ulabel(ui, p, sz, "Server", s(v, "server"));
                 if b(v, "running") {
                     let cpu = v.get("cpu_pct").and_then(Value::as_f64).unwrap_or(0.0);
@@ -520,7 +523,7 @@ impl App {
                     ulabel(ui, p, sz, "Memory", s(v, "memory"));
                 }
                 ulabel(ui, p, sz, "Participant-minutes", s(v, "minutes"));
-                unote(ui, p, sz, "Hosting S, unlimited traffic, already paid. Audio over TCP.");
+                unote(ui, p, sz, "Infomaniak VPS Lite in Switzerland (1 vCPU, 2 GB), paid by the year. Audio over UDP, TCP as fallback.");
             });
             ui.add_space(-12.0);
             unote(ui, p, sz, s(&usage, "note"));

@@ -18,7 +18,7 @@ const ORIGIN = SITE.replace(/\/$/, '');
 const B = process.env.BENCH;
 const V = path.join(B, 'voice-data');
 const BIN = process.env.BIN || path.join(H, '..', 'target', 'debug', 'voiceroom');
-const FRONT_JS = process.env.FRONT_JS || path.join(process.env.HOME, 'voice-metanet', 'wss-front.mjs');
+const FRONT_JS = process.env.FRONT_JS || path.join(process.env.HOME, 'voice-room', 'wss-front.mjs');
 const PORT = Number(process.env.FRONT_PORT || 18796);
 const OUT = process.env.OUT || path.join(H, 'out', 'calls');
 fs.mkdirSync(OUT, { recursive: true });
