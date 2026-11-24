@@ -48,6 +48,7 @@ mod ground;
 #[path = "../keys.rs"]
 mod keys;
 mod levels;
+mod mic_keys;
 mod session;
 mod settings;
 mod shadow;

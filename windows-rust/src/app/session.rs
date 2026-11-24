@@ -26,7 +26,7 @@ use livekit::{
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::{api, audio, engine, keys, levels, sound, tray::Tray, update, watch};
+use crate::{api, audio, engine, keys, levels, mic_keys, sound, tray::Tray, update, watch};
 
 // the page's own texts (site/app.js, object T)
 const CHECKING: &str = "Checking…";
@@ -184,6 +184,8 @@ pub struct State {
     pub update: update::View,
     /// The app is to end now: a newer version has been put in its place and started.
     pub quit: bool,
+    /// The microphone's keys for every window, as chosen in the icon's menu (mic_keys.rs).
+    pub sys_keys: mic_keys::SysKeys,
 }
 
 /// The owner dashboard, as the site hands it to the app (api.rs `dashboard`).
@@ -227,7 +229,13 @@ pub enum Cmd {
     KeepRoom(String),
     Join { room: api::RoomInfo, name: String, password: String },
     Leave,
-    Mute(bool),
+    /// The Mute button, the M key, the system-wide key for it: the microphone the other way round.
+    MuteFlip,
+    /// A key that talks while it is held went down (true) or up (mic_keys.rs).
+    Talk(mic_keys::Hold, bool),
+    /// The system-wide keys were chosen in the icon's menu.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SysKeys(mic_keys::SysKeys),
     Mic(Option<String>),
     /// Another loudspeaker (None: the system's own).
     Out(Option<String>),
@@ -298,12 +306,14 @@ pub struct Config {
 }
 
 /// What outlasts the app besides the window's own settings: the login (when "Remember me" is ticked)
-/// with the owner's cookie, the proof of the last join, the notification switch. Never a password.
+/// with the owner's cookie, the proof of the last join, the notification switch, the system-wide keys.
+/// Never a password.
 struct Kept {
     login: Option<Login>,
     owner_cookie: Option<String>,
     grant: String,
     notify: bool,
+    sys_keys: mic_keys::SysKeys,
 }
 
 fn kept(dir: &Option<PathBuf>) -> Kept {
@@ -314,6 +324,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
         owner_cookie: v.get("owner_cookie").and_then(Value::as_str).map(str::to_string).filter(|c| !c.is_empty()),
         grant: text(&v, "grant"),
         notify: v.get("notify").and_then(Value::as_bool).unwrap_or(true), // on from the start, as the current app
+        sys_keys: mic_keys::SysKeys::from_ids(&text(&v, "key_flip"), &text(&v, "key_talk")),
         login,
     }
 }
@@ -321,7 +332,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
 /// Writes account.json when something in it changed. From the room's thread only.
 fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
     let Some(dir) = &cfg.data_dir else { return };
-    let (login, remember) = st.lock().map(|s| (s.login.clone(), s.remember)).unwrap_or_default();
+    let (login, remember, keys) = st.lock().map(|s| (s.login.clone(), s.remember, s.sys_keys)).unwrap_or_default();
     let (notify, grant) = watch.lock().map(|w| (w.notify, w.grant.clone())).unwrap_or((true, String::new()));
     let login = login.filter(|_| remember);
     let cookie = login.as_ref().filter(|l| l.owner).and_then(|_| site.owner_cookie());
@@ -330,6 +341,8 @@ fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
         "owner_cookie": cookie,
         "grant": grant,
         "notify": notify,
+        "key_flip": keys.flip_id(),
+        "key_talk": keys.talk_id(),
     });
     let text = serde_json::to_string_pretty(&v).unwrap_or_default();
     static LAST: Mutex<String> = Mutex::new(String::new());
@@ -388,6 +401,7 @@ pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
         remember: kept.login.is_some(),
         login: kept.login,
         notify: kept.notify,
+        sys_keys: kept.sys_keys,
         joined_once: !kept.grant.is_empty(),
         ..Default::default()
     }));
@@ -555,6 +569,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     refresh(&site, &st, &mut want).await;
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
+                Some(Cmd::SysKeys(k)) => set(&st, |s| s.sys_keys = k),
                 Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
                 Some(Cmd::Out(id)) => set(&st, |s| s.out = id),
                 Some(Cmd::NoiseSuppression(ns)) => prefs.noise_suppression = ns,
@@ -563,7 +578,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     audio::set_volume(v);
                 }
                 Some(Cmd::Bitrate(b)) => prefs.bitrate = b,
-                Some(Cmd::Leave) | Some(Cmd::Mute(_)) | Some(Cmd::MicRetry) | Some(Cmd::RoomNote(_)) | Some(Cmd::Moderate { .. }) => {}
+                Some(Cmd::Leave) | Some(Cmd::MuteFlip) | Some(Cmd::Talk(..)) | Some(Cmd::MicRetry) | Some(Cmd::RoomNote(_)) | Some(Cmd::Moderate { .. }) => {}
                 Some(Cmd::ClearCardMsg) => card(&st, "", false),
                 Some(Cmd::ClearJoinMsg) => set(&st, |s| s.join_msg.clear()),
                 Some(Cmd::JoinNote(text)) => set(&st, |s| {
@@ -1841,6 +1856,8 @@ async fn in_room(
     });
     // without a microphone you stand in the room as muted, as on the page
     let mut muted = track.is_none();
+    // who holds the microphone open with a key (push-to-talk)
+    let mut holds = mic_keys::Holds::default();
     // the join and leave sounds; while one plays, the microphone sends silence (not a mute: nobody sees
     // one), so that the plop never reaches the others through this microphone
     let mut sfx = Sfx::new(prefs.volume);
@@ -1912,6 +1929,7 @@ async fn in_room(
                 if let Some(server_muted) = track.as_ref().map(|t| t.is_muted()) {
                     if server_muted != muted {
                         muted = server_muted;
+                        holds.clear(); // a key still held does not undo it when it comes up
                         set(st, |s| s.muted = muted);
                     }
                 }
@@ -1919,32 +1937,42 @@ async fn in_room(
             }
             cmd = rx.recv() => match cmd {
                 None | Some(Cmd::Leave) => break LEFT,
-                Some(Cmd::Mute(m)) if track.is_some() => {
-                    muted = m;
-                    if let Some(t) = &track {
-                        if m { t.mute() } else { t.unmute() }
-                    }
-                    set(st, |s| s.muted = m);
-                    show_people(&room, muted, st);
-                }
-                // no microphone yet: "Unmute" and "Enable microphone" both look for one again
-                Some(Cmd::Mute(false)) | Some(Cmd::MicRetry) if track.is_none() => {
-                    match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
-                        Ok(t) => {
-                            log::info!("the microphone is on now");
-                            track = Some(t);
-                            muted = false;
-                            set(st, |s| {
-                                s.muted = false;
-                                s.mic_retry = false;
-                                s.room_msg.clear();
-                            });
-                            send_at(st, prefs.bitrate, weak);
+                Some(cmd @ (Cmd::MuteFlip | Cmd::Talk(..) | Cmd::MicRetry)) => {
+                    // What it means for the microphone as it is now: the button and M turn it the other way
+                    // round and end a key's hold; a talk key opens it from muted and mutes it again (mic_keys.rs).
+                    let (want, why) = match cmd {
+                        Cmd::MuteFlip => {
+                            holds.clear();
+                            (Some(!muted), "the button or a key")
                         }
-                        Err(why) => set(st, |s| {
-                            s.room_msg = why.to_string();
-                            s.mic_retry = true;
-                        }),
+                        Cmd::Talk(by, true) => (holds.down(by, muted), "a key is held to talk"),
+                        Cmd::Talk(by, false) => (holds.up(by), "the key held to talk is up"),
+                        _ => (track.is_none().then_some(false), "Enable microphone"),
+                    };
+                    if let (Some(m), Some(t)) = (want, track.as_ref()) {
+                        muted = m;
+                        if m { t.mute() } else { t.unmute() }
+                        set(st, |s| s.muted = m);
+                        log::info!("microphone: {} ({why})", if m { "muted" } else { "open" });
+                    } else if want == Some(false) {
+                        // no microphone yet: "Unmute", a key and "Enable microphone" all look for one again
+                        match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
+                            Ok(t) => {
+                                log::info!("the microphone is on now ({why})");
+                                track = Some(t);
+                                muted = false;
+                                set(st, |s| {
+                                    s.muted = false;
+                                    s.mic_retry = false;
+                                    s.room_msg.clear();
+                                });
+                                send_at(st, prefs.bitrate, weak);
+                            }
+                            Err(why) => set(st, |s| {
+                                s.room_msg = why.to_string();
+                                s.mic_retry = true;
+                            }),
+                        }
                     }
                     show_people(&room, muted, st);
                 }
@@ -2001,6 +2029,10 @@ async fn in_room(
                 }
                 Some(Cmd::Notify(on)) => {
                     set_notify(st, watch, on);
+                    keep(cfg, site, st, watch);
+                }
+                Some(Cmd::SysKeys(k)) => {
+                    set(st, |s| s.sys_keys = k);
                     keep(cfg, site, st, watch);
                 }
                 Some(Cmd::Moderate { action, identity }) => {
