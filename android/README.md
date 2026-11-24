@@ -36,7 +36,7 @@ like v1 (the Trusted Web Activity), so v2 installs as an update; minSdk 26.
   notify.php `{"action":"subscribe","grant","fcm"}` and stored in subs.json
   next to the browsers; the server sends through `voice-data/fcm.php` with the
   key of service account `voice-room-push` (role Firebase Cloud Messaging
-  API Admin only; vault `sygnif/metanet/VOICE_FCM_SA`, Metanet
+  API Admin only; vault `sygnif/voice-room/VOICE_FCM_SA`, on the VPS
   `~/voice-data/fcm-sa.json`). `php ~/voice-data/admin.php notify list` shows
   app subscriptions as "Android app (FCM)".
 - Reaching a closed app (2.6): with notifications on, the app asks Android once

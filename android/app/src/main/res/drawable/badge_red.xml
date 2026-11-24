@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 2.18.3: the count of contact requests on the account pill's corner (acctBadge): red as a phone's app badge, round
+     for one digit, a pill for "9+" (owner 2026-11-24: «Do the notification counter like telegram», «on the left outer
+     corner»). The same red on the web page and in the native Windows app. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="#FFE53935" />
+    <corners android:radius="10dp" />
+</shape>

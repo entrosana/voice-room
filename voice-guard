@@ -3,7 +3,7 @@
 # owner's «Yes, build 1 and 2», 2026-11-11):
 #
 #   voice-guard check [--notify]
-#       Nothing secret is reachable from the web, and the private folders on Metanet stay private:
+#       Nothing secret is reachable from the web, and the private folders on the VPS stay private:
 #       every secret path answers 404 (or 403), ~/voice-data and its state/ are 700, no file at the
 #       top of ~/voice-data is readable by anyone else, and no secret file sits in the webroot.
 #       `voice-room deploy` runs it after every deploy; voice-exposure-check.timer runs it daily
@@ -12,13 +12,13 @@
 #   voice-guard owner-watch
 #       A Telegram line (notify-gi) for every owner sign-in (password on the owner page or the room
 #       page, owner link) and for the pause / reopening of owner password sign-in, read from the
-#       join log on Metanet. voice-owner-watch.timer runs it every 5 minutes. The first run only
+#       join log on the VPS. voice-owner-watch.timer runs it every 5 minutes. The first run only
 #       notes where the log ends, so nothing old is sent.
 #
 # Testing: VOICE_GUARD_DRYRUN=1 prints instead of sending; VOICE_GUARD_LOG=<file> reads a local
-# copy of the join log instead of Metanet's (and VOICE_GUARD_STATE=<file> keeps its own state);
+# copy of the join log instead of the VPS's (and VOICE_GUARD_STATE=<file> keeps its own state);
 # VOICE_GUARD_URL=<site> and VOICE_GUARD_HOME=<folder> point the check at a bench and a local
-# folder laid out like the Metanet home, instead of the live site and ssh metanet.
+# folder laid out like the server's home, instead of the live site and ssh voicehost.
 set -uo pipefail
 URL="${VOICE_GUARD_URL:-https://voice.entrosana.com}"
 STATE="${VOICE_GUARD_STATE:-$HOME/.local/state/voice-room/owner-watch}"
@@ -44,7 +44,7 @@ check() {
     code=$(curl -s -o /dev/null -m 15 -w '%{http_code}' "$URL/$p")
     [ "$code" = 404 ] || [ "$code" = 403 ] || bad+=("reachable from the web ($code): /$p")
   done
-  # 2. on Metanet: folders private, no secret file in the webroot
+  # 2. on the VPS: folders private, no secret file in the webroot
   local remote='
     for d in ~/voice-data ~/voice-data/state ~/livekit/tls; do
       [ -d "$d" ] || { echo "missing folder: $d"; continue; }
@@ -58,9 +58,9 @@ check() {
       -o -name joins.log -o -name voice-data \) -printf "secret-looking file in the webroot: %p\n"
     echo "ok-ssh"'
   if [ -n "${VOICE_GUARD_HOME:-}" ]; then out=$(HOME="$VOICE_GUARD_HOME" bash -c "$remote" 2>&1)
-  else out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1) || { sleep 10; out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1); }; fi
+  else out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes voicehost "$remote" 2>&1) || { sleep 10; out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes voicehost "$remote" 2>&1); }; fi
   if ! printf '%s\n' "$out" | grep -q '^ok-ssh$'; then
-    bad+=("could not check Metanet over ssh: $(printf '%s' "$out" | head -1)")
+    bad+=("could not check the VPS over ssh: $(printf '%s' "$out" | head -1)")
   fi
   while IFS= read -r line; do
     [ -n "$line" ] && [ "$line" != ok-ssh ] && bad+=("$line")
@@ -111,13 +111,13 @@ owner_watch() {
     out=$(bash -c "$remote" _ "$VOICE_GUARD_LOG" "$ino" "$off") || { echo "owner-watch: reading the log failed" >&2; return 1; }
   else
     # one retry for a real ssh hiccup
-    out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote") \
-      || { sleep 10; out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote"); } \
-      || { echo "owner-watch: Metanet not reachable (twice)" >&2; return 1; }
+    out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes voicehost "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote") \
+      || { sleep 10; out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes voicehost "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote"); } \
+      || { echo "owner-watch: the VPS not reachable (twice)" >&2; return 1; }
   fi
   head=$(printf '%s\n' "$out" | head -1)
   read -r _ newino newoff <<< "$head"
-  [ -n "${newoff:-}" ] || { echo "owner-watch: no state line from Metanet" >&2; return 1; }
+  [ -n "${newoff:-}" ] || { echo "owner-watch: no state line from the VPS" >&2; return 1; }
   lines=$(printf '%s\n' "$out" | tail -n +2 | grep -E ' OWNER (sign-in|link sign-in|LOCKED|password sign-in reopened)' || true)
   n=$(printf '%s' "$lines" | grep -c . || true)
   local pauses signins ns

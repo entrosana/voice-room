@@ -1,7 +1,7 @@
 #!/bin/bash
 # Owner CLI on e14 for the password-gated voice room at https://voice.entrosana.com
-# (page + password check on Metanet hercules; media on Metanet's own SFU or on
-# LiveKit Cloud). Everything runs over `ssh metanet`.
+# (page, password check and the own SFU on the Infomaniak VPS since 2026-11-24, Metanet before; media on
+# that SFU or on LiveKit Cloud). Everything runs over `ssh voicehost`.
 #
 #   voice-room status            processes + who is in the room
 #   voice-room who               who is in the rooms (private rooms: only how many)
@@ -11,7 +11,7 @@
 #                                also run after every deploy and daily by voice-exposure-check.timer)
 #   voice-room kick <id|all>     remove someone (identity from `who`) or everybody
 #   voice-room backend           which media server new joins use
-#   voice-room switch cloud|metanet [--force]
+#   voice-room switch cloud|infomaniak [--force]
 #                                point new joins at the other server; refuses while
 #                                people are in the room, --force moves them (they rejoin)
 #                                (same switch as https://voice.entrosana.com/switch)
@@ -19,12 +19,12 @@
 #                                personal links (name fixed, revocable one by one)
 #   voice-room notify [list|test]  devices getting "someone joined" notifications / send a test
 #   voice-room ownerlink         new one-tap link into the owner dashboard (old one stops working)
-#   voice-room usage             this month's participant-minutes, data estimate, Metanet SFU load
+#   voice-room usage             this month's participant-minutes, data estimate, own SFU load
 #   voice-room password          show the current room password (vault)
 #   voice-room passwd [--kick]   new random password; `passwd -` reads one from stdin
 #   voice-room ownerpw [-]       new owner password for /switch (random, or from stdin)
 #   voice-room log [n]           last n join attempts / switches
-#   voice-room logs              tail of the Metanet LiveKit / TLS front / watchdog logs
+#   voice-room logs              tail of the VPS LiveKit / TLS front / watchdog logs
 #   voice-room restart [sfu|front]
 #   voice-room deploy [--dry] [--force]  guarded push of page, PHP, control script, front and config: refused
 #                                while people are in a room (--force); --dry uploads, compares and checks only
@@ -32,17 +32,17 @@
 #                                (does not change which server is active)
 #   voice-room url               the link to hand out
 #
-# Vault: sygnif/metanet/LIVEKIT_VOICE_API_{KEY,SECRET}, sygnif/livekit-cloud/VOICE_{URL,API_KEY,API_SECRET},
-#        sygnif/metanet/VOICE_ROOM_PASSWORD, sygnif/metanet/VOICE_OWNER_PASSWORD
+# Vault: sygnif/voice-room/LIVEKIT_VOICE_API_{KEY,SECRET}, sygnif/livekit-cloud/VOICE_{URL,API_KEY,API_SECRET},
+#        sygnif/voice-room/VOICE_ROOM_PASSWORD, sygnif/voice-room/VOICE_OWNER_PASSWORD
 set -euo pipefail
 HERE="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 URL="https://voice.entrosana.com"
 SDK_SRC="$HOME/sygnif/livekit/web/livekit-client.umd.js"   # same 2.22.2 build the e14 call page uses
 SDK_VER="2.22.2"
-PW_ENTRY="sygnif/metanet/VOICE_ROOM_PASSWORD"
-OWNER_ENTRY="sygnif/metanet/VOICE_OWNER_PASSWORD"
+PW_ENTRY="sygnif/voice-room/VOICE_ROOM_PASSWORD"
+OWNER_ENTRY="sygnif/voice-room/VOICE_OWNER_PASSWORD"
 
-m() { ssh -n -o ConnectTimeout=15 metanet "$@"; }
+m() { ssh -n -o ConnectTimeout=15 voicehost "$@"; }
 
 gen_pw() {   # $1 groups of 4 characters, no look-alikes (0/o, 1/l): ~20 bits per group
   python3 -c 'import secrets, sys; a="abcdefghijkmnpqrstuvwxyz23456789"; print("-".join("".join(secrets.choice(a) for _ in range(4)) for _ in range(int(sys.argv[1]))))' "${1:-3}"
@@ -73,7 +73,8 @@ case "$cmd" in
     m 'php ~/voice-data/admin.php backend' ;;
   switch)
     mode="${1:-}"
-    case "$mode" in cloud|metanet) ;; *) echo "usage: voice-room switch cloud|metanet [--force]" >&2; exit 2 ;; esac
+    [ "$mode" = metanet ] && mode=infomaniak   # the own SFU's name until 2026-11-24
+    case "$mode" in cloud|infomaniak) ;; *) echo "usage: voice-room switch cloud|infomaniak [--force]" >&2; exit 2 ;; esac
     force=""; [ "${2:-}" = --force ] && force=" --force"
     m "php ~/voice-data/admin.php backend set $mode$force" ;;
   person)
@@ -89,9 +90,9 @@ case "$cmd" in
   ownerlink)
     # new owner link (one tap into the owner dashboard); the old one stops working
     key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
-    printf '%s\n' "$key" | ssh -o ConnectTimeout=15 metanet 'php ~/voice-data/admin.php ownerkey'
-    printf '%s\n' "$URL/owner#k=$key" | pass insert -m -f sygnif/metanet/VOICE_OWNER_LINK >/dev/null
-    echo "owner link (also in the vault, sygnif/metanet/VOICE_OWNER_LINK):"
+    printf '%s\n' "$key" | ssh -o ConnectTimeout=15 voicehost 'php ~/voice-data/admin.php ownerkey'
+    printf '%s\n' "$URL/owner#k=$key" | pass insert -m -f sygnif/voice-room/VOICE_OWNER_LINK >/dev/null
+    echo "owner link (also in the vault, sygnif/voice-room/VOICE_OWNER_LINK):"
     echo "$URL/owner#k=$key" ;;
   usage)
     m 'php ~/voice-data/admin.php usage' ;;
@@ -105,14 +106,14 @@ case "$cmd" in
     for a in "$@"; do case "$a" in --kick) kick=1 ;; -) src=stdin ;; *) echo "unknown option $a" >&2; exit 2 ;; esac; done
     if [ "$src" = stdin ]; then IFS= read -r pw; else pw="$(gen_pw 3)"; fi
     [ "${#pw}" -ge 4 ] || { echo "password too short (4 characters minimum)" >&2; exit 2; }
-    printf '%s\n' "$pw" | ssh -o ConnectTimeout=15 metanet 'php ~/voice-data/admin.php setpw'
+    printf '%s\n' "$pw" | ssh -o ConnectTimeout=15 voicehost 'php ~/voice-data/admin.php setpw'
     printf '%s\n' "$pw" | pass insert -m -f "$PW_ENTRY" >/dev/null
     [ "$kick" = 1 ] && m 'php ~/voice-data/admin.php kick all'
     echo "room password: $pw" ;;
   ownerpw)
     if [ "${1:-}" = - ]; then IFS= read -r pw; else pw="$(gen_pw 4)"; fi
     [ "${#pw}" -ge 4 ] || { echo "owner password too short (4 characters minimum)" >&2; exit 2; }
-    printf '%s\n' "$pw" | ssh -o ConnectTimeout=15 metanet 'php ~/voice-data/admin.php setowner'
+    printf '%s\n' "$pw" | ssh -o ConnectTimeout=15 voicehost 'php ~/voice-data/admin.php setowner'
     printf '%s\n' "$pw" | pass insert -m -f "$OWNER_ENTRY" >/dev/null
     echo "owner password (for $URL/switch): $pw" ;;
   log)
@@ -122,11 +123,11 @@ case "$cmd" in
   restart)
     m "~/livekit/voice-ctl restart ${1:-}" ;;
   init)
-    # config.php: what both servers share (+ the Metanet keys, so older code keeps working).
+    # config.php: what both servers share (+ the own SFU's keys, so older code keeps working).
     # backends.php: one entry per media server. Which one is active lives in
     # ~/voice-data/backend and is only changed by `switch` (or the /switch page).
-    mk="$(pass show sygnif/metanet/LIVEKIT_VOICE_API_KEY | head -1)"
-    ms="$(pass show sygnif/metanet/LIVEKIT_VOICE_API_SECRET | head -1)"
+    mk="$(pass show sygnif/voice-room/LIVEKIT_VOICE_API_KEY | head -1)"
+    ms="$(pass show sygnif/voice-room/LIVEKIT_VOICE_API_SECRET | head -1)"
     cloud=""
     if pass show sygnif/livekit-cloud/VOICE_URL >/dev/null 2>&1; then
       cu="$(pass show sygnif/livekit-cloud/VOICE_URL | head -1)"
@@ -144,20 +145,20 @@ case "$cmd" in
       echo "    'api_key' => $(php_str "$mk"),"
       echo "    'api_secret' => $(php_str "$ms"),"
       echo '];'
-    } | ssh -o ConnectTimeout=15 metanet 'umask 077; mkdir -p ~/voice-data/state && cat > ~/voice-data/config.php.new && mv -f ~/voice-data/config.php.new ~/voice-data/config.php && chmod 700 ~/voice-data ~/voice-data/state && echo "config.php written"'
+    } | ssh -o ConnectTimeout=15 voicehost 'umask 077; mkdir -p ~/voice-data/state && cat > ~/voice-data/config.php.new && mv -f ~/voice-data/config.php.new ~/voice-data/config.php && chmod 700 ~/voice-data ~/voice-data/state && echo "config.php written"'
     { echo '<?php'
       echo '// Written by `voice-room init` on e14 from the vault. chmod 600. Do not edit here.'
       echo '// The active one is named in ~/voice-data/backend (voice-room switch / the /switch page).'
       echo 'return ['
-      echo "    'metanet' => ['ws_url' => 'wss://voice.entrosana.com:50443', 'twirp' => 'http://127.0.0.1:41785/twirp/livekit.RoomService/', 'api_key' => $(php_str "$mk"), 'api_secret' => $(php_str "$ms"), 'red' => false],"
+      echo "    'infomaniak' => ['ws_url' => 'wss://voice.entrosana.com:50443', 'twirp' => 'http://127.0.0.1:41785/twirp/livekit.RoomService/', 'api_key' => $(php_str "$mk"), 'api_secret' => $(php_str "$ms"), 'red' => false],"
       [ -n "$cloud" ] && echo "$cloud"
       echo '];'
-    } | ssh -o ConnectTimeout=15 metanet 'umask 077; cat > ~/voice-data/backends.php.new && mv -f ~/voice-data/backends.php.new ~/voice-data/backends.php && echo "backends.php written"'
+    } | ssh -o ConnectTimeout=15 voicehost 'umask 077; cat > ~/voice-data/backends.php.new && mv -f ~/voice-data/backends.php.new ~/voice-data/backends.php && echo "backends.php written"'
     m 'php ~/voice-data/admin.php backend' ;;
   deploy)
     # Guarded (gap analysis 2026-11-23, TR-2): refused while people are in a room (unless --force); the live
     # copies kept in archive/pre-deploy-<time>/ first; every file uploaded to ~/tmp/deploy, compared there (md5)
-    # and its PHP checked (php -l, the 8.5 Metanet has, else the default) BEFORE anything is replaced; then all
+    # and its PHP checked (php -l, the 8.5 the VPS has, else the default) BEFORE anything is replaced; then all
     # moved into place in one go. --dry stops before the move and removes the uploads.
     cd "$HERE"
     force=0; dry=0
@@ -182,13 +183,13 @@ case "$cmd" in
     A="$HERE/archive/pre-deploy-$(date +%Y%m%d-%H%M%S)"
     for d in "${DEPLOY[@]}"; do
       read -r mode src dir <<<"$d"; mkdir -p "$A/$dir"
-      rsync -t "metanet:$dir/$(basename "$src")" "$A/$dir/" 2>/dev/null || true
+      rsync -t "voicehost:$dir/$(basename "$src")" "$A/$dir/" 2>/dev/null || true
     done
     echo "live copies kept in $A"
     # 2. upload, under flat names <dir>__<file>
     for d in "${DEPLOY[@]}"; do
       read -r mode src dir <<<"$d"
-      rsync -t --chmod=F"$mode" "$src" "metanet:tmp/deploy/${dir}__$(basename "$src")" \
+      rsync -t --chmod=F"$mode" "$src" "voicehost:tmp/deploy/${dir}__$(basename "$src")" \
         || { echo "upload failed: $src: nothing replaced" >&2; m 'rm -rf ~/tmp/deploy'; exit 1; }
     done
     # 3. compared and checked there, before anything is replaced
@@ -203,14 +204,14 @@ case "$cmd" in
     if [ "$dry" = 1 ]; then m 'rm -rf ~/tmp/deploy'; echo "dry run: nothing replaced"; exit 0; fi
     # 4. all into place in one go
     m 'cd ~/tmp/deploy && for f in *; do mv -f -- "$f" ~/"${f%%__*}/${f#*__}" || exit 1; done && rmdir ~/tmp/deploy' \
-      || { echo "MOVING INTO PLACE FAILED PART-WAY. The live copies of before are in $A: put each back with rsync -t $A/<dir>/<file> metanet:<dir>/" >&2; exit 1; }
-    # The 590 KB SDK: e14's uplink is ~17 KB/s, so let Metanet fetch the same
+      || { echo "MOVING INTO PLACE FAILED PART-WAY. The live copies of before are in $A: put each back with rsync -t $A/<dir>/<file> voicehost:<dir>/" >&2; exit 1; }
+    # The 590 KB SDK: e14's uplink is ~17 KB/s, so let the VPS fetch the same
     # version itself and only fall back to uploading if the bytes differ.
     want="$(sha256sum "$SDK_SRC" | cut -d' ' -f1)"
     have="$(m 'sha256sum ~/voice.entrosana.com/livekit-client.umd.js 2>/dev/null | cut -d" " -f1' || true)"
     if [ "$have" != "$want" ]; then
       m "curl -fsSL -m 60 -o ~/tmp/lk-sdk.js https://cdn.jsdelivr.net/npm/livekit-client@$SDK_VER/dist/livekit-client.umd.js && [ \"\$(sha256sum ~/tmp/lk-sdk.js | cut -d' ' -f1)\" = $want ] && chmod 644 ~/tmp/lk-sdk.js && mv -f ~/tmp/lk-sdk.js ~/voice.entrosana.com/livekit-client.umd.js && echo 'SDK fetched on Metanet (hash matches e14)'" \
-        || { echo "SDK hash differs from CDN copy, uploading from e14"; rsync -t --chmod=F644 "$SDK_SRC" metanet:voice.entrosana.com/livekit-client.umd.js; }
+        || { echo "SDK hash differs from CDN copy, uploading from e14"; rsync -t --chmod=F644 "$SDK_SRC" voicehost:voice.entrosana.com/livekit-client.umd.js; }
     fi
     m 'rm -f ~/voice.entrosana.com/index.html; ~/livekit/voice-ctl status' || true
     # nothing secret may be reachable after a deploy (SECURITY-HARDENING.md item 2): fail loudly if it is

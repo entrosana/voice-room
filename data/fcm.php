@@ -8,9 +8,9 @@
  *
  * Credentials: a service-account key that can only send messages
  * (role Firebase Cloud Messaging API Admin), ~/voice-data/fcm-sa.json (600),
- * copy in pass sygnif/metanet/VOICE_FCM_SA. Without that file, app
+ * copy in pass sygnif/voice-room/VOICE_FCM_SA. Without that file, app
  * subscriptions are refused (503) and nothing else changes.
- * Source of truth: e14 ~/voice-metanet/data/fcm.php
+ * Source of truth: e14 ~/voice-room/data/fcm.php
  */
 declare(strict_types=1);
 
@@ -97,6 +97,10 @@ function fcm_push(string $token, array $msg): int
     $quiet = !empty($msg['quiet']);
     $data = ['title' => $title, 'body' => $text, 'tag' => $tag, 'quiet' => $quiet ? '1' : ''];
     foreach ((array)($msg['data'] ?? []) as $k => $v) {   // a call's fields (CALLS.md): FCM wants strings
+        // keys FCM reserves refuse the whole message (400 "Invalid data payload key"): left out
+        if (in_array((string)$k, ['from', 'notification', 'message_type'], true) || preg_match('/^(google|gcm)/', (string)$k)) {
+            continue;
+        }
         $data[(string)$k] = is_bool($v) ? ($v ? '1' : '') : (string)$v;
     }
     $m = [
@@ -159,7 +163,7 @@ function fcm_subscribe(array $g, string $token, array $flags = []): array
         return [503, ['error' => 'fcm']];
     }
     $sid = b64url(random_bytes(12));
-    $n = json_update(SUBS_FILE, function (array $st) use ($sid, $token, $g) {
+    $n = json_update(SUBS_FILE, function (array $st) use ($sid, $token, $g, $flags) {
         $st += ['subs' => [], 'announced' => []];
         foreach ($st['subs'] as $k => $s) {
             if (($s['fcm'] ?? '') === $token) {

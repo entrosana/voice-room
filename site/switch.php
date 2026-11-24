@@ -2,7 +2,7 @@
 // voice.entrosana.com/owner (also /switch): the owner dashboard.
 //   in the rooms now (mute / remove) · rooms (create, password, close; since
 //   2026-11-11) · private rooms (close only: end-to-end encrypted) · usage this
-//   month (LiveKit Cloud budget, Metanet load) · media server switch · people
+//   month (LiveKit Cloud budget, own SFU load) · media server switch · people
 //   (personal links, guests)
 // Sign-in: the owner link (https://voice.entrosana.com/owner#k=..., one tap;
 // owner.js posts the key from the #fragment, which never reaches a server log)
@@ -420,7 +420,7 @@ $nIn = function (?int $n): string {
 $roomLink = function (array $r) use ($cfg): string { return room_link($cfg, $r); };   // the room's name in the link (2026-11-11)
 $usage = $authed ? usage_load() : [];
 $about = [
-    'metanet' => 'Self-hosted on Metanet. Audio over TCP only.',
+    'infomaniak' => 'Own server at Infomaniak, Switzerland. UDP, TCP as fallback.',
     'cloud' => 'LiveKit Cloud free plan. UDP, works on strict Wi-Fi.',
 ];
 $pct = function ($a, $b) { return $b > 0 ? max(0, min(100, round($a / $b * 100))) : 0; };
@@ -467,7 +467,7 @@ if ($app) {
             'small' => ($r['own_pw'] ? 'end-to-end encrypted' : 'open, not encrypted') . ' · since ' . $when((int)($r['created'] ?? 0)) . ' · ' . $nIn($inRoom($r['id']))];
     }
     $cl = ($usage['cloud'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
-    $mn = ($usage['metanet'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
+    $mn = ($usage['infomaniak'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
     $sfu = $usage['sfu'] ?? [];
     $gb = $cl['data_bytes'] / 1e9;
     $backends = [];
@@ -520,7 +520,7 @@ if ($app) {
                 'minutes' => number_format($cl['minutes']) . ' of ' . number_format(FREE_PLAN['minutes']), 'minutes_pct' => $pct($cl['minutes'], FREE_PLAN['minutes']),
                 'data' => number_format($gb, 2) . ' of ' . FREE_PLAN['data_gb'] . ' GB', 'data_pct' => $pct($gb, FREE_PLAN['data_gb']),
                 'peak' => (int)$cl['peak'] . ' of ' . FREE_PLAN['concurrent']],
-            'metanet' => ['on' => $current === 'metanet',
+            'infomaniak' => ['on' => $current === 'infomaniak',
                 'server' => !empty($sfu['pid']) ? 'running since ' . $when((int)($sfu['started'] ?? 0)) : 'not running',
                 'running' => !empty($sfu['pid']),
                 'cpu' => (($sfu['cpu_now'] ?? null) === null ? '…' : $sfu['cpu_now'] . '%') . ' now · ' . ($sfu['cpu_peak'] ?? 0) . '% peak',
@@ -715,7 +715,7 @@ if ($app) {
     <h2 class="h2">Usage this month</h2>
     <?php
       $cl = ($usage['cloud'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
-      $mn = ($usage['metanet'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
+      $mn = ($usage['infomaniak'] ?? []) + ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0, 'now' => 0];
       $sfu = $usage['sfu'] ?? [];
       $gb = $cl['data_bytes'] / 1e9;
     ?>
@@ -729,8 +729,8 @@ if ($app) {
         <p class="ulabel">Most at once <span><?= (int)$cl['peak'] ?> of <?= FREE_PLAN['concurrent'] ?></span></p>
         <p class="unote">Free plan, CHF 0. Exact figures: <a href="https://cloud.livekit.io" target="_blank" rel="noopener">LiveKit dashboard</a>.</p>
       </div>
-      <div class="ublock<?= $current === 'metanet' ? ' on' : '' ?>">
-        <p class="uhead">Metanet <span class="badge"><?= $current === 'metanet' ? 'active' : 'standby' ?></span></p>
+      <div class="ublock<?= $current === 'infomaniak' ? ' on' : '' ?>">
+        <p class="uhead">Infomaniak <span class="badge"><?= $current === 'infomaniak' ? 'active' : 'standby' ?></span></p>
         <p class="ulabel">Server <span><?= !empty($sfu['pid']) ? 'running since ' . $e($when((int)($sfu['started'] ?? 0))) : 'not running' ?></span></p>
         <?php if (!empty($sfu['pid'])): ?>
         <p class="ulabel">CPU <span><?= $sfu['cpu_now'] === null ? '…' : $e($sfu['cpu_now']) . '%' ?> now · <?= $e($sfu['cpu_peak'] ?? 0) ?>% peak</span></p>
@@ -738,7 +738,7 @@ if ($app) {
         <p class="ulabel">Memory <span><?= $e($sfu['rss_mb'] ?? 0) ?> MB</span></p>
         <?php endif; ?>
         <p class="ulabel">Participant-minutes <span><?= number_format($mn['minutes']) ?> · peak <?= (int)$mn['peak'] ?></span></p>
-        <p class="unote">Hosting S, unlimited traffic, already paid. Audio over TCP.</p>
+        <p class="unote">Infomaniak VPS Lite in Switzerland (1 vCPU, 2 GB), paid by the year. Audio over UDP, TCP as fallback.</p>
       </div>
     </div>
     <p class="unote"><?= !empty($usage['updated']) ? 'Measured here once a minute; last at ' . $e($when((int)$usage['updated'])) . '.' : 'No measurements yet: the once-a-minute count starts with this update.' ?></p>
@@ -859,6 +859,19 @@ if ($app) {
       <button class="primary" type="submit">Save</button>
       <?php if ($amsg !== ''): ?><p class="msg err" role="alert"><?= $e($amsg) ?></p><?php endif; ?>
     </form>
+    <!-- "Calls ring here" for the owner in this browser (CALLS.md; owner 2026-11-24: «I said the switch should be only
+         on the page where account is modified»; an individual login has it under "Name and password" on the room
+         page). owner.js shows it and keeps the push subscription in line; not in the Android app, which has its
+         own switch above this page. -->
+    <div id="ownerCalls" class="callsbox" hidden>
+      <p class="callshead">On this device</p>
+      <div class="quality callsrow">
+        <span id="oCLabel" class="qlabel">Calls ring here</span>
+        <button id="oCallsBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="oCLabel"><span></span></button>
+        <span id="oCInfo" class="qinfo" aria-live="polite"></span>
+        <button id="oCallsAllow" type="button" class="linkbtn copylink" hidden>Allow notifications</button>
+      </div>
+    </div>
   </section>
 
   <form method="post" action="owner" class="out">

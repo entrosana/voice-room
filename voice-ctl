@@ -1,89 +1,17 @@
 #!/bin/bash
-# Voice room on Metanet (voice.entrosana.com), without systemd. Two processes:
-#   sfu    livekit-server   signaling 127.0.0.1:41785, media ICE-TCP/UDP :50742
-#   front  wss-front.mjs    TLS :50443 -> 127.0.0.1:41785/rtc (Plesk nginx drops WebSocket upgrades)
-#
-#   voice-ctl start|stop|restart [sfu|front]   status   watch (cron every minute)
-#
-# Pids ~/run/livekit-voice{,-front}.pid, logs ~/.sygnif/logs/livekit-voice{,-front}.out
-# Off switch: touch ~/run/livekit-voice.off and watch starts nothing.
-# Never pkill -f over ssh here: the pattern would hit the chroot shell itself.
+# Voice room on the Infomaniak VPS: the two processes are systemd units (voice-sfu, voice-front), so this
+# is only the old voice-ctl interface on top of systemctl. Source of truth: e14 ~/voice-room/voice-ctl.
+#   voice-ctl start|stop|restart [sfu|front]   status   watch (no-op: systemd restarts them)
 set -uo pipefail
-LK="$HOME/livekit"
-NODE="$HOME/nodejs/current/bin/node"
-RUN="$HOME/run"; LOGD="$HOME/.sygnif/logs"
-SFU_PORT=41785; FRONT_PORT=50443
-mkdir -p "$RUN" "$LOGD"
-
-pidf()  { [ "$1" = sfu ] && echo "$RUN/livekit-voice.pid"  || echo "$RUN/livekit-voice-front.pid"; }
-logf()  { [ "$1" = sfu ] && echo "$LOGD/livekit-voice.out" || echo "$LOGD/livekit-voice-front.out"; }
-match() { [ "$1" = sfu ] && echo livekit-server || echo wss-front.mjs; }
-
-ours() {   # pid alive AND really our program (guards against pid reuse)
-  kill -0 "$2" 2>/dev/null && tr '\0' ' ' < "/proc/$2/cmdline" 2>/dev/null | grep -q "$(match "$1")"
-}
-
-healthy() {
-  if [ "$1" = sfu ]; then
-    curl -s -m 5 -o /dev/null "http://127.0.0.1:$SFU_PORT/"
-  else   # any HTTP answer through TLS counts (no token -> 401 from LiveKit)
-    local c; c=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$FRONT_PORT/rtc/validate")
-    [ "${c:-000}" != 000 ]
-  fi
-}
-
-running() {
-  local pid; pid=$(cat "$(pidf "$1")" 2>/dev/null) || return 1
-  ours "$1" "$pid" && healthy "$1"
-}
-
-start() {
-  local d=$1 log; log=$(logf "$d")
-  running "$d" && { echo "$d already running (pid $(cat "$(pidf "$d")"))"; return 0; }
-  stop "$d" >/dev/null
-  if [ -f "$log" ] && [ "$(stat -c %s "$log")" -gt 20971520 ]; then mv -f "$log" "$log.1"; fi
-  local -a cmd
-  if [ "$d" = sfu ]; then cmd=("$LK/bin/livekit-server" --config "$LK/livekit.yaml")
-  else cmd=(env TLS_DIR="$LK/tls" FRONT_PORT=$FRONT_PORT UP_PORT=$SFU_PORT "$NODE" "$LK/wss-front.mjs"); fi
-  # The shell writes its own pid and then execs into the program, so the pid
-  # file names the real process. Redirections sit on the whole group and the
-  # subshell execs away: a waiting subshell would keep the caller's stdout
-  # open and `ssh metanet voice-ctl start` would never return (seen 2026-11-08).
-  ( cd "$LK" && exec setsid bash -c 'echo $$ > "$1"; shift; exec "$@"' _ "$(pidf "$d")" "${cmd[@]}" ) \
-      >> "$log" 2>&1 < /dev/null &
-  for _ in $(seq 1 15); do
-    sleep 1
-    running "$d" && { echo "$d started (pid $(cat "$(pidf "$d")"))"; return 0; }
-  done
-  echo "$d did not come up, see $log" >&2; return 1
-}
-
-stop() {
-  local d=$1 pid; pid=$(cat "$(pidf "$d")" 2>/dev/null) || { echo "$d: no pid"; return 0; }
-  if ours "$d" "$pid"; then
-    kill "$pid"
-    for _ in $(seq 1 10); do ours "$d" "$pid" || break; sleep 1; done
-    ours "$d" "$pid" && kill -9 "$pid"
-  fi
-  rm -f "$(pidf "$d")"; echo "$d stopped"
-}
-
 which_() { [ -n "${1:-}" ] && echo "$1" || echo "sfu front"; }
 case "${1:-status}" in
-  start)   for d in $(which_ "${2:-}"); do start "$d"; done ;;
-  stop)    for d in $(which_ "${2:-}"); do stop "$d"; done ;;
-  restart) for d in $(which_ "${2:-}"); do stop "$d"; start "$d"; done ;;
+  start|stop|restart) for d in $(which_ "${2:-}"); do sudo -n /usr/bin/systemctl "$1" "voice-$d" && echo "$d ${1}ed"; done ;;
   status)
     rc=0
     for d in sfu front; do
-      if running "$d"; then echo "$d running (pid $(cat "$(pidf "$d")"))"; else echo "$d DOWN"; rc=1; fi
+      if systemctl is-active -q "voice-$d"; then echo "$d running (pid $(systemctl show -p MainPID --value "voice-$d"))"; else echo "$d DOWN"; rc=1; fi
     done
     exit $rc ;;
-  watch)
-    [ -e "$RUN/livekit-voice.off" ] && exit 0
-    for d in sfu front; do
-      running "$d" || { echo "$(date -Is) $d down, restarting" >> "$LOGD/livekit-voice-watch.log"
-                        start "$d" >> "$LOGD/livekit-voice-watch.log" 2>&1; }
-    done ;;
+  watch) exit 0 ;;
   *) echo "usage: $0 start|stop|restart [sfu|front] | status | watch" >&2; exit 2 ;;
 esac

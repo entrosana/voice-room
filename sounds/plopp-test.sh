@@ -4,7 +4,7 @@
 # The app joins room "apptest" first; then a headless Chromium peer joins and leaves again.
 # Expected in the app log: "sound: joined", then "sound: left".
 set -uo pipefail
-t=/home/g2thek/voice-metanet/android/test; apk=/home/g2thek/voice-metanet/android/app/build/outputs/apk/debug/app-debug.apk
+t=/home/g2thek/voice-room/android/test; apk=/home/g2thek/voice-room/android/app/build/outputs/apk/debug/app-debug.apk
 dev=emulator-5554; ADB=/home/g2thek/Android/Sdk/platform-tools/adb
 out=$(mktemp -d /tmp/vr-plopp.XXXXXX)
 web=""; peer=""

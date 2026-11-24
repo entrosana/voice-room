@@ -15,10 +15,10 @@ SHA=$(sha256sum VoiceRoom.exe | cut -d' ' -f1)
 SIZE=$(stat -c %s VoiceRoom.exe)
 J=$(mktemp)
 printf '{"version": "%s", "exe": "VoiceRoom.exe", "sha256": "%s", "size": %s}\n' "$V" "$SHA" "$SIZE" > "$J"
-rsync -t --chmod=F644 --partial-dir=.rsync-partial VoiceRoom.exe metanet:voice.entrosana.com/download/VoiceRoom.exe
-rsync -t --chmod=F644 "$J" metanet:voice.entrosana.com/download/windows.json
+rsync -t --chmod=F640 --partial-dir=.rsync-partial VoiceRoom.exe voicehost:voice.entrosana.com/download/VoiceRoom.exe
+rsync -t --chmod=F640 "$J" voicehost:voice.entrosana.com/download/windows.json
 rm -f "$J"
-ssh metanet 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null' || true
+ssh voicehost 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null' || true
 LIVE=$(curl -s https://voice.entrosana.com/download/VoiceRoom.exe | sha256sum | cut -d' ' -f1)
 [ "$LIVE" = "$SHA" ] && curl -s https://voice.entrosana.com/download/windows.json | grep -q "$SHA" \
   && echo "published Voice Room for Windows $V, sha256 $SHA, $SIZE bytes"

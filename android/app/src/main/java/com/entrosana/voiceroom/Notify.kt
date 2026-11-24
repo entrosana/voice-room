@@ -326,6 +326,20 @@ object Notify {
         scope.launch { runCatching { sync(app, former) }.onFailure { Log.w(TAG, "account changed", it) } }
     }
 
+    /** 2.18.1: calls wanted on this phone (logged in, switch on, notifications allowed) but not registered for them,
+     *  e.g. after a registration the server refused (2026-11-24 15:23-16:56 every one failed with HTTP 500; the owner,
+     *  after the fix: «Also server failure», as his phone kept the old error and never tried again). Tried again when
+     *  the app comes to the front, at most every 10 minutes. Not tied to Firebase's new tokens (see [refresh]): no loop. */
+    fun retryCalls(ctx: Context) {
+        if (!available(ctx) || !wantCalls(ctx) || callsRegistered(ctx)) return
+        val p = sp(ctx)
+        val now = System.currentTimeMillis()
+        if (now - p.getLong("retryAt", 0L) in 0 until 10 * 60_000L) return
+        p.edit().putLong("retryAt", now).apply()
+        val app = ctx.applicationContext
+        scope.launch { runCatching { sync(app) }.onFailure { Log.w(TAG, "calls: registering again", it) } }
+    }
+
     /** After a join, or when Firebase hands out a new token: in line again (a new token subscribes again).
      *  Only for a phone the server has: a failed registration deletes its token, the next try makes a new one,
      *  and Firebase reports every new token here, so this would try again and again (seen on the bench). */

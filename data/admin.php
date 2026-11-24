@@ -1,11 +1,11 @@
 <?php
 /**
- * Owner CLI for the voice room, run on Metanet (chroot php 7.4):
+ * Owner CLI for the voice room, run on the Infomaniak VPS (php 8.5):
  *   php ~/voice-data/admin.php who                       who is in the rooms right now (private rooms: how many)
  *   php ~/voice-data/admin.php rooms                     the rooms: main, the owner's, the private ones
  *   php ~/voice-data/admin.php kick <identity|all>
  *   php ~/voice-data/admin.php backend                   which media server new joins use
- *   php ~/voice-data/admin.php backend set <metanet|cloud> [--force]
+ *   php ~/voice-data/admin.php backend set <infomaniak|cloud> [--force]
  *   php ~/voice-data/admin.php log [n]                   last n join attempts (default 20)
  *   php ~/voice-data/admin.php setpw < pw                set the room password (stdin, one line)
  *   php ~/voice-data/admin.php setowner < pw             set the owner password for /switch
@@ -113,7 +113,7 @@ switch ($cmd) {
         }
         $have = array_keys(voice_backends());
         echo 'new joins use: ' . VOICE_BACKEND_LABEL[$cfg['backend']] . " ({$cfg['ws_url']})\n";
-        echo 'configured: ' . ($have ? implode(', ', $have) : 'only config.php (legacy, Metanet)') . "\n";
+        echo 'configured: ' . ($have ? implode(', ', $have) : 'only config.php (legacy)') . "\n";
         break;
 
     case 'person':   // personal links: person add <name> | list | newlink <id|name> | revoke <id|name>
@@ -155,7 +155,7 @@ switch ($cmd) {
         }
         break;
 
-    case 'sample':   // cron, every minute: count who is in the rooms, Metanet SFU load
+    case 'sample':   // cron, every minute: count who is in the rooms, own SFU load
         usage_sample();
         ip_scrub();   // the join log's IP addresses, once a day even on days nobody joins
         calls_sweep();   // rings nobody answered (a caller who left stops asking): "Missed call" (CALLS.md)
@@ -171,12 +171,12 @@ switch ($cmd) {
 
     case 'usage':
         $u = usage_load();
-        foreach (['cloud', 'metanet'] as $b) {
+        foreach (['cloud', 'infomaniak'] as $b) {
             $x = $u[$b] ?? ['minutes' => 0, 'peak' => 0, 'data_bytes' => 0];
-            printf("%-8s %6d participant-minutes this month, peak %d, ~%.2f GB sent (estimate)\n", $b, $x['minutes'], $x['peak'], $x['data_bytes'] / 1e9);
+            printf("%-10s %6d participant-minutes this month, peak %d, ~%.2f GB sent (estimate)\n", $b, $x['minutes'], $x['peak'], $x['data_bytes'] / 1e9);
         }
         $s = $u['sfu'] ?? [];
-        echo !empty($s['pid']) ? "metanet SFU: pid {$s['pid']}, cpu " . ($s['cpu_now'] ?? '?') . "% (peak {$s['cpu_peak']}%), {$s['rss_mb']} MB\n" : "metanet SFU: not running\n";
+        echo !empty($s['pid']) ? "Infomaniak SFU: pid {$s['pid']}, cpu " . ($s['cpu_now'] ?? '?') . "% (peak {$s['cpu_peak']}%), {$s['rss_mb']} MB\n" : "Infomaniak SFU: not running\n";
         break;
 
     case 'ownerkey':   // owner link key on stdin; only its hash is stored
@@ -260,6 +260,6 @@ switch ($cmd) {
         break;
 
     default:
-        fwrite(STDERR, "usage: admin.php who | rooms | ipscrub | kick <identity|all> | backend [set metanet|cloud [--force]] | person [add <name>|list|newlink <id|name>|revoke <id|name>] | log [n] | setpw | setowner\n");
+        fwrite(STDERR, "usage: admin.php who | rooms | ipscrub | kick <identity|all> | backend [set infomaniak|cloud [--force]] | person [add <name>|list|newlink <id|name>|revoke <id|name>] | log [n] | setpw | setowner\n");
         exit(2);
 }

@@ -171,11 +171,14 @@ object Calls {
         post(JSONObject().put("call", "decline").put("id", id))
     }
 
-    /** FCM "call", data only: {call, from (the caller's name), room, room_id, e2ee "1"|"", until, title, body, tag}. */
+    /** FCM "call", data only: {call, caller (the caller's name), room, room_id, e2ee "1"|"", until, title, body, tag}.
+     *  2.18.2: the name is "caller". Until then the server sent it as "from", a key FCM refuses (400 "Invalid data
+     *  payload key: from"), so no ring reached a phone; the server sends "caller" since 2026-11-24 21:39. */
     fun onRing(ctx: Context, d: Map<String, String>) {
         val id = d["call"].orEmpty()
         if (!ID.matches(id) || !account() || !Notify.callsOn(ctx)) return
-        show(ctx, Ring(id, d["from"].orEmpty(), d["room"].orEmpty(), d["room_id"].orEmpty(), d["e2ee"] == "1", d["until"]?.toLongOrNull() ?: 0))
+        val name = d["caller"] ?: d["from"]
+        show(ctx, Ring(id, name.orEmpty(), d["room"].orEmpty(), d["room_id"].orEmpty(), d["e2ee"] == "1", d["until"]?.toLongOrNull() ?: 0))
     }
 
     /** FCM "call_end", data only: {call, why: answered|declined|missed|cancelled, title, body}. */
@@ -360,6 +363,39 @@ object Calls {
         } catch (e: SecurityException) {
             Log.w(TAG, "notification refused", e)
         }
+    }
+
+    /** What "Calls ring here" says on this phone and the fix it offers (null: none). The same line under "Name and
+     *  password" (an individual login) and in the owner dashboard (the owner, 2.18.1: «I said the switch should be
+     *  only on the page where account is modified»). */
+    /** Every choice about receiving calls is here, in the account's settings and nowhere else (owner 2026-11-24:
+     *  «All the receive calls choice into account settings, also for indi accounts! Not visible eslwhere than account
+     *  settings»): since 2.18.1 also Android's battery and the makers' Autostart, which until then the join-notes card
+     *  offered for calls too. */
+    enum class Fix { NOTIFY, FULL_SCREEN, BACKGROUND, AUTOSTART }
+
+    class SwitchState(val on: Boolean, val text: String, val fix: String?, val kind: Fix?)
+
+    fun switchState(ctx: Context): SwitchState {
+        val on = Notify.callsOn(ctx)
+        var kind: Fix? = null
+        val text = when {
+            !on -> "Off for this phone. Switch it on to let calls to you ring here, also when the app is closed."
+            !Notify.allowed(ctx) -> { kind = Fix.NOTIFY; "Notifications are off for Voice Room, so calls can't ring here." }
+            !fullScreenOk(ctx) -> { kind = Fix.FULL_SCREEN; "Calls ring as a notification. To ring over the lock screen too, allow Voice Room's full-screen notifications." }
+            !Notify.callsRegistered(ctx) -> Notify.lastFail?.let { "Calls can't reach this phone: $it" } ?: "Calls ring here once this phone is registered."
+            !Notify.background(ctx) -> { kind = Fix.BACKGROUND; "On, but Android may hold calls back while the app is closed." }
+            Notify.hasAutostart() -> { kind = Fix.AUTOSTART; "On. On this brand, also switch on Autostart for Voice Room in its app settings, or calls only ring while the app is open." }
+            else -> "Calls to you ring on this phone, also when the app is closed."
+        }
+        val fix = when (kind) {
+            Fix.NOTIFY -> "Allow notifications"
+            Fix.FULL_SCREEN -> "Allow the call screen"
+            Fix.BACKGROUND -> "Allow in the background"
+            Fix.AUTOSTART -> "Open app settings"
+            null -> null
+        }
+        return SwitchState(on, text, fix, kind)
     }
 
     /** Android 14 lets an app show its ring screen over the lock screen only while "full-screen notifications"
