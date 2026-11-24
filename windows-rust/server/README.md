@@ -8,7 +8,7 @@ owner has said to deploy it.
 | | Script | What | State |
 |---|---|---|---|
 | 1 | `owner-app-data.py` | the owner dashboard as data, for the app's own dashboard | live since 2026-11-23 |
-| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); from 0.5.6 `publish.sh` signs the version file |
+| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); from 0.6.1 `publish.sh` signs the version file |
 | 3 | the branch `web-speaker-keys` (pull request 4 against `main`) | the page's loudspeaker list and its keys M and space bar | **not live**: written 2026-11-24, tested on the bench only |
 
 ## 1. The owner dashboard as data (`owner-app-data.py`)
@@ -69,7 +69,7 @@ beside it». The page's line then reads:
 
 `../publish.sh` is the other half, the twin of `windows/publish.sh`: it uploads `dist/VoiceRoomNative.exe`, then
 writes `download/windows-native.json` from that very file (`{"version", "exe", "sha256", "size"}`, the fields
-the WebView2 app's `windows.json` has, and from 0.5.6 `"sig"`, the signature the app's updater asks for: "The
+the WebView2 app's `windows.json` has, and from 0.6.1 `"sig"`, the signature the app's updater asks for: "The
 update key" below), and compares what the site hands out with what it uploaded. It builds nothing, and it refuses an EXE whose version details
 are not `Cargo.toml`'s version. `./publish.sh --dry` only prints what it would publish.
 
@@ -121,9 +121,9 @@ Tested, in the cloud session, against copies of `main`'s files (f842140):
 **To take the link off again:** remove `download/windows-native.json` on the server (apps that look for
 updates then find none and stay as they are).
 
-### The update key (from 0.5.6): once, on e14, on the owner's word
+### The update key (from 0.6.1): once, on e14, on the owner's word
 
-From 0.5.6 the app takes an update only if `download/windows-native.json` carries a signature (`"sig"`) over
+From 0.6.1 the app takes an update only if `download/windows-native.json` carries a signature (`"sig"`) over
 its version, file name, size and SHA-256, made with the key whose public half is compiled into the app
 (`../update-key.pub`). The site alone can then not make an app run something: whoever changes the EXE or
 the version file on the server lacks the key. Without a line in `update-key.pub` a build takes no update, and
@@ -149,7 +149,7 @@ next page load; the EXE can stay or go.
   line with its own "Voice Room for Windows 2.5.1 · Check for updates" (`windows/main.go`, the script it puts
   into the page). They see the link in a browser. Telling them inside the app takes a new version of that
   app. The Android app does not show that line at all.
-- **The native app updates itself from 0.5.6 on, once it has a key** (`../../UPDATES.md`, and "The update
+- **The native app updates itself from 0.6.1 on, once it has a key** (`../../UPDATES.md`, and "The update
   key" below). Versions before that, and a build without a key, are replaced by hand: fetched from the page
   again and put in the old one's place.
 - **Not code-signed**, like the current app: SmartScreen asks at the first start (More info, Run anyway); a PC
@@ -213,7 +213,7 @@ they come.
 
 ## 3. The page's loudspeaker list and keys (the branch `web-speaker-keys`)
 
-What 0.5.6 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choice … keyboard shortcuts push to
+What 0.6.1 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choice … keyboard shortcuts push to
 talk»): "Your loudspeaker" in Options under the microphone, and in the room M to mute and unmute and the
 space bar to talk while held. Four commits on top of `main` (2276e13): `site/index.php`, `site/app.js`,
 `bench/keysout.js` (34 checks; `bench/optstest.js` passes unchanged), `README.md`. They are the branch

@@ -95,7 +95,8 @@ mod update {
 
 fn main() {
     let tray = tray::Tray::start(true);
-    tray.note("checked");
+    tray.word("checked");
+    tray.note("a call", "");
     wait::wait_for(0);
     let _ = tray::already_running(false);
 }

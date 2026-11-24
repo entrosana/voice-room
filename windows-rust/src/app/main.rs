@@ -8,8 +8,10 @@
 //!   VOICEROOM_TEST_TONE=1                  a test tone instead of the microphone, no sound device touched
 //!   VOICEROOM_LOGIN="Name|password"       log in by itself (an individual login, or the owner)
 //!   VOICEROOM_AUTOJOIN="Room|Name|password"  join by itself
-//!   VOICEROOM_OPEN=rooms|options|mic|login|account|private|menu   which fold-out or card is open
+//!   VOICEROOM_OPEN=rooms|options|mic|login|account|private|menu|contacts|call   which fold-out or card is open
 //!   VOICEROOM_EVENTS=url                   the join stream to listen to (the live site's is built in)
+//!   VOICEROOM_AUTOANSWER=1                 a call that rings is answered by itself (CALLS.md)
+//!   VOICEROOM_AUTOCALL="Name|Name"         in a room, these contacts are called by themselves
 //!   VOICEROOM_NO_TRAY=1                    no icon in the notification area
 //!   VOICEROOM_MULTI=1                      a second copy may run beside the first
 //!   VOICEROOM_FAKE_MICS="Name one|Name two"  made-up microphones for a picture (with the test tone)
@@ -184,6 +186,8 @@ fn main() {
         start_hidden,
         ring_test: env("VOICEROOM_RING_TEST").is_some(),
         ground_test: env("VOICEROOM_GROUND_TEST").is_some(),
+        auto_answer: env("VOICEROOM_AUTOANSWER").as_deref() == Some("1"),
+        auto_call: env("VOICEROOM_AUTOCALL").map(|v| v.split('|').map(str::to_string).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
     };
     let site = env("VOICEROOM_SITE").unwrap_or_else(|| LIVE_SITE.to_string());
     let tray = tray::Tray::start(env("VOICEROOM_NO_TRAY").is_none());

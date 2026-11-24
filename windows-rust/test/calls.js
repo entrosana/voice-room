@@ -1,0 +1,241 @@
+// Calls on the bench (CALLS.md), the native app's side: a ring answered, the ring card, a call placed from a
+// room (ringing, then answered), the address book, the call picker. Never the live site.
+//   Needs: a site bench that has the calls code (main's bench/, after setup.sh and fixture.py: BENCH=its folder,
+//   SITE=its address), Xvfb on :97 (`source test/drive.sh; xvfb`), Playwright (NODE_PATH), the Linux build (BIN).
+//   It starts its own wss-front.mjs (FRONT_JS, plain http on FRONT_PORT) against the bench's voice-data.
+// No sound device is touched: the app runs with the test tone, without PulseAudio or ALSA, and the Linux build
+// plays no ring (sound.rs). Pictures and the app's logs go to OUT (default test/out/calls).
+const { chromium } = require('playwright');
+const { spawn, execFileSync } = require('child_process');
+const crypto = require('crypto');
+const fs = require('fs');
+const http = require('http');
+const path = require('path');
+
+const H = __dirname;
+const SITE = (process.env.SITE || 'http://localhost:8795/').replace(/\/?$/, '/');
+const ORIGIN = SITE.replace(/\/$/, '');
+const B = process.env.BENCH;
+const V = path.join(B, 'voice-data');
+const BIN = process.env.BIN || path.join(H, '..', 'target', 'debug', 'voiceroom');
+const FRONT_JS = process.env.FRONT_JS || path.join(process.env.HOME, 'voice-metanet', 'wss-front.mjs');
+const PORT = Number(process.env.FRONT_PORT || 18796);
+const OUT = process.env.OUT || path.join(H, 'out', 'calls');
+fs.mkdirSync(OUT, { recursive: true });
+const fx = JSON.parse(fs.readFileSync(path.join(B, 'fixture.json'), 'utf8'));
+let fails = 0;
+const check = (label, cond, extra = '') => { if (!cond) fails++; console.log(`${cond ? 'PASS' : 'FAIL'} ${label}${extra ? '  ' + extra : ''}`); };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (fn, ms = 20000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await fn(); if (v) return v; await sleep(200); } return null; };
+const joinsLog = () => fs.readFileSync(path.join(V, 'state/joins.log'), 'utf8');
+
+async function post(body, cookie) {
+  const r = await fetch(SITE + 'join.php', { method: 'POST', headers: { 'content-type': 'application/json', origin: ORIGIN, ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
+  let j = null;
+  try { j = await r.json(); } catch { /* 204 */ }
+  return { s: r.status, j };
+}
+const A = { anna: { login: fx.Anna }, ben: { login: fx.Ben } };
+const as = (who, body) => post({ ...A[who], ...body });
+const room = (name) => fx.rooms.find((r) => r.name === name).id;
+const callState = async (who, id) => (await as(who, { call: 'state', ids: [id] })).j.calls[0].state;
+// waits until LiveKit no longer lists that account in the room (an app that was ended stays listed ~30 s)
+const gone = (roomId, person, ms = 50000) => waitFor(() => {
+  const out = execFileSync('php', ['-r', 'require "lib.php"; $c = voice_cfg(); echo json_encode(array_column(room_people($c, room_lk($c, $argv[1])) ?? [], "person"));', '--', roomId],
+    { cwd: V, encoding: 'utf8' });
+  return !JSON.parse(out || '[]').includes(person);
+}, ms);
+// rings until it really rings: an app that was ended a moment ago is still listed in the room for up to ~30 s
+// ("here", not rung)
+async function ringUntil(who, roomId, toId, ms = 45000) {
+  let last = null;
+  const ok = await waitFor(async () => {
+    last = await as(who, { call: 'ring', room: roomId, to: [toId] });
+    return last.s === 200 && last.j.calls[0].state === 'ringing';
+  }, ms);
+  return ok ? last.j.calls[0] : null;
+}
+
+// the app, on the virtual display, with its own settings folder (its log: app.log there)
+function app(name, env) {
+  const data = path.join(OUT, name);
+  fs.rmSync(data, { recursive: true, force: true });
+  fs.mkdirSync(data, { recursive: true });
+  const e = { ...process.env, DISPLAY: ':97', PULSE_SERVER: 'unix:/nonexistent', ALSA_CONFIG_PATH: '/nonexistent', VOICEROOM_SITE: ORIGIN,
+    VOICEROOM_DATA: data, VOICEROOM_TEST_TONE: '1', VOICEROOM_MULTI: '1', VOICEROOM_NO_TRAY: '1', VOICEROOM_EVENTS: `http://127.0.0.1:${PORT}/events`, ...env };
+  delete e.XDG_RUNTIME_DIR;
+  delete e.WAYLAND_DISPLAY;
+  const fd = fs.openSync(path.join(data, 'app.log'), 'w');
+  const p = spawn(BIN, [], { env: e, stdio: ['ignore', fd, fd] });
+  const text = () => fs.readFileSync(path.join(data, 'app.log'), 'utf8');
+  return {
+    text,
+    waitLog: (re, ms = 25000) => waitFor(() => re.test(text()), ms),
+    done: (ms = 40000) => Promise.race([new Promise((r) => (p.exitCode !== null ? r(true) : p.on('exit', () => r(true)))), sleep(ms).then(() => false)]),
+    kill: () => { try { p.kill(); } catch { /* gone */ } },
+  };
+}
+
+// someone in a room: a plain LiveKit client in a headless Chromium, with join.php's token (no microphone)
+let browser;
+async function present(who, roomId) {
+  const { s, j } = await as(who, { room: roomId, device: 'dev' + crypto.randomBytes(5).toString('hex') });
+  if (s !== 200) throw new Error(`${who} could not join: ${s} ${JSON.stringify(j)}`);
+  const page = await (await browser.newContext()).newPage();
+  await page.setContent('<!doctype html><title>bench</title>');
+  await page.addScriptTag({ url: SITE + 'livekit-client.umd.js' });
+  await page.evaluate(async ({ url, token }) => { window.vr = new LivekitClient.Room(); await window.vr.connect(url, token); }, { url: j.url, token: j.token });
+  return { leave: () => page.evaluate(() => window.vr.disconnect()).catch(() => {}) };
+}
+
+// a stream the way the app reads it (plain http on the bench), for Ben's side of a call the app places
+function stream(grant) {
+  const events = [];
+  const req = http.get({ host: '127.0.0.1', port: PORT, path: '/events?g=' + encodeURIComponent(grant), headers: { accept: 'text/event-stream' } }, (res) => {
+    events.status = res.statusCode;
+    let buf = '', ev = '', data = '';
+    res.setEncoding('utf8');
+    res.on('data', (c) => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i);
+        buf = buf.slice(i + 1);
+        if (line === '') { if (ev && data) events.push({ type: ev, data: JSON.parse(data) }); ev = ''; data = ''; }
+        else if (line.startsWith('event:')) ev = line.slice(6).trim();
+        else if (line.startsWith('data:')) data += line.slice(5).trim();
+      }
+    });
+  });
+  req.on('error', () => {});
+  return { events, close: () => req.destroy() };
+}
+
+const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) && fs.statSync(f).size > 10000; };
+
+(async () => {
+  const front = spawn('node', [FRONT_JS], { env: { ...process.env, FRONT_PLAIN: '1', FRONT_PORT: String(PORT), UP_PORT: '1', FRONT_ORIGIN: ORIGIN,
+    FEED_FILE: path.join(V, 'state/feed.json'), FEED_CHECK: SITE + 'join.php' }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let frontLog = '';
+  front.stdout.on('data', (d) => { frontLog += d; });
+  front.stderr.on('data', (d) => { frontLog += d; });
+  browser = await chromium.launch();
+  const apps = [];
+  try {
+    calls: {
+    check('the stream server started (plain http)', await waitFor(() => frontLog.includes('listening'), 8000), frontLog.trim());
+    const ids = { anna: fx.Anna.split('.')[0], ben: fx.Ben.split('.')[0] };
+    const lounge = room('Lounge');
+    // the address book: Anna and Ben connected; Cara asks Ben; Ben waits for "Nobody Here"
+    const key = /#k=([A-Za-z0-9_-]+)/.exec(execFileSync('php', [path.join(V, 'admin.php'), 'person', 'add', 'Cara'], { encoding: 'utf8' }))[1];
+    A.cara = { login: (await post({ setup: key, newpw: 'carapw', name: 'Cara' })).j.login };
+    await as('anna', { contacts: 'add', name: 'Ben' });
+    await as('ben', { contacts: 'accept', id: ids.anna });
+    await as('cara', { contacts: 'add', name: 'Ben' });
+    await as('ben', { contacts: 'add', name: 'Nobody Here' });
+
+    // 1 Ben's app rings and answers by itself: Ben is in Lounge with Anna
+    let ben = app('ben-answer', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_AUTOANSWER: '1' });
+    apps.push(ben);
+    check('Ben\'s app listens for his calls', await ben.waitLog(/the join stream listens for this account's calls/));
+    check('its stream is open', await ben.waitLog(/join stream open/));
+    let anna = await present('anna', lounge);
+    let c = await ringUntil('anna', lounge, ids.ben);
+    check('Anna rings Ben', !!c);
+    check('the app rings', await ben.waitLog(/a call rings, \d+ s left$/m), ben.text().split('\n').filter((l) => /call/.test(l)).join(' | '));
+    check('it answers: the call is answered', await waitFor(async () => (await callState('anna', c.id)) === 'answered'));
+    check('the app is in Lounge', await ben.waitLog(/joined "Lounge"/));
+    check('the join log has Ben\'s join by the call', new RegExp(`OK ip=\\S+ name="Ben" identity=\\S+ person=${ids.ben} room=${lounge} call=${c.id.slice(0, 8)}`).test(joinsLog()));
+    ben.kill();
+    await anna.leave();
+    check('the ended app has left Lounge (LiveKit)', await gone(lounge, ids.ben));
+    // CALLS_ONLY=answer: only this first part (the published EXE under Wine: test/voiceroom-gui-wine)
+    if (process.env.CALLS_ONLY === 'answer') break calls;
+
+    // 2 the ring card, as Ben sees it (the call then hangs up)
+    ben = app('ben-ring', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_SHOT: path.join(OUT, 'ring.png'), VOICEROOM_SHOT_AT: '13' });
+    apps.push(ben);
+    await ben.waitLog(/join stream open/);
+    check('an app that connects after the first call ended is not rung by it', !/a call rings/.test(ben.text()));
+    anna = await present('anna', lounge);
+    c = await ringUntil('anna', lounge, ids.ben);
+    check('the ring reaches the app for the picture', !!c && await ben.waitLog(/a call rings/));
+    check('picture: ring card', (await ben.done()) && png('ring.png'));
+    if (c) await as('anna', { call: 'cancel', id: c.id });
+    await anna.leave();
+
+    // 3 a missed call: the ring ends by itself at its time (the bench moves its time forward)
+    ben = app('ben-missed', { VOICEROOM_LOGIN: 'Ben|benpw' });
+    apps.push(ben);
+    await ben.waitLog(/join stream open/);
+    anna = await present('anna', lounge);
+    c = await ringUntil('anna', lounge, ids.ben);
+    await ben.waitLog(/a call rings/);
+    if (c) await as('anna', { call: 'cancel', id: c.id });
+    check('hung up while it rang: the app has a missed call', await ben.waitLog(/a call ended: cancelled/) && await ben.waitLog(/a missed call/));
+    ben.kill();
+    await anna.leave();
+
+    // 4 the app places a call from Lounge: Ben's stream gets it; the picture while it rings
+    const benGrant = (await as('ben', { listen: true, device: 'benbench01' })).j.grant;
+    let bs = stream(benGrant);
+    await waitFor(() => bs.events.status === 200, 5000);
+    let annaApp = app('anna-calls', { VOICEROOM_LOGIN: 'Anna|annapw', VOICEROOM_AUTOJOIN: 'Lounge|Anna|', VOICEROOM_AUTOCALL: 'Ben',
+      VOICEROOM_SHOT: path.join(OUT, 'calling.png'), VOICEROOM_SHOT_AT: '16' });
+    apps.push(annaApp);
+    check('the app in Lounge calls Ben', await annaApp.waitLog(/calls placed: ringing/, 30000), annaApp.text().split('\n').filter((l) => /call|joined/.test(l)).join(' | '));
+    const ring = await waitFor(() => bs.events.find((e) => e.type === 'call' && e.data.from === 'Anna'), 10000);
+    check('Ben\'s stream rings, from Anna, Lounge', ring && ring.data.room === 'Lounge', JSON.stringify(ring));
+    check('picture: calling, ringing', (await annaApp.done()) && png('calling.png'));
+    bs.close();
+    await sleep(1500);
+
+    // 5 the same, and Ben answers: the app's line says so
+    bs = stream(benGrant);
+    await waitFor(() => bs.events.status === 200, 5000);
+    annaApp = app('anna-answered', { VOICEROOM_LOGIN: 'Anna|annapw', VOICEROOM_AUTOJOIN: 'Lounge|Anna|', VOICEROOM_AUTOCALL: 'Ben',
+      VOICEROOM_SHOT: path.join(OUT, 'answered.png'), VOICEROOM_SHOT_AT: '20' });
+    apps.push(annaApp);
+    const ring2 = await waitFor(() => bs.events.find((e) => e.type === 'call' && e.data.from === 'Anna' && e.data.call !== (ring && ring.data.call)), 30000);
+    const ans = ring2 && (await as('ben', { call: 'answer', id: ring2.data.call, device: 'benbench01' }));
+    check('Ben answers the app\'s call', ans && ans.s === 200 && ans.j.room_id === lounge);
+    check('picture: calling, answered', (await annaApp.done()) && png('answered.png'));
+    bs.close();
+    await sleep(1500);
+
+    // the owner (owner 2026-11-24: «Owner sees all also»): he calls Cara, who never accepted him; his address book
+    // holds every account
+    const cs = stream((await as('cara', { listen: true, device: 'carabench1' })).j.grant);
+    await waitFor(() => cs.events.status === 200, 5000);
+    const boss = app('boss-calls', { VOICEROOM_LOGIN: 'Boss|ownerpass', VOICEROOM_AUTOJOIN: 'Lounge|Boss|', VOICEROOM_AUTOCALL: 'Cara' });
+    apps.push(boss);
+    const fromBoss = await waitFor(() => cs.events.find((e) => e.type === 'call' && e.data.from === 'Boss'), 30000);
+    check('the owner\'s app calls Cara, who never accepted him', !!fromBoss, boss.text().split('\n').filter((l) => /call|joined/.test(l)).join(' | '));
+    boss.kill();
+    cs.close();
+    const bossBook = app('boss-contacts', { VOICEROOM_LOGIN: 'Boss|ownerpass', VOICEROOM_OPEN: 'contacts', VOICEROOM_SHOT: path.join(OUT, 'owner-contacts.png'), VOICEROOM_SHOT_AT: '9' });
+    apps.push(bossBook);
+    check('picture: the owner\'s address book', (await bossBook.done()) && png('owner-contacts.png'));
+
+    // 6 the address book; 7 the call picker in a room
+    ben = app('ben-contacts', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_OPEN: 'contacts', VOICEROOM_SHOT: path.join(OUT, 'contacts.png'), VOICEROOM_SHOT_AT: '9' });
+    apps.push(ben);
+    check('picture: address book', (await ben.done()) && png('contacts.png'));
+    annaApp = app('anna-picker', { VOICEROOM_LOGIN: 'Anna|annapw', VOICEROOM_AUTOJOIN: 'Lounge|Anna|', VOICEROOM_OPEN: 'call',
+      VOICEROOM_SHOT: path.join(OUT, 'picker.png'), VOICEROOM_SHOT_AT: '14' });
+    apps.push(annaApp);
+    check('picture: call picker', (await annaApp.done()) && png('picker.png'));
+
+    }
+    check('no app stopped unexpectedly', !apps.some((a) => /panicked|stopped unexpectedly/.test(a.text())));
+  } catch (e) {
+    fails++;
+    console.log('FAIL (stopped)', e.stack);
+  } finally {
+    for (const a of apps) a.kill();
+    await browser.close().catch(() => {});
+    front.kill();
+  }
+  console.log(fails ? `${fails} FAILED` : 'all passed');
+  process.exit(fails ? 1 : 0);
+})();

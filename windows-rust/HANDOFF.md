@@ -1,26 +1,36 @@
-# Voice Room native (Rust): handoff, 2026-11-24 (0.5.6 from a cloud session, on top of e14's 0.5.5)
+# Voice Room native (Rust): handoff, 2026-11-24 (0.6.1 from a cloud session, on top of e14's 0.6.0)
 
-> **Newest (cloud session, 2026-11-24): 0.5.6**, on the session's branch `sygnif-agent/loving-cannon-jp5qxu`
+> **Newest (cloud session, 2026-11-24): 0.6.1**, on the session's branch `sygnif-agent/loving-cannon-jp5qxu`
 > with a draft pull request against `native-rust`. The owner, asked what the apps still lack: «Do loudspeaker
 > choice, loss protection, network restrictions, updates for native, keyboard shortcuts push to talk. Only
-> this nothing else». What each became and how it was measured: `RESULT.md`, "0.5.6". **All of it is proven
+> this nothing else». What each became and how it was measured: `RESULT.md`, "0.6.1". **All of it is proven
 > on the bench only.** The Windows-only parts (the icon's new menu entries, the keys for every window, the
 > updater's wait and swap) are type-checked for Windows (`test/wincheck.sh`, needs only
 > `rustup target add x86_64-pc-windows-msvc`) and have never run.
+>
+> **It was written as 0.5.6 on top of 0.5.5.** Meanwhile e14 published 0.6.0, contacts and calls (the entry
+> "0.6.0" below), on `native-rust`; that is merged in here, and the two together are 0.6.1. What the merge
+> touched of the calls: both ways into a room (the join card and an answered call) let a download of an
+> update go first; the icon has two kinds of notes now (`Tray::note` for a call, `Tray::word` for what
+> "Check for updates" found). After the merge, in the cloud session: it builds, `cargo test` 40 + 7, the
+> Windows type-check, and the bench tests of 0.5.6 again. **Not run after the merge: `test/calls.js`**, the
+> calls' own test. It needs a site with the calls code, and that is not on GitHub (`main` there is 2276e13).
+> So the calls' gate is to be run again on e14 before this is published.
 >
 > **For e14, in this order:**
 > 1. **Build it.** Two things are new to the Windows compiler: C++ in `vendor/webrtc-sys/src/voiceroom_hooks.cpp`
 >    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
 >    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
 >    to the cloud session or is fixed there; nothing else in the build changed.
-> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it 0.5.6
+> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it 0.6.1
 >    works as every version before (no updates from inside, the log says so in its first lines).
-> 3. **The checks as for 0.5.5** (unit tests, `rusttest.js` and `leakscan.js` with the EXE under Wine).
+> 3. **The checks as for 0.6.0** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
+>    under Wine where 0.6.0 had them).
 > 4. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
 >      `playing through the chosen loudspeaker, …`, `the chosen loudspeaker is gone: the system's own takes over`.
->      The join and leave plops stay on the system's own loudspeaker (Windows plays them).
+>      The join and leave plops and a call's ring stay on the system's own loudspeaker (Windows plays them).
 >    - Keys in the window: M; muted, hold the space bar. Log: `microphone: muted (the button or a key)`,
 >      `microphone: open (a key is held to talk)`, `microphone: muted (the key held to talk is up)`.
 >    - Keys in every window: the icon's menu, "Microphone keys in every window". With one chosen and another
@@ -81,6 +91,23 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.0 (2026-11-24, PUBLISHED 16:15 on the owner's «Yes», EXE sha256 23589ffd0ab62c19…c4ab5794, 41497088
+>   bytes; zip in Nextcloud Bridge/from-sygnif/voiceroom-0.6.0-windows-x64.zip): contacts and calls.** Gate: unit 31
+>   Linux + 31 under Wine, rusttest 28, leak test clean, test/calls.js 23 (Linux release) and 10 (this EXE under
+>   Wine via test/voiceroom-gui-wine, CALLS_ONLY=answer). The owner: «adressable to individual
+>   users, adding a contactbook Feature with contacts who connected their Accounts. Then when i am in a room i
+>   can open adress book and select connected contacts to call into the room», «Both accept», then «Owner sees
+>   all also» (his book lists every account, `Contact::pair` false where not both-accepted: no Remove). The contract is
+>   main's `CALLS.md`; the server part (main: lib.php, join.php, notify.php, fcm.php, wss-front.mjs) must be live
+>   before this app is published (an old join.php would take "contacts" for a join). In the app: "Contacts" in
+>   the name menu (`ui::contacts_card`), "Call someone into this room" (`ui::call_section`, `Cmd::Ring`, polled
+>   every 2 s in `in_room`), the ring card (`ui::ring_card`; `Cmd::Answer` leaves a room for the caller's via
+>   `session::Via::Answer`, `engine::prepare_answer` for an encrypted room), the stream's `call`/`call_end`/
+>   `contact` events (`watch.rs`, with a join proof of the account from join.php "listen"), the ring
+>   (`sound::ring`, `assets/ring.wav` = main's `sounds/ring.wav`, looped outside a room, one gated plop in a room),
+>   "Calls ring on this computer" (account.json "calls"). Bench: `test/calls.js` (23 checks, needs main's bench
+>   with the calls code and its own plain-http wss-front.mjs), `cargo test` 31. Not tried: Windows' own balloon
+>   and PlaySound loop (Linux builds play nothing), a real laptop.
 > Checks for each: unit tests on Linux and under Wine, `rusttest.js` 28/28 and `leakscan.js` with the EXE
 > under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word.
 
@@ -280,7 +307,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 
 ## Also open, and what the owner queued (2026-11-23)
 
-1. **Updates from inside the apps** (the Rust app's are built in 0.5.6 and wait for a key, see the top of this
+1. **Updates from inside the apps** (the Rust app's are built in 0.6.1 and wait for a key, see the top of this
    file; Android as below): his raw plan, refined, is `UPDATES.md` at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
    update, because Play Protect blocked 2.15, which installed it itself; the raw plan's "one tap" needs that
    permission back, so the plan sets the two ways side by side and recommends the order (stay, register with
@@ -309,7 +336,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 7. A microphone unplugged in the middle of a call: the app does not move to another by itself as a browser
    does (the microphone list in Options is current; LiveKit's Rust layer offers no way to pick "the system's
    default" again, so this needs one more hook in `vendor/webrtc-sys`). A chosen loudspeaker that is unplugged
-   does give way to the system's own since 0.5.6.
+   does give way to the system's own since 0.6.1.
 8. The app's log (`voiceroom-native-log.txt`) is added to at every start and has no upper limit: small, but
    worth a limit before many people have the app (with the updater's version).
 9. Users of today's Windows app do not see the new link inside that app: it replaces the page's "Get the

@@ -16,7 +16,7 @@
 # update-key.pub; its private half is in `pass` (voice-room/native-update-key) and is read here, on e14, for
 # the one signature; it is never written to a file that stays and never goes to the server. UPDATE_KEY_PEM=file
 # takes the private key from a file instead (the bench's test key). While update-key.pub has no key line,
-# the version file goes out unsigned, as before 0.5.6: the page's link works, and no app updates itself.
+# the version file goes out unsigned, as before 0.6.1: the page's link works, and no app updates itself.
 set -euo pipefail
 cd "$(dirname "$0")"
 EXE=dist/VoiceRoomNative.exe

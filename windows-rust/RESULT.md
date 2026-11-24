@@ -387,7 +387,11 @@ within 0.010); `test/rusttest.js` 28 of 28.
 wrote this (the EXE came from the page, so its log lies beside it on his PC), so which of the three it was on
 his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of 0.5.1 is e14's to build.
 
-## 0.5.6 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
+## 0.6.1 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
+
+(Written and measured as 0.5.6, on top of 0.5.5. Meanwhile 0.6.0, contacts and calls, was published from
+e14; merged with it, this is 0.6.1. The numbers below are 0.5.6's; the bench tests were run again after the
+merge, the calls' own test was not: `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
@@ -405,7 +409,8 @@ go nowhere on the test's own sound server, reads from the sound server where the
 system's own after joining, the picked one at once after the click, the system's own after unplugging, the
 picked one from the start after a restart. One thing found on the way: a choice made before the join did
 not survive the sound engine's start, so it is applied again right after connecting. Not covered: the two
-plops are played by Windows itself (`PlaySound`), so they stay on the system's own loudspeaker.
+plops (and 0.6.0's ring for a call) are played by Windows itself (`PlaySound`), so they stay on the system's
+own loudspeaker.
 
 **The microphone's keys.** In the window, as on the page: M mutes and unmutes; while you are muted, the space
 bar talks for as long as it is held. Not while a field is typed in, not with Ctrl or Alt held, and where Tab
@@ -443,7 +448,7 @@ join.php allows RED but the room is encrypted (`engine.rs` `loss_floor`; the cha
 media server to a browser that listens; 30 s of speech each; "made up" is the share of the sound the
 listener had to invent):
 
-| Lost on the way | Encrypted room, before | Encrypted room, 0.5.6 | For comparison: plain room with RED |
+| Lost on the way | Encrypted room, before | Encrypted room, 0.6.1 | For comparison: plain room with RED |
 |---|---|---|---|
 | 5 % | 4.5 % made up | 0.5 % | |
 | 10 % | 9.9 % | 2.2 % | 0.9 % |
@@ -468,7 +473,7 @@ tries four times, so the message used to come after a minute (`test/blockedrun.s
 what goes to the media server's sound ports; 16 s with the app's start). What gets such a network in is a
 server-side choice: `HANDOFF.md`.
 
-Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29); the bench scripts named above; `test/layout.sh` with
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; 40 with the two of 0.6.0 after the merge); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
 
 ## How it is built

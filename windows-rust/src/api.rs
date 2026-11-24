@@ -103,6 +103,112 @@ fn joined(v: &Value) -> Joined {
     Joined { n: v.get("n").and_then(Value::as_i64).unwrap_or(0), name: s(v, "name"), person: s(v, "person") }
 }
 
+/// Someone in the address book (CALLS.md): an account, by its id and name. `pair`: connected by both accepting
+/// (only those can be removed); the owner's book also lists every other account (owner 2026-11-24: «Owner sees
+/// all also»), not as a pair.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Contact {
+    pub id: String,
+    pub name: String,
+    pub pair: bool,
+}
+
+/// The address book: who you are connected with, who asked you, whom you asked (by the name you typed).
+#[derive(Debug, Clone, Default)]
+pub struct Book {
+    pub contacts: Vec<Contact>,
+    pub incoming: Vec<Contact>,
+    /// (request id, the name as typed)
+    pub outgoing: Vec<(String, String)>,
+}
+
+/// A call you placed, as the site last said: ringing, answering, answered, declined, missed, cancelled,
+/// or not rung at all (here: in the room already; not_contact).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Placed {
+    pub id: String,
+    pub to: String,
+    pub name: String,
+    pub state: String,
+}
+
+/// A call ringing for you (the join stream's "call", or join.php "call incoming").
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Incoming {
+    pub id: String,
+    /// The caller's name.
+    pub from: String,
+    pub room: String,
+    pub room_id: String,
+    pub e2ee: bool,
+    /// Until when it rings (Unix seconds).
+    pub until: i64,
+}
+
+impl Incoming {
+    /// From the join stream's "data:" line of an "event: call".
+    pub fn from_event(data: &str) -> Option<Incoming> {
+        let v: Value = serde_json::from_str(data).ok().filter(Value::is_object)?;
+        let call = Incoming {
+            id: s(&v, "call"),
+            from: s(&v, "from"),
+            room: s(&v, "room"),
+            room_id: s(&v, "room_id"),
+            e2ee: b(&v, "e2ee"),
+            until: v.get("until").and_then(Value::as_i64).unwrap_or(0),
+        };
+        (!call.id.is_empty()).then_some(call)
+    }
+}
+
+/// What came of answering a call.
+#[derive(Debug)]
+pub enum Answered {
+    /// In: the join itself, as after any join.
+    In(Join),
+    /// An end-to-end encrypted room: its password is needed (salt and rounds to derive the proof and key).
+    NeedsPassword { salt: String, iter: u32 },
+    /// Answered elsewhere, declined, missed, hung up, or not yours: the state the site names.
+    Over(String),
+    /// Refused for another reason: join.php's error word ("auth" wrong password, "room", "room_full", ...).
+    Refused(u16, String),
+}
+
+/// The account part of a request: the login's token, or the owner's cookie (sent with every request).
+fn account_body(who: &Who, mut body: Value) -> Value {
+    match who {
+        Who::Login(token) => body["login"] = json!(token),
+        Who::Owner => body["owner"] = json!(true),
+        Who::Guest(_) => {}
+    }
+    body
+}
+
+fn contacts_of(v: &Value, k: &str) -> Vec<Contact> {
+    v.get(k)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(|c| Contact { id: s(c, "id"), name: s(c, "name"), pair: c.get("pair").and_then(Value::as_bool).unwrap_or(true) }).collect())
+        .unwrap_or_default()
+}
+
+fn join_from(v: &Value) -> Result<Join> {
+    let j = Join {
+        url: s(v, "url"),
+        token: s(v, "token"),
+        room_id: s(v, "room_id"),
+        room_name: s(v, "room_name"),
+        e2ee: b(v, "e2ee"),
+        identity: s(v, "identity"),
+        name: s(v, "name"),
+        red: b(v, "red"),
+        grant: s(v, "grant"),
+    };
+    if j.url.is_empty() || j.token.is_empty() {
+        bail!("the site's answer has no media server address or token");
+    }
+    Ok(j)
+}
+
 fn s(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or("").to_string()
 }
@@ -244,21 +350,111 @@ impl Site {
             };
             return Err(JoinRefused { status, code, why }.into());
         }
-        let j = Join {
-            url: s(&v, "url"),
-            token: s(&v, "token"),
-            room_id: s(&v, "room_id"),
-            room_name: s(&v, "room_name"),
-            e2ee: b(&v, "e2ee"),
-            identity: s(&v, "identity"),
-            name: s(&v, "name"),
-            red: b(&v, "red"),
-            grant: s(&v, "grant"),
-        };
-        if j.url.is_empty() || j.token.is_empty() {
-            bail!("the site's answer has no media server address or token");
+        join_from(&v)
+    }
+
+    /// A join proof for this account on this device without joining a room (join.php "listen"): what the
+    /// join stream needs to bring this account's calls. None: no account (logged out meanwhile).
+    pub async fn listen(&self, who: &Who, device: &str) -> Result<Option<String>> {
+        let (status, v) = self.post(&account_body(who, json!({ "listen": true, "device": device }))).await?;
+        match status {
+            200 => Ok(Some(s(&v, "grant")).filter(|g| !g.is_empty())),
+            401 => Ok(None),
+            other => bail!("the site refused to listen for calls ({other})"),
         }
-        Ok(j)
+    }
+
+    /// The address book. Err with JoinRefused 401 when the login stopped working.
+    pub async fn book(&self, who: &Who) -> Result<Book> {
+        let (status, v) = self.post(&account_body(who, json!({ "contacts": "list" }))).await?;
+        if status != 200 {
+            return Err(JoinRefused { status, code: s(&v, "error"), why: format!("the address book was refused ({status})") }.into());
+        }
+        let outgoing = v.get("outgoing").and_then(Value::as_array).map(|a| a.iter().map(|o| (s(o, "rid"), s(o, "name"))).collect()).unwrap_or_default();
+        Ok(Book { contacts: contacts_of(&v, "contacts"), incoming: contacts_of(&v, "incoming"), outgoing })
+    }
+
+    /// One change to the address book: add (by name), accept, decline, cancel (a request id), remove. The
+    /// answer's status and error word ("" when it worked) and, for add, "sent" or "connected".
+    pub async fn contact(&self, who: &Who, op: &str, value: &str) -> Result<(u16, String, String)> {
+        let field = match op {
+            "add" => "name",
+            "cancel" => "rid",
+            _ => "id",
+        };
+        let (status, v) = self.post(&account_body(who, json!({ "contacts": op, field: value }))).await?;
+        Ok((status, s(&v, "error"), s(&v, "state")))
+    }
+
+    /// Rings contacts into the room you are in. Ok: until when it rings, and a line per callee.
+    pub async fn ring(&self, who: &Who, room_id: &str, to: &[String]) -> Result<std::result::Result<(i64, Vec<Placed>), (u16, String)>> {
+        let (status, v) = self.post(&account_body(who, json!({ "call": "ring", "room": room_id, "to": to }))).await?;
+        if status != 200 {
+            return Ok(Err((status, s(&v, "error"))));
+        }
+        let calls = v
+            .get("calls")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().map(|c| Placed { id: s(c, "id"), to: s(c, "to"), name: s(c, "name"), state: s(c, "state") }).collect())
+            .unwrap_or_default();
+        Ok(Ok((v.get("until").and_then(Value::as_i64).unwrap_or(0), calls)))
+    }
+
+    /// How your calls stand now: (call id, state).
+    pub async fn call_states(&self, who: &Who, ids: &[String]) -> Result<Vec<(String, String)>> {
+        let (status, v) = self.post(&account_body(who, json!({ "call": "state", "ids": ids }))).await?;
+        if status != 200 {
+            bail!("the calls' state was refused ({status})");
+        }
+        Ok(v.get("calls").and_then(Value::as_array).map(|a| a.iter().map(|c| (s(c, "id"), s(c, "state"))).collect()).unwrap_or_default())
+    }
+
+    /// Hang up a call that rings ("cancel", the caller) or say no to one ("decline", the callee).
+    pub async fn call_end(&self, who: &Who, op: &str, id: &str) -> Result<String> {
+        let (_, v) = self.post(&account_body(who, json!({ "call": op, "id": id }))).await?;
+        Ok(s(&v, "state"))
+    }
+
+    /// The calls ringing for this account now (the join stream may have been down when they began).
+    pub async fn incoming(&self, who: &Who) -> Result<Vec<Incoming>> {
+        let (status, v) = self.post(&account_body(who, json!({ "call": "incoming" }))).await?;
+        if status != 200 {
+            bail!("the incoming calls were refused ({status})");
+        }
+        Ok(v.get("calls")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .map(|c| Incoming {
+                        id: s(c, "id"),
+                        from: s(c, "name"),
+                        room: s(c, "room"),
+                        room_id: s(c, "room_id"),
+                        e2ee: b(c, "e2ee"),
+                        until: c.get("until").and_then(Value::as_i64).unwrap_or(0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
+    /// Answers a call on this device; `auth` only for an end-to-end encrypted room (after NeedsPassword).
+    pub async fn answer(&self, who: &Who, id: &str, device: &str, auth: Option<&str>) -> Result<Answered> {
+        let mut body = account_body(who, json!({ "call": "answer", "id": id, "device": device }));
+        if let Some(a) = auth {
+            body["auth"] = json!(a);
+        }
+        let (status, v) = self.post(&body).await?;
+        let code = s(&v, "error");
+        Ok(match (status, code.as_str()) {
+            (200, _) => Answered::In(join_from(&v)?),
+            (401, "auth") if auth.is_none() => Answered::NeedsPassword {
+                salt: s(&v, "salt"),
+                iter: u32::try_from(v.get("iter").and_then(Value::as_u64).unwrap_or(0)).unwrap_or(0),
+            },
+            (409, "over") => Answered::Over(s(&v, "state")),
+            _ => Answered::Refused(status, code),
+        })
     }
 
     /// The owner dashboard as data: everything the page at /owner shows, in the site's own words. The site

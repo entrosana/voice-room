@@ -25,29 +25,59 @@ pub enum Plop {
 /// How long a plop sounds (both files: 0.119 s).
 pub const LENGTH: Duration = Duration::from_millis(119);
 
+/// The ring of a call sounds now (Windows' player plays one sound at a time: a plop would end it).
+static RINGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// `gain`: 1 is the file as it is. In the room the plops follow the volume slider (session.rs).
 pub fn play(which: Plop, gain: f32) {
+    if RINGING.load(std::sync::atomic::Ordering::Relaxed) {
+        log::info!("plop: {which:?} (not played: a call rings)");
+        return;
+    }
     log::info!("plop: {which:?}{}", if gain > 0.0 { "" } else { " (volume is at 0: silent)" });
     if gain > 0.0 {
         os::play(which, gain);
     }
 }
 
+/// The ring of a call (CALLS.md; sounds/ring.wav, made by sounds/make_ring.py), looped while it rings, or
+/// stopped. Outside a room only: in a room it would reach the others through the microphone, so the room
+/// plays one plop instead (session.rs).
+pub fn ring(on: bool) {
+    let was = RINGING.swap(on, std::sync::atomic::Ordering::Relaxed);
+    if was != on {
+        log::info!("ring: {}", if on { "on" } else { "off" });
+        os::ring(on);
+    }
+}
+
 #[cfg(not(windows))]
 mod os {
     pub fn play(_: super::Plop, _: f32) {}
+    pub fn ring(_: bool) {}
 }
 
 #[cfg(windows)]
 mod os {
     use std::{collections::HashMap, sync::Mutex};
 
-    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
+    use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY, SND_NODEFAULT};
 
     use super::Plop;
 
     static JOIN: &[u8] = include_bytes!("../../assets/plopp-join.wav");
     static LEAVE: &[u8] = include_bytes!("../../assets/plopp-leave.wav");
+    static RING: &[u8] = include_bytes!("../../assets/ring.wav");
+
+    pub fn ring(on: bool) {
+        unsafe {
+            if on {
+                PlaySoundW(RING.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_LOOP | SND_NODEFAULT);
+            } else {
+                PlaySoundW(std::ptr::null(), std::ptr::null_mut(), 0); // whatever plays stops
+            }
+        }
+    }
 
     /// A copy of a 16-bit WAV file with every sample at `gain` of its level.
     fn quieter(wav: &[u8], gain: f32) -> Vec<u8> {

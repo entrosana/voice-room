@@ -63,6 +63,53 @@ pub async fn prepare(site: &api::Site, room: &api::RoomInfo, who: &api::Who, pas
     Ok(Prepared { join, key, key_ms, rounds })
 }
 
+/// Why answering a call did not bring you in.
+#[derive(Debug)]
+pub enum NotIn {
+    /// The call is over (the site's state: answered elsewhere, declined, missed, cancelled, gone).
+    Over(String),
+    /// An encrypted room and no password typed.
+    NeedsPassword,
+    /// join.php's error word: "auth" (a wrong password), "room", "room_full", ...
+    Refused(String),
+}
+
+impl std::fmt::Display for NotIn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for NotIn {}
+
+/// Answers a call (CALLS.md): the join for the caller's room. For an end-to-end encrypted room the first
+/// answer brings its salt and rounds, then the proof and key are derived here from `password` and the call
+/// is answered again with the proof; the password itself is never sent. Errors: NotIn, or the network's.
+pub async fn prepare_answer(site: &api::Site, who: &api::Who, call: &str, password: &str, device: &str) -> Result<Prepared> {
+    let (salt, iter) = match site.answer(who, call, device, None).await? {
+        api::Answered::In(join) => return Ok(Prepared { join, key: None, key_ms: None, rounds: 0 }),
+        api::Answered::NeedsPassword { salt, iter } => (salt, iter),
+        api::Answered::Over(state) => return Err(NotIn::Over(state).into()),
+        api::Answered::Refused(_, code) => return Err(NotIn::Refused(code).into()),
+    };
+    if password.is_empty() {
+        return Err(NotIn::NeedsPassword.into());
+    }
+    if !keys::acceptable(&salt, iter) {
+        bail!("the site sent key settings this client does not accept");
+    }
+    let t = Instant::now();
+    let pw = password.to_string();
+    let k = tokio::task::spawn_blocking(move || keys::derive(&pw, &salt, iter)).await?;
+    let key_ms = Some(t.elapsed().as_millis());
+    match site.answer(who, call, device, Some(&k.auth)).await? {
+        api::Answered::In(join) => Ok(Prepared { join, key: Some(k.key), key_ms, rounds: iter }),
+        api::Answered::Over(state) => Err(NotIn::Over(state).into()),
+        api::Answered::NeedsPassword { .. } => Err(NotIn::Refused("auth".into()).into()),
+        api::Answered::Refused(_, code) => Err(NotIn::Refused(code).into()),
+    }
+}
+
 /// The frame encryption, as the page (livekit-client's ExternalE2EEKeyProvider with setKey) and the
 /// Android app set it: one shared key, no ratcheting, a key that fails is never thrown away, the
 /// SDKs' salt, PBKDF2 from the key string to the AES key.

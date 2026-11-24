@@ -1,6 +1,10 @@
 //! The window: the current Voice Room's page, rebuilt (site/index.php, site/style.css, site/app.js),
 //! plus the mark that tells this app from the current one: "native rust build", small, beside the title.
-use std::{collections::HashMap, sync::OnceLock, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::OnceLock,
+    time::Instant,
+};
 
 use eframe::egui::{self, pos2, vec2, Color32, CornerRadius, CursorIcon, Key, Pos2, Rect, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2};
 
@@ -38,6 +42,10 @@ const OPEN_PRIV_NOTE: &str = "Open room: no password needed. Not end-to-end encr
 const ENC_NOTE: &str = "End-to-end encrypted: its password never leaves this device.";
 const OPEN_NOTE: &str = "Open room: no password needed.";
 const MAIL: &str = "info@entrosana.com";
+// contacts and calls (CALLS.md)
+const RING_PW: &str = "Enter the room's password first.";
+const NO_CONTACTS: &str = "No contacts yet.";
+const NO_CONTACTS_ROOM: &str = "No contacts yet. Add them under Contacts in your name's menu, outside the room.";
 
 /// Test aids, set through the environment (bench screenshots): see main.rs.
 #[derive(Default)]
@@ -53,6 +61,9 @@ pub struct Hooks {
     /// Draw only five rings with fixed bars: the same patterns as test/calib.html draws with the web
     /// app's own canvas code, to lay the two pictures on top of each other.
     pub ring_test: bool,
+    /// Calls on the bench: answer a ring by itself; in a room, call these contacts (names, "|" between).
+    pub auto_answer: bool,
+    pub auto_call: Vec<String>,
     /// Only the ground is drawn (the picture test/ground.sh lays beside a browser's).
     pub ground_test: bool,
 }
@@ -67,6 +78,8 @@ enum Card {
     Private,
     /// The owner dashboard.
     Owner,
+    /// The address book (CALLS.md).
+    Contacts,
 }
 
 /// What a browser would ask in a dialog; here the question stands in the card.
@@ -143,6 +156,18 @@ pub struct App {
     scrolled: f32,
     /// The last room link (State::link_pick) the window has turned to.
     link_seen: u64,
+    // the address book: the name to add, "Remove <name>?" (id, name)
+    book_add: String,
+    remove_ask: Option<(String, String)>,
+    // in a room: the contacts to call, ticked
+    call_pick: bool,
+    picked: HashSet<String>,
+    // a call that rings for you: its id (a new one empties the field), an encrypted room's password
+    ring_seen: String,
+    ring_pw: String,
+    // bench aids: the call answered by itself, the contacts called by themselves
+    auto_answered: String,
+    auto_called: bool,
 }
 
 impl App {
@@ -205,6 +230,14 @@ impl App {
             ground: Ground::default(),
             scrolled: 0.0,
             link_seen: 0,
+            book_add: String::new(),
+            remove_ask: None,
+            call_pick: false,
+            picked: HashSet::new(),
+            ring_seen: String::new(),
+            ring_pw: String::new(),
+            auto_answered: String::new(),
+            auto_called: false,
         }
     }
 
@@ -406,8 +439,11 @@ impl eframe::App for App {
             self.priv_pw2.clear();
             self.confirm = None;
         }
-        if st.login.is_none() && matches!(self.card, Card::Account | Card::Private | Card::Owner) {
+        if st.login.is_none() && matches!(self.card, Card::Account | Card::Private | Card::Owner | Card::Contacts) {
             self.card = Card::Join;
+        }
+        if st.login.is_none() || !matches!(st.phase, Phase::Connected | Phase::Reconnecting) {
+            self.call_pick = false;
         }
         self.closing(ctx);
 
@@ -468,6 +504,10 @@ impl eframe::App for App {
                         } else {
                             self.header(ui, &p, &s, in_room.then_some(&live));
                         }
+                        // a call that rings for you comes first, in a room and outside one
+                        if st.ring.is_some() {
+                            self.ring_card(ui, &p, &s, &st);
+                        }
                         if in_room {
                             self.room_card(ui, &p, &s, &st);
                         } else {
@@ -481,6 +521,7 @@ impl eframe::App for App {
                                 Card::Setup => self.setup_card(ui, &p, &s, &st),
                                 Card::Account => self.account_card(ui, &p, &s, &st),
                                 Card::Private => self.private_card(ui, &p, &s, &st),
+                                Card::Contacts => self.contacts_card(ui, &p, &s, &st),
                             }
                         }
                         // "Tell me when someone joins": under the join card and under the room
@@ -595,6 +636,38 @@ fn msg(ui: &mut Ui, p: &Pal, s: &Sz, text: &str, err: bool) {
 
 /// What the page has under a link that is an inline block ("Copy link to this room"): it stands on a
 /// line of the card's own text size, which reaches a little further down than the smaller link.
+/// A small heading inside a card (the address book's parts), in the switches' letters.
+fn caption(ui: &mut Ui, p: &Pal, s: &Sz, text: &str) {
+    widgets::text(ui, theme::para(ui, text, theme::mono(s.small), p.ink2, 0.04 * s.small, ui.available_width(), 1.6));
+    ui.add_space(4.0);
+}
+
+/// A row of the address book: the name (and a quiet word after it), small buttons at the right. Which
+/// button was clicked.
+fn name_row(ui: &mut Ui, p: &Pal, s: &Sz, name: &str, note: &str, buttons: &[(&str, bool)]) -> Option<usize> {
+    let mut hit = None;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        for (i, (label, warn)) in buttons.iter().enumerate().rev() {
+            if widgets::small_ctl(ui, p, s, label, *warn).clicked() {
+                hit = Some(i);
+            }
+            ui.add_space(6.0);
+        }
+        let w = ui.available_width().max(40.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+        let name_g = widgets::clipped(ui, name, theme::sans(s.body), p.ink, 0.0, w);
+        let after = r.min.x + name_g.size().x;
+        let y = r.center().y - name_g.size().y / 2.0;
+        ui.painter().galley(pos2(r.min.x, y), name_g, p.ink);
+        if !note.is_empty() {
+            let note_g = widgets::clipped(ui, &format!("· {note}"), theme::sans(s.small), p.muted, 0.0, (r.max.x - after - 8.0).max(0.0));
+            ui.painter().galley(pos2(after + 8.0, r.center().y - note_g.size().y / 2.0), note_g, p.muted);
+        }
+    });
+    hit
+}
+
 fn under_inline(s: &Sz) -> f32 {
     0.531 * (s.body - s.small)
 }
@@ -657,11 +730,14 @@ impl App {
             }
         }
         if logged && (self.menu_open || self.hooks.open == "menu") {
-            // the owner's name and password live on the owner page; an individual login has its own room
+            // the owner's name and password live on the owner page; an individual login has its own room;
+            // both have the address book (with how many asked to be a contact)
+            let asked = st.book.incoming.len();
+            let book = if asked > 0 { format!("Contacts · {asked} new") } else { "Contacts".to_string() };
             let items: Vec<(&str, u8, bool)> = if owner {
-                vec![("Owner dashboard", 0, false), ("Log out", 3, true)]
+                vec![("Owner dashboard", 0, false), (book.as_str(), 4, false), ("Log out", 3, true)]
             } else {
-                vec![("Your private room", 1, false), ("Name and password", 2, false), ("Log out", 3, true)]
+                vec![("Your private room", 1, false), (book.as_str(), 4, false), ("Name and password", 2, false), ("Log out", 3, true)]
             };
             let width = items.iter().map(|i| theme::line(ui, i.0, theme::mono(s.small), p.ink2, 0.0).size().x + 1.6 * s.small).fold(128.0_f32, f32::max);
             let mut pick = None;
@@ -715,6 +791,11 @@ impl App {
                     // back to the public front door, whatever card was open
                     self.card = Card::Join;
                     self.send(Cmd::Logout);
+                }
+                Some(4) => {
+                    self.open(Card::Contacts);
+                    self.remove_ask = None;
+                    self.send(Cmd::BookLoad);
                 }
                 _ => {}
             }
@@ -1129,11 +1210,247 @@ impl App {
                 }
             });
             // no status line (owner, 2026-11-09), only why "on" does nothing yet
-            if st.notify && !st.joined_once {
+            if st.notify && !st.joined_once && st.login.is_none() {
                 ui.add_space(8.0);
                 widgets::text(ui, theme::para(ui, "It starts once you have joined the room on this computer.", theme::mono(s.small), p.muted, 0.0, ui.available_width(), 1.6));
             }
+            // calls to your account (CALLS.md): only with an account
+            if st.login.is_some() {
+                ui.add_space(10.0);
+                let label = theme::line(ui, "Calls ring on this computer", theme::mono(s.small), p.ink2, 0.04 * s.small);
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
+                    ui.painter().galley(pos2(r.min.x, widgets::mid16(ui.ctx(), r.center().y, &label)), label, p.ink2);
+                    ui.add_space((ui.available_width() - 46.0).max(12.0));
+                    if widgets::switch(ui, p, st.calls, true).clicked() {
+                        self.send(Cmd::Calls(!st.calls));
+                    }
+                });
+            }
         });
+    }
+
+    /// A call that rings for you (CALLS.md): who calls, into which room, Answer and Decline; an encrypted
+    /// room's password first. In a room, answering leaves it.
+    fn ring_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
+        let Some(r) = st.ring.clone() else { return };
+        if self.ring_seen != r.call.id {
+            self.ring_seen = r.call.id.clone();
+            self.ring_pw.clear();
+            self.local_msg = None;
+        }
+        let in_room = matches!(st.phase, Phase::Connected | Phase::Reconnecting);
+        let busy = st.phase == Phase::Joining;
+        let (mut answer, mut decline) = (false, false);
+        widgets::card_named(ui, p, s, "#ring", |ui| {
+            h2(ui, p, "Incoming call");
+            let parts = [
+                (r.call.from.as_str(), theme::sans_bold(s.body), p.ink, false),
+                (" is calling you into ", theme::sans(s.body), p.ink2, false),
+                (r.call.room.as_str(), theme::sans_bold(s.body), p.ink, false),
+            ];
+            widgets::text(ui, theme::rich(ui, &parts, ui.available_width(), 1.6));
+            if in_room && !st.room_name.is_empty() {
+                occ(ui, p, s, &format!("Answering leaves {}.", st.room_name));
+            } else {
+                ui.add_space(12.0);
+            }
+            if r.call.e2ee {
+                let f = widgets::field(ui, p, s, "Room password", &mut self.ring_pw, true, 4096);
+                answer |= enter(&f, ui);
+                occ(ui, p, s, ENC_NOTE);
+            }
+            answer |= widgets::primary(ui, p, Some(icons::mic()), "Answer", !busy).clicked();
+            let (text, err) = if busy {
+                ("Connecting…".to_string(), false)
+            } else {
+                self.local_msg.clone().filter(|_| !r.err).unwrap_or((r.msg.clone(), r.err))
+            };
+            msg(ui, p, s, &text, err);
+            decline = widgets::link_block(ui, p, s, "Decline", true).clicked();
+        });
+        ui.add_space(16.0);
+        if answer && !busy {
+            if r.call.e2ee && self.ring_pw.is_empty() {
+                self.say(RING_PW, true);
+            } else {
+                self.local_msg = None;
+                let pw = std::mem::take(&mut self.ring_pw);
+                self.send(Cmd::Answer(pw));
+            }
+        }
+        if decline {
+            self.send(Cmd::Decline);
+        }
+    }
+
+    /// #contacts: the address book (CALLS.md, «Both accept»): who you are connected with, who asked you,
+    /// whom you asked, and a request by account name.
+    fn contacts_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
+        let mut todo: Option<Cmd> = None;
+        let (mut add, mut back) = (false, false);
+        widgets::card_named(ui, p, s, "#contacts", |ui| {
+            h2(ui, p, "Contacts");
+            if !st.book.incoming.is_empty() {
+                caption(ui, p, s, "Asked to be your contact");
+                for c in &st.book.incoming {
+                    match name_row(ui, p, s, &c.name, "", &[("Accept", false), ("Decline", true)]) {
+                        Some(0) => todo = Some(Cmd::Contact { op: "accept", value: c.id.clone() }),
+                        Some(_) => todo = Some(Cmd::Contact { op: "decline", value: c.id.clone() }),
+                        None => {}
+                    }
+                }
+                ui.add_space(14.0);
+                caption(ui, p, s, "Your contacts");
+            }
+            if st.book.contacts.is_empty() {
+                if st.book_loaded {
+                    occ(ui, p, s, NO_CONTACTS);
+                }
+            } else {
+                for c in &st.book.contacts {
+                    let asking = self.remove_ask.as_ref().map(|(id, _)| id == &c.id).unwrap_or(false);
+                    if asking {
+                        // what a browser would ask in a dialog stands in the row
+                        match name_row(ui, p, s, &format!("Remove {}?", c.name), "", &[("Remove", true), ("Cancel", false)]) {
+                            Some(0) => {
+                                todo = Some(Cmd::Contact { op: "remove", value: c.id.clone() });
+                                self.remove_ask = None;
+                            }
+                            Some(_) => self.remove_ask = None,
+                            None => {}
+                        }
+                    } else if !c.pair {
+                        // the owner's book: an account he sees without a pair, nothing to remove
+                        name_row(ui, p, s, &c.name, "", &[]);
+                    } else if name_row(ui, p, s, &c.name, "", &[("Remove", false)]).is_some() {
+                        self.remove_ask = Some((c.id.clone(), c.name.clone()));
+                    }
+                }
+            }
+            if !st.book.outgoing.is_empty() {
+                ui.add_space(14.0);
+                caption(ui, p, s, "Waiting for");
+                for (rid, name) in &st.book.outgoing {
+                    if name_row(ui, p, s, name, "", &[("Cancel", false)]).is_some() {
+                        todo = Some(Cmd::Contact { op: "cancel", value: rid.clone() });
+                    }
+                }
+            }
+            ui.add_space(18.0);
+            let f = widgets::field(ui, p, s, "Add someone by their account name", &mut self.book_add, false, 32);
+            if std::mem::take(&mut self.focus) {
+                f.request_focus();
+            }
+            add = widgets::primary(ui, p, None, "Send request", !st.busy).clicked() || enter(&f, ui);
+            let (text, err) = self.card_msg(st);
+            msg(ui, p, s, &text, err);
+            back = widgets::link_block(ui, p, s, "Back", false).clicked();
+        });
+        if add {
+            let name = self.book_add.trim().to_string();
+            if name.is_empty() || name.chars().count() > 32 {
+                self.say(BAD_NAME, true);
+            } else {
+                todo = Some(Cmd::Contact { op: "add", value: name });
+                self.book_add.clear();
+            }
+        }
+        if let Some(cmd) = todo {
+            self.local_msg = None;
+            self.send(cmd);
+        }
+        if back {
+            self.open(Card::Join);
+        }
+    }
+
+    /// In the room (CALLS.md): "Call someone into this room", the contacts to tick, and a line for each
+    /// call placed (Ringing…, Answered, Declined, No answer), with Hang up while any rings.
+    fn call_section(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
+        if st.login.is_none() {
+            return;
+        }
+        ui.add_space(14.0);
+        if !self.call_pick && st.placed.is_empty() {
+            if widgets::link(ui, p, s, "Call someone into this room").clicked() {
+                self.call_pick = true;
+                self.picked.clear();
+                self.send(Cmd::BookLoad);
+            }
+            if !st.placed_msg.is_empty() {
+                msg(ui, p, s, &st.placed_msg, st.placed_err);
+            }
+            return;
+        }
+        if self.call_pick {
+            caption(ui, p, s, "Call into this room");
+            // a contact in the room already answers to their account name here (names are unique)
+            let here: HashSet<String> = st.people.iter().map(|x| x.name.to_lowercase()).collect();
+            if st.book.contacts.is_empty() {
+                occ(ui, p, s, if st.book_loaded { NO_CONTACTS_ROOM } else { "…" });
+            }
+            for c in &st.book.contacts {
+                if here.contains(&c.name.to_lowercase()) {
+                    name_row(ui, p, s, &c.name, "here", &[]);
+                    continue;
+                }
+                let mut on = self.picked.contains(&c.id);
+                widgets::checkbox(ui, p, s, &c.name, &mut on);
+                if on {
+                    self.picked.insert(c.id.clone());
+                } else {
+                    self.picked.remove(&c.id);
+                }
+            }
+            ui.add_space(8.0);
+            let mut close = false;
+            ui.horizontal(|ui| {
+                let ids: Vec<String> = st.book.contacts.iter().filter(|c| self.picked.contains(&c.id)).map(|c| c.id.clone()).collect();
+                if widgets::small_ctl(ui, p, s, if ids.len() > 1 { "Call them" } else { "Call" }, false).clicked() && !ids.is_empty() {
+                    self.send(Cmd::Ring(ids));
+                    close = true;
+                }
+                ui.add_space(8.0);
+                if widgets::small_ctl(ui, p, s, "Cancel", false).clicked() {
+                    close = true;
+                }
+            });
+            if close {
+                self.call_pick = false;
+                self.picked.clear();
+            }
+        }
+        if !st.placed.is_empty() {
+            ui.add_space(10.0);
+            for c in &st.placed {
+                let word = match c.state.as_str() {
+                    "ringing" => "Ringing…",
+                    "answering" => "Answering…",
+                    "answered" => "Answered",
+                    "declined" => "Declined",
+                    "missed" => "No answer",
+                    "cancelled" => "Hung up",
+                    "here" => "In the room already",
+                    "not_contact" => "Not a contact (any more)",
+                    other => other,
+                };
+                let name = if c.name.is_empty() { st.book.contacts.iter().find(|x| x.id == c.to).map(|x| x.name.as_str()).unwrap_or("Someone") } else { c.name.as_str() };
+                name_row(ui, p, s, name, word, &[]);
+            }
+            ui.add_space(6.0);
+            let live = st.placed.iter().any(|c| matches!(c.state.as_str(), "ringing" | "answering"));
+            if live {
+                if widgets::small_ctl(ui, p, s, "Hang up", true).clicked() {
+                    self.send(Cmd::HangUp);
+                }
+            } else if widgets::small_ctl(ui, p, s, "Done", false).clicked() {
+                self.send(Cmd::ClearPlaced);
+            }
+        }
+        if !st.placed_msg.is_empty() {
+            msg(ui, p, s, &st.placed_msg, st.placed_err);
+        }
     }
 
     /// "Copy link to this room": the link goes to the clipboard and the card's message line says so, as
@@ -1347,6 +1664,7 @@ impl App {
                     self.kick_ask = None; // they left meanwhile
                 }
             }
+            self.call_section(ui, p, s, st);
             ui.add_space(16.0);
             // .controls
             let w = (ui.available_width() - 10.0) / 2.0;
@@ -1554,8 +1872,32 @@ impl App {
                     self.open(Card::Owner);
                     self.send(Cmd::DashLoad);
                 }
+                "contacts" => {
+                    self.open(Card::Contacts);
+                    self.send(Cmd::BookLoad);
+                }
                 _ => {}
             }
+        }
+        // calls on the bench (CALLS.md): a ring answered by itself; in a room, contacts called by name
+        if self.hooks.auto_answer {
+            if let Some(r) = st.ring.as_ref().filter(|r| r.call.id != self.auto_answered && !r.answering) {
+                self.auto_answered = r.call.id.clone();
+                log::info!("test: answering the call by itself");
+                self.send(Cmd::Answer(String::new()));
+            }
+        }
+        let in_room = matches!(st.phase, Phase::Connected);
+        if !self.hooks.auto_call.is_empty() && in_room && !self.auto_called && st.book_loaded {
+            self.auto_called = true;
+            let ids: Vec<String> = st.book.contacts.iter().filter(|c| self.hooks.auto_call.iter().any(|n| n.eq_ignore_ascii_case(&c.name))).map(|c| c.id.clone()).collect();
+            log::info!("test: calling {} contact(s) by themselves", ids.len());
+            self.send(Cmd::Ring(ids));
+        }
+        if self.hooks.open == "call" && in_room && !self.call_pick && st.placed.is_empty() && !self.auto_called {
+            self.auto_called = true;
+            self.call_pick = true;
+            self.send(Cmd::BookLoad);
         }
         if let Some((room, name, pw)) = self.hooks.auto_join.clone() {
             if ready && !self.auto_joined && st.phase == Phase::Idle {
