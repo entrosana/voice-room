@@ -12,6 +12,6 @@ sha=$(sha256sum "$A" | cut -d' ' -f1)
 size=$(stat -c %s "$A")
 V=app/build/outputs/apk/release/version.json
 printf '{"versionCode": %s, "versionName": "%s", "apk": "VoiceRoom.apk", "sha256": "%s", "size": %s}\n' "$code" "$name" "$sha" "$size" > "$V"
-rsync -t --chmod=F644 --partial-dir=.rsync-partial "$A" metanet:voice.entrosana.com/download/VoiceRoom.apk
-rsync -t --chmod=F644 "$V" metanet:voice.entrosana.com/download/version.json
-ssh metanet 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null; sha256sum voice.entrosana.com/download/VoiceRoom.apk' | cut -d' ' -f1 | grep -qx "$sha" && echo "published Voice Room $name (versionCode $code), sha256 $sha"
+rsync -t --chmod=F640 --partial-dir=.rsync-partial "$A" voicehost:voice.entrosana.com/download/VoiceRoom.apk
+rsync -t --chmod=F640 "$V" voicehost:voice.entrosana.com/download/version.json
+ssh voicehost 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null; sha256sum voice.entrosana.com/download/VoiceRoom.apk' | cut -d' ' -f1 | grep -qx "$sha" && echo "published Voice Room $name (versionCode $code), sha256 $sha"
