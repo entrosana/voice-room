@@ -391,7 +391,7 @@ his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of
 
 (Written and measured as 0.5.6, on top of 0.5.5. Meanwhile 0.6.0, contacts and calls, was published from
 e14; merged with it, this is 0.6.1. The numbers below are 0.5.6's; the bench tests were run again after the
-merge, the calls' own test was not: `HANDOFF.md`, top.)
+merge, and so was the calls' own test, `test/calls.js`: 23 of 23 with the Linux build. `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;

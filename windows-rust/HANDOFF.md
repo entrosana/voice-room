@@ -13,9 +13,12 @@
 > touched of the calls: both ways into a room (the join card and an answered call) let a download of an
 > update go first; the icon has two kinds of notes now (`Tray::note` for a call, `Tray::word` for what
 > "Check for updates" found). After the merge, in the cloud session: it builds, `cargo test` 40 + 7, the
-> Windows type-check, and the bench tests of 0.5.6 again. **Not run after the merge: `test/calls.js`**, the
-> calls' own test. It needs a site with the calls code, and that is not on GitHub (`main` there is 2276e13).
-> So the calls' gate is to be run again on e14 before this is published.
+> Windows type-check, and the bench tests of 0.5.6 again. **`test/calls.js`, the calls' own test: 23 of 23**
+> with the Linux release build, run once GitHub's `main` had the calls code (161ee08), against a bench that
+> serves the page's branch (`main` plus the loudspeaker list and the keys). For it the bench's media server
+> runs on the machine's own address (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the
+> address also goes into `NO_PROXY`): the test's browser has no microphone and then never reaches 127.0.0.1.
+> Still e14's before 0.6.1 is published: the same test with the EXE under Wine, as for 0.6.0.
 >
 > **For e14, in this order:**
 > 1. **Build it.** Two things are new to the Windows compiler: C++ in `vendor/webrtc-sys/src/voiceroom_hooks.cpp`
