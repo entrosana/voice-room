@@ -389,12 +389,12 @@ his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of
 
 ## 0.7.0 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
 
-(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.3 (contacts and
-calls, the ring in a room, the number of open contact requests), all merged in. The number 0.7.0 is a
+(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.4 (contacts and
+calls, the ring in a room, the number of open contact requests, a new ring), all merged in. The number 0.7.0 is a
 stand-in: this branch called itself 0.6.1 and then 0.6.2, and e14 published a version of its own under each
 within hours; whoever publishes this gives it its number. The measurements below are 0.5.6's; after each
 merge the bench tests were run again, and so was the calls' own test, `test/calls.js`: 37 of 37 with the
-Linux build on top of 0.6.3. `HANDOFF.md`, top.)
+Linux build on top of 0.6.4. `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
@@ -462,11 +462,12 @@ from the first, and by the encoder's own rule (read in its source, not measured 
 the spectrum to fit the copy in at 24 kbit/s (12 instead of 20 kHz), and more at 16 kbit/s. How it sounds was
 not judged by ear. Told to expect 5 % or 20 %, the result was the same within the spread of
 single runs. **Where this matters and where not** (rewritten 2026-11-24, late: the site left Metanet that
-evening for a rented server at Infomaniak; read in the e14 sessions' transcripts, not looked at on the live
-site): the app adds the copy only where join.php says RED may be used, and that is LiveKit Cloud, where the
-rooms normally run. The reserve media server is the new machine's own LiveKit now. Unlike Metanet's, which
-could only do TCP (nothing lost there, only late), it is reached over UDP, but its entry in `backends.php`
-still says "no RED", so there the app changes nothing. With UDP there, switching RED on for the reserve would
+evening for a rented server at Infomaniak; `livekit.yaml` and `deploy/vps/` on `main` since then, not looked
+at on the live site): the app adds the copy only where join.php says RED may be used, and that is LiveKit
+Cloud, where the rooms normally run. The reserve media server is the new machine's own LiveKit now. Unlike
+Metanet's, which could only do TCP (nothing lost there, only late), it is reached over UDP, but join.php
+still says "no RED" for it (`data/lib.php`: off unless a media server's entry switches it on), so there the
+app changes nothing. With UDP there, switching RED on for the reserve would
 give its plain rooms RED and its encrypted rooms this second copy: e14's to decide, not tried. **And it covers only what this app sends.** A browser talking in the same
 encrypted room: 8.2 % made up at 10 % loss, and a page cannot change that (what the encoder expects is not a
 page's to set; LiveKit's "loss proxying" switch on the bench's media server changed nothing: in 1.13.6's source no
@@ -485,7 +486,7 @@ reserve server, such a network cannot get in at all (signalling on 50443, sound 
 both can be closed on the server itself, which Metanet did not allow. `HANDOFF.md` has both cases and the
 ways round them, none tried.
 
-Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0 and 42 on 0.6.3); the bench scripts named above; `test/layout.sh` with
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0, 42 on 0.6.3 and 43 on 0.6.4); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
 
 ## How it is built

@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-24 (the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.3)
+# Voice Room native (Rust): handoff, 2026-11-24 (the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.4)
 
 > **Newest (cloud session, 2026-11-24): the five, stand-in number 0.7.0**, on the session's branch
 > `sygnif-agent/loving-cannon-jp5qxu` with draft pull request 3 against `native-rust`. The owner, asked what
@@ -8,34 +8,36 @@
 > entries, the keys for every window, the updater's wait and swap) are type-checked for Windows
 > (`test/wincheck.sh`, needs only `rustup target add x86_64-pc-windows-msvc`) and have never run.
 >
-> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0, 0.6.1, 0.6.2
-> and 0.6.3 (the entries below); all are merged in here (`native-rust` at 8cf86d5). This branch called itself
-> 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that number within hours; a
-> 0.6.4 was in its checks late on 2026-11-24 (read in the e14 session's transcript). One number is one build
-> (the owner's rule), and a number one step ahead does not stay free. So the stand-in is 0.7.0 now, out of the
-> way of e14's 0.6.x, and it is still only a stand-in: **whoever builds and publishes this on e14 gives it its
-> number.** Every later release on `native-rust` conflicts here in the version line of `Cargo.toml` and
-> `Cargo.lock` (keep this branch's while it is the higher one) and is merged in again.
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.4,
+> five versions in one day (the entries below); all are merged in here (`native-rust` at ee53d29). This branch
+> called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that number
+> within hours. One number is one build (the owner's rule), and a number one step ahead does not stay free.
+> So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in: **whoever
+> builds and publishes this on e14 gives it its number.** Every later release on `native-rust` conflicts here
+> in the version line of `Cargo.toml` and `Cargo.lock` (keep this branch's while it is the higher one) and is
+> merged in again; so far that line was the only conflict, three times.
 >
 > **What the merges touched.** Of 0.6.0: both ways into a room (the join card and an answered call) let a
 > download of an update go first; the icon has two kinds of notes (`Tray::note` for a call, `Tray::word` for
-> what "Check for updates" found). Of 0.6.1 to 0.6.3: nothing of the five had to change. After the merge of
-> 0.6.3, in the cloud session: it builds, `cargo test` 42 + 7, the Windows type-check, **`test/calls.js` 37 of
+> what "Check for updates" found). Of 0.6.1 to 0.6.4: nothing of the five had to change. After the merge of
+> 0.6.4, in the cloud session: it builds, `cargo test` 43 + 7, the Windows type-check, **`test/calls.js` 37 of
 > 37** with the Linux release build, and the bench tests of the five again (`keysrun.sh`, `blockedrun.sh`,
-> `outrun.sh`, `micrun.sh`, `whistlerun.sh`, `updaterun.sh` all pass; `ownring.sh` largest difference 0.008;
-> `rusttest.js` 28 of 28). For `calls.js` the bench's media server runs on the machine's own address
-> (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`):
-> the test's browser has no microphone and then never reaches 127.0.0.1. Both need the virtual display
-> (`source test/drive.sh; xvfb`). Still e14's before this is published: the same tests with the EXE under
-> Wine, as for 0.6.3.
+> `outrun.sh`, `micrun.sh`, `whistlerun.sh`, `updaterun.sh` all pass; `ownring.sh` largest difference 0.009;
+> `rusttest.js` 28 of 28), against the page of `main` at 7d375d6 with the page's share merged in. For
+> `calls.js` the bench's media server runs on the machine's own address (`LK_NODE_IP=<address>
+> test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`): the test's browser has
+> no microphone and then never reaches 127.0.0.1. Both need the virtual display (`source test/drive.sh;
+> xvfb`). Still e14's before this is published: the same tests with the EXE under Wine, as for 0.6.4.
 >
-> **`test/layout.sh` fails in one card, and not through this branch.** "Name and password" is 42 px taller in
-> the app than on the page it is compared with: one switch row. 0.6.1 put "Calls ring on this computer" there;
-> the page's side of that change is live but not on GitHub, whose `main` is still 161ee08 (e14's `main` has two
-> unpushed commits, and the page files that went live with Android 2.18.1 are uncommitted; read in the e14
-> sessions' transcripts). The bench can only serve GitHub's page. Every other card is within 1 px, the
-> loudspeaker row included. It passes again once `main` is pushed and merged into the page's branch
-> (`web-speaker-keys`).
+> **`test/layout.sh` fails in one card, and not through this branch: the app and the page put the calls
+> switch in different places.** In "Name and password" the app (since 0.6.1) has "Calls ring on this computer"
+> on top, right under the heading. The page (live since 2026-11-24 21:22, on `main` since 23:00) has "Calls
+> ring here" at the bottom: under Save, below a line and the small heading "On this device", with a sentence
+> under it that says when calls ring, and Cancel after that. Measured, both looks: 87 of 99 parts within 1 px;
+> the 12 are that card (its fields 42 px lower in the app, Cancel 92 px higher, the card 92 px shorter). Every
+> other card is within 1 px, the loudspeaker row included. Which of the two is right is the owner's to say and
+> e14's to change; `PARITY.md` line 6 is open in this one card until then. (This file said for an hour that
+> the difference would go away once `main` was pushed. It was pushed, and the difference is the placement.)
 >
 > **Seen in the merge, not changed** (it is 0.6.1's, and e14's to decide): the ring in a room keeps the
 > microphone silent only if it was open when the ring began. A microphone opened while the ring sounds is live
@@ -52,8 +54,8 @@
 >    to the cloud session or is fixed there; nothing else in the build changed.
 > 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it this
 >    version works as every version before (no updates from inside, the log says so in its first lines).
-> 3. **The checks as for 0.6.3** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
->    under Wine where 0.6.3 had them).
+> 3. **The checks as for 0.6.4** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
+>    under Wine where 0.6.4 had them).
 > 4. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
@@ -73,22 +75,23 @@
 > 5. **The page's share** is the branch `web-speaker-keys` (from `main`; on GitHub since 2026-11-24 on the
 >    owner's word, draft pull request 4 against `main`): the loudspeaker list and the keys M
 >    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (39 checks). Not live.
+>    `main` up to 7d375d6 (Android 2.18.3, the page as live, the move to the new server) is merged into it
+>    without a conflict; with it `bench/calls_test.js` passes its 95 checks.
 >    Until it is, the app has a loudspeaker row and keys the live page does not have.
 >    The same branch carries the **Android app's keys** (the owner, then: «Also for the android version»): M and
 >    the space bar with a keyboard attached (`android/.../MicKeys.kt`, `MainActivity`, `VoiceService`).
 >    **Not built**: the cloud session cannot fetch the Android tools. Its 11 unit tests run on a plain JVM
 >    and the activity's new block was compiled against Android's own classes; the first real build is
 >    e14's, and no version number is set. The other four needed nothing on Android (pull request 4 says why).
->    When e14's `main` is pushed (the page of 2.18.1 to 2.18.3), pull request 4 conflicts and `main` is merged
->    into it again: `site/app.js` and `site/index.php` for certain, `MainActivity.kt` most likely.
 >
 > **Networks that block the room's ports** (work and school Wi-Fi that lets only 443 out). **Rewritten
-> 2026-11-24, late: the site left Metanet that evening.** What follows about the new server is read in the
-> e14 sessions' transcripts (the Rust session's read-only check of it, 20:29 to 20:47 local time), not looked
-> at on the live site: a rented machine at Infomaniak with nginx on 443 (TCP, and UDP for HTTP/3), the join
-> stream and the reserve's signalling on TCP 50443 (`wss-front.mjs`, as before), and the site's own LiveKit as
-> the reserve media server with its sound on 50742, UDP and TCP, no relay (TURN). The rooms run on LiveKit
-> Cloud, as before the move.
+> 2026-11-24, late: the site left Metanet that evening.** What follows about the new server is in the
+> repository since 23:16 that day (`main`: `deploy/vps/nginx/voice.conf`, `livekit.yaml`, `data/lib.php`) and
+> in the e14 sessions' transcripts; it was not looked at on the live site: a rented machine at Infomaniak with
+> nginx on 443 (TCP, and UDP for HTTP/3) serving only the page, its files, the PHP and the downloads; the join
+> stream and the reserve's signalling on TCP 50443 (`wss-front.mjs`, as before); and the site's own LiveKit as
+> the reserve media server with its sound on 50742, UDP first and TCP as the fallback, no relay (TURN off).
+> The rooms run on LiveKit Cloud, as before the move.
 > - **On LiveKit Cloud (the normal case):** such a network gets into the rooms: the page is on 443 and
 >   LiveKit Cloud is reached on 443, with its own relay for the sound. What it cannot reach is port 50443,
 >   the join stream. Read in the code: this app then looks at the join list every 30 s, so a join is shown
@@ -107,9 +110,11 @@
 >   address can serve both by server name (nginx's `stream` part reading the name first, a second name for
 >   the relay), or the relay is Cloudflare's (1,000 GB a month free, credentials for 48 hours at most, so
 >   join.php would hand them out and every app take them). None of it tried, none chosen.
-> - **And the reserve can do UDP now**, which Metanet could not. Its entry in `backends.php` still says no RED
->   (so said in the e14 session). With RED on there, plain rooms on the reserve get RED and encrypted rooms
->   this branch's second copy (`RESULT.md`, "0.7.0", lost packets).
+> - **And the reserve can do UDP now**, which Metanet could not. It still gets no RED: `data/lib.php` leaves
+>   it off unless a media server's entry switches it on (its comment still calls the reserve's sound TCP), and
+>   the entries, which are not in git, do so for LiveKit Cloud only (so said in the e14 session). With RED on
+>   for the reserve, its plain rooms get RED and its encrypted rooms this branch's second copy (`RESULT.md`,
+>   "0.7.0", lost packets).
 > In the app, only the wait changed: one try and the page's sentence after 15 s, where it was a minute.
 
 
@@ -132,6 +137,19 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.4 (2026-11-24, PUBLISHED 23:07 on the owner's «Yes, publish»; EXE sha256 8b376e66764a57b9…5ab329,
+>   41520128 bytes; zip Bridge/from-sygnif/voiceroom-0.6.4-windows-x64.zip; gate: unit 34+34, rusttest 28, leak
+>   clean, calls 37 + 10 with this EXE under Wine. The first 0.6.4 build of 22:47, ea1d72cb…, had the badge
+>   after the name and never left e14).** (1) The request number as a red badge like Telegram's (the owner ~22:30
+>   via the owner seat, his phone's launcher badges as the example), then moved (his «i want it like this on the
+>   left outer corner», in Bird's session): `widgets::BADGE_RED` #E53935, the number white in `theme::sans_bold`,
+>   no halo, a circle for 1 to 9, a pill for "9+", on the pill's top-left outer corner (the page's ::after at
+>   top/left -.7em, 1.6em round, font .78em; Android's acctBadge); the pill shows the name alone, and a click on
+>   the badge is a click on the pill.
+>   (2) The owner's new ring (~22:28, the Chopin line on his join pop; the owner seat copied it in, replacing a
+>   3.2 s version from ~22:25): `assets/ring.wav` 2.8 s (md5 4e449d2b, the same file as main's sounds/ring.wav
+>   and the live page), `sound::RING_LENGTH` 2800 ms for the in-room microphone gate, and the unit test
+>   `the_ring_length_is_the_ring_files_length` that reads the WAV's real length.
 > - **0.6.3 (2026-11-24, PUBLISHED 22:13 on the owner's «publish 0.6.3 when green»; EXE sha256
 >   a14ff66cd0a61d51…f35c3, 41481216 bytes; zip Bridge/from-sygnif/voiceroom-0.6.3-windows-x64.zip; gate: unit
 >   33+33, rusttest 28 (one first run failed check 5 at block 11 while the pp34 emulator took ~700 % CPU; the rerun

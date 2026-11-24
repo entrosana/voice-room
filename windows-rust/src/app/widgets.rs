@@ -487,34 +487,46 @@ pub fn badge_text(n: usize) -> Option<String> {
     }
 }
 
-/// .acct-btn: the pill in the top right corner ("Individual login", or your name once logged in). `count`:
-/// open contact requests, drawn after the name as a bubble in the room's colour with the soft ring of the
-/// page's .acct-btn.news.
+/// The request number's red, as Telegram's notification badge (0.6.4, the owner 2026-11-24 ~22:30, with his phone's
+/// launcher badges as the example; the page and Android use the same): #E53935 under a bold white number.
+pub const BADGE_RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
+
+/// .acct-btn: the pill in the top right corner ("Individual login", or your name once logged in); it shows the
+/// name alone. `count`: open contact requests, a red badge with a bold white number in the UI's sans on the
+/// pill's top-left outer corner, half outside it, like a phone app's badge (0.6.4, the owner: «i want it like this
+/// on the left outer corner»; the page's .acct-btn.news::after: top and left -.7em, 1.6em round, font .78em;
+/// Android's acctBadge). A circle for 1 to 9, a pill for "9+". 0.6.3 drew it after the name, in the room's colour.
 pub fn account_pill(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, logged_in: bool, count: usize, max_width: f32) -> Response {
     let pad = s.small;
-    let badge = badge_text(count).map(|t| theme::line(ui, &t, theme::mono(s.small * 0.85), p.bg, 0.0));
-    let bh = (s.small * 1.25).round();
-    let bw = badge.as_ref().map(|g| (g.size().x + 0.7 * s.small).max(bh)).unwrap_or(0.0);
-    let extra = if badge.is_some() { (0.45 * s.small).round() + bw } else { 0.0 };
-    let room = (max_width - 2.0 * pad - 2.0 - extra).max(40.0);
+    let room = (max_width - 2.0 * pad - 2.0).max(40.0);
     let plain = clipped(ui, label, theme::mono(s.small), p.ink2, 0.04 * s.small, room);
-    let size = vec2(plain.size().x + extra + 2.0 * pad + 2.0, (s.small * 2.5 + 2.0).round());
+    let size = vec2(plain.size().x + 2.0 * pad + 2.0, (s.small * 2.5 + 2.0).round());
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y.max(34.0)), Sense::hover());
     let rect = Rect::from_min_size(pos2(row.max.x - size.x, row.min.y), size);
     boxes::mark(".acct-btn", rect);
-    let resp = ui.interact(rect, ui.id().with("acct"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    let mut resp = ui.interact(rect, ui.id().with("acct"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    // the badge's box, in the page's em of it (.78 of the pill's text): a click on it is a click on the pill
+    let em = 0.78 * s.small;
+    let badge = badge_text(count).map(|t| {
+        let n = theme::line(ui, &t, theme::sans_bold(em), Color32::WHITE, 0.0);
+        let h = (1.6 * em).round();
+        let w = (n.size().x + 0.7 * em).max(h).round();
+        (Rect::from_min_size(pos2(rect.min.x - 0.7 * em, rect.min.y - 0.7 * em), vec2(w, h)), n)
+    });
+    if let Some((b, _)) = &badge {
+        resp = resp.union(ui.interact(*b, ui.id().with("acct-badge"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand));
+    }
     let color = if logged_in || resp.hovered() { p.ink } else { p.ink2 };
     let border = if resp.hovered() { p.muted } else if logged_in { alpha(p.seal, 0.6) } else { p.control };
     ui.painter().rect_stroke(rect, CornerRadius::same(255), Stroke::new(1.0_f32, border), StrokeKind::Inside);
     let g = clipped(ui, label, theme::mono(s.small), color, 0.04 * s.small, room);
-    // without a number this is the old place exactly: the name in the middle of the pill
-    ui.painter().galley(pos2(rect.min.x + pad + 1.0, rect.center().y - g.size().y / 2.0), g, color);
-    if let Some(n) = badge {
-        let c = pos2(rect.max.x - pad - 1.0 - bw / 2.0, rect.center().y);
-        let b = Rect::from_center_size(c, vec2(bw, bh));
-        ui.painter().rect_filled(b.expand(3.0), CornerRadius::same(255), alpha(p.seal, 0.2));
-        ui.painter().rect_filled(b, CornerRadius::same(255), p.seal);
-        ui.painter().galley(pos2(c.x - n.size().x / 2.0, mid16(ui.ctx(), c.y, &n)), n, p.bg);
+    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    if let Some((b, n)) = badge {
+        // above and left of the pill's own row: the clip widened by just the badge, so it is not cut there
+        let painter = ui.painter().with_clip_rect(ui.clip_rect().union(b));
+        painter.rect_filled(b, CornerRadius::same(255), BADGE_RED);
+        let c = b.center();
+        painter.galley(pos2(c.x - n.size().x / 2.0, mid16(ui.ctx(), c.y, &n)), n, Color32::WHITE);
     }
     resp
 }
