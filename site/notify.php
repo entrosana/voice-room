@@ -6,6 +6,9 @@
  *   {"action":"subscribe","grant":"…","subscription":{endpoint,keys:{p256dh,auth}}}  -> {sid, hello}
  *   {"action":"unsubscribe","grant":"…","sid":"…"}                                  -> {ok}
  *   {"action":"joined","grant":"…"}   the page reports its own join right after connecting -> {sent}
+ * Since 2026-11-24 (contacts and calls, CALLS.md) subscribe also takes "joins" and "calls" (bool, default
+ * true: join notes, rings for this account) and "caps" (["call"]: the app draws its own ring screen), and
+ *   {"action":"update","grant":"…","sid":"…","joins"?:bool,"calls"?:bool}           -> {ok}
  */
 declare(strict_types=1);
 
@@ -45,8 +48,19 @@ if ($g === null) {
 
 switch ($action) {
     case 'subscribe':
+        $flags = sub_flags($in);
+        if (($flags['joins'] ?? true) === false && ($flags['calls'] ?? true) === false) {
+            reply(400, ['error' => 'nothing']);   // nothing switched on: that is unsubscribe
+        }
+        $login = grant_login($g);   // made with a login's listen proof: its rings end with that login
+        if ($login !== '') {
+            if (!login_alive($g['p'], $login)) {
+                reply(401, ['error' => 'grant']);
+            }
+            $flags['login'] = $login;
+        }
         if (isset($in['fcm'])) {   // the Android app: Firebase Cloud Messaging (voice-data/fcm.php)
-            [$code, $body] = fcm_subscribe($g, (string)$in['fcm']);
+            [$code, $body] = fcm_subscribe($g, (string)$in['fcm'], $flags);
             reply($code, $body);
         }
         $sub = is_array($in['subscription'] ?? null) ? $in['subscription'] : [];
@@ -60,7 +74,7 @@ switch ($action) {
             reply(400, ['error' => 'subscription']);
         }
         $sid = b64url(random_bytes(12));
-        $n = json_update(SUBS_FILE, function (array $st) use ($sid, $ep, $p256, $auth, $g) {
+        $n = json_update(SUBS_FILE, function (array $st) use ($sid, $ep, $p256, $auth, $g, $flags) {
             $st += ['subs' => [], 'announced' => []];
             foreach ($st['subs'] as $k => $s) {
                 if ($s['endpoint'] === $ep) {
@@ -71,7 +85,7 @@ switch ($action) {
                 return [$st, -1];
             }
             $st['subs'][$sid] = ['endpoint' => $ep, 'p256dh' => $p256, 'auth' => $auth,
-                'person' => $g['p'], 'device' => $g['d'], 'created' => time()];
+                'person' => $g['p'], 'device' => $g['d'], 'created' => time()] + $flags;
             return [$st, count($st['subs'])];
         });
         if ($n < 0) {
@@ -79,12 +93,7 @@ switch ($action) {
         }
         $hello = 0;
         try {
-            $hello = web_push(['endpoint' => $ep, 'p256dh' => $p256, 'auth' => $auth], [
-                'title' => 'Notifications are on',
-                'body' => "You'll get a message here when someone joins the Voice Room.",
-                'tag' => 'voice-room-hello',
-                'url' => '/',
-            ]);
+            $hello = web_push(['endpoint' => $ep, 'p256dh' => $p256, 'auth' => $auth], sub_hello($flags));
         } catch (Throwable $e) {
             error_log('voice push hello: ' . $e->getMessage());
         }
@@ -109,6 +118,22 @@ switch ($action) {
                 return [$st, true];
             }
             return [$st, false];
+        });
+        reply(200, ['ok' => $ok]);
+        // no break: reply() exits
+
+    case 'update':   // this device's choices: join notes, rings (CALLS.md)
+        $sid = (string)($in['sid'] ?? '');
+        $flags = sub_flags($in);
+        unset($flags['caps']);
+        $ok = json_update(SUBS_FILE, function (array $st) use ($sid, $g, $flags) {
+            $st += ['subs' => [], 'announced' => []];
+            $s = $st['subs'][$sid] ?? null;
+            if ($s === null || !($s['device'] === $g['d'] || ($s['person'] !== '' && $s['person'] === $g['p']))) {
+                return [$st, false];
+            }
+            $st['subs'][$sid] = $flags + $s;   // both off: it stays, and gets nothing until one is on again
+            return [$st, true];
         });
         reply(200, ['ok' => $ok]);
         // no break: reply() exits

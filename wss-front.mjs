@@ -45,12 +45,17 @@ function upstreamHeaders(req) {
   return out;
 }
 
-const srv = https.createServer({ ...load(), minVersion: 'TLSv1.2' });
+// FRONT_PLAIN=1: plain HTTP without a certificate, for a test bench only (the native app's bench reads the
+// stream over http://). Never set on Metanet.
+const PLAIN = process.env.FRONT_PLAIN === '1';
+const srv = PLAIN ? http.createServer() : https.createServer({ ...load(), minVersion: 'TLSv1.2' });
 
-fs.watchFile(`${DIR}/fullchain.pem`, { interval: 30000 }, () => {
-  try { srv.setSecureContext(load()); log('certificate reloaded'); }
-  catch (e) { log(`certificate reload failed, keeping the old one: ${e.message}`); }
-});
+if (!PLAIN) {
+  fs.watchFile(`${DIR}/fullchain.pem`, { interval: 30000 }, () => {
+    try { srv.setSecureContext(load()); log('certificate reloaded'); }
+    catch (e) { log(`certificate reload failed, keeping the old one: ${e.message}`); }
+  });
+}
 
 // ---------------------------------------------------------------- events
 // GET /events?g=<join proof>[&after=<n>] keeps a text/event-stream open.
@@ -62,10 +67,23 @@ fs.watchFile(`${DIR}/fullchain.pem`, { interval: 30000 }, () => {
 // revoked); asked once per connection, and every stream is closed after an
 // hour so the proof is asked again. A reconnecting app gets the joins it
 // missed, if they are at most two minutes old.
+//
+// Since 2026-11-24 also an account's own events (CALLS.md, contacts and calls): lib.php ring_event writes
+// them to voice-data/state/ring.json with the account they are for; each goes only to the streams whose
+// join proof belongs to that account (event: call, call_end, contact). The apps up to Windows 2.5.1 and
+// native 0.5.5 act on "join" only and ignore them.
 const FEED = process.env.FEED_FILE || `${process.env.HOME}/voice-data/state/feed.json`;
+const RING = process.env.RING_FILE || path.join(path.dirname(FEED), 'ring.json');
 const CHECK = process.env.FEED_CHECK || 'https://voice.entrosana.com/join.php';
 const MAX_STREAMS = 500;
 const streams = new Set();
+const RING_TYPES = new Set(['call', 'call_end', 'contact']);
+const RING_FIELDS = ['n', 'call', 'from', 'room', 'room_id', 'e2ee', 'until', 'why'];
+// The page itself may hold the stream too, so an open page rings without notification permission (and the
+// page inside the Windows app 2.5.1, which has no Web Push): an EventSource from the site's own origin, no
+// credentials (the join proof is in the URL). Only that origin is named; any other page gets no access.
+const PAGE_ORIGIN = process.env.FRONT_ORIGIN || 'https://voice.entrosana.com';
+const CORS = { 'access-control-allow-origin': PAGE_ORIGIN, vary: 'Origin' };
 const readFeed = () => {
   try {
     const f = JSON.parse(fs.readFileSync(FEED, 'utf8'));
@@ -79,18 +97,59 @@ const sse = (j) => `id: ${j.n}\nevent: join\ndata: ${JSON.stringify({ n: j.n, na
 function onFeed() {
   const f = readFeed();
   if (!f || f.n === lastN) return;
-  if (f.n < lastN) { lastN = f.n; return; } // the file started over
-  const fresh = f.joins.filter((j) => Number(j.n) > lastN);
+  const from = f.n < lastN ? 0 : lastN; // the file started over: everything in it is new
+  const fresh = f.joins.filter((j) => Number(j.n) > from);
   lastN = f.n;
   for (const j of fresh) for (const s of streams) s.write(sse(j));
   if (fresh.length) log(`join ${fresh.map((j) => JSON.stringify(j.name)).join(', ')} -> ${streams.size} stream(s)`);
 }
+const readRing = () => {
+  try {
+    const f = JSON.parse(fs.readFileSync(RING, 'utf8'));
+    return { n: Number(f.n) || 0, events: Array.isArray(f.events) ? f.events : [] };
+  } catch {
+    return null;
+  }
+};
+let ringN = readRing()?.n ?? 0;
+const ringSse = (e) => {
+  const d = {};
+  for (const k of RING_FIELDS) if (e[k] !== undefined) d[k] = e[k];
+  return `event: ${e.type}\ndata: ${JSON.stringify(d)}\n\n`;
+};
+const ringOk = (e) => e && typeof e.to === 'string' && e.to !== '' && RING_TYPES.has(e.type);
+function onRing() {
+  const f = readRing();
+  if (!f || f.n === ringN) return;
+  const from = f.n < ringN ? 0 : ringN; // the file started over: everything in it is new
+  const fresh = f.events.filter((e) => Number(e.n) > from && ringOk(e));
+  ringN = f.n;
+  for (const e of fresh) {
+    let k = 0;
+    for (const s of streams) if (s.vrPerson === e.to) { s.write(ringSse(e)); k++; }
+    log(`${e.type} -> ${k} stream(s)`);   // no names, no account: who calls whom stays out of this log
+  }
+}
 try {
-  fs.watch(path.dirname(FEED), (_e, name) => { if (!name || name === path.basename(FEED)) onFeed(); });
+  fs.watch(path.dirname(FEED), (_e, name) => {
+    if (!name || name === path.basename(FEED)) onFeed();
+    if (!name || name === path.basename(RING)) onRing();
+  });
 } catch (e) {
   log(`fs.watch unavailable (${e.message}); the 1 s check below carries it`);
 }
 fs.watchFile(FEED, { interval: 1000 }, onFeed); // safety net beside inotify
+fs.watchFile(RING, { interval: 1000 }, onRing);
+
+// whose join proof it is ("owner", a person id, '' for the room password): join.php has checked its signature
+const grantPerson = (g) => {
+  try {
+    const d = JSON.parse(Buffer.from(String(g).split('.')[0], 'base64url').toString('utf8'));
+    return typeof d.p === 'string' ? d.p : '';
+  } catch {
+    return '';
+  }
+};
 
 async function proofOk(g) {
   try {
@@ -108,16 +167,28 @@ async function proofOk(g) {
 
 async function events(req, res, url) {
   const g = url.searchParams.get('g') || '';
-  if (streams.size >= MAX_STREAMS) { res.writeHead(503); res.end(); return; }
-  if (!g || g.length > 2048 || !(await proofOk(g))) { res.writeHead(401); res.end(); return; }
+  if (streams.size >= MAX_STREAMS) { res.writeHead(503, CORS); res.end(); return; }
+  if (!g || g.length > 2048 || !(await proofOk(g))) { res.writeHead(401, CORS); res.end(); return; }
   res.on('error', () => {});
-  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store', ...CORS });
   res.write(`retry: 5000\n: voice room join events, last ${lastN}\n\n`);
   const after = Number(req.headers['last-event-id'] ?? url.searchParams.get('after') ?? -1);
   if (Number.isFinite(after) && after >= 0) {
     const now = Date.now() / 1000;
     for (const j of readFeed()?.joins ?? []) {
       if (Number(j.n) > after && now - Number(j.t) < 120) res.write(sse(j));
+    }
+  }
+  res.vrPerson = grantPerson(g);
+  if (res.vrPerson !== '') {
+    // this account's calls that still ring (begun in the last 40 s, not over, not past their time): a ring that
+    // began a moment before the app connected still rings. Nothing else again: an ended call or an old
+    // contact request would only ring or notify twice.
+    const now = Date.now() / 1000;
+    const mine = (readRing()?.events ?? []).filter((e) => ringOk(e) && e.to === res.vrPerson);
+    const over = new Set(mine.filter((e) => e.type === 'call_end').map((e) => e.call));
+    for (const e of mine) {
+      if (e.type === 'call' && !over.has(e.call) && Number(e.until) > now && now - Number(e.t) < 40) res.write(ringSse(e));
     }
   }
   streams.add(res);

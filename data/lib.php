@@ -501,6 +501,9 @@ function person_revoke(string $which): ?string
         room_forget($rid);
         room_empty(voice_cfg(), $rid);
     }
+    if ($id !== null) {   // their contacts, requests and calls go too (CALLS.md)
+        contacts_forget($id);
+    }
     if ($id !== null && is_file(SUBS_FILE)) {   // a revoked person stops getting notifications too
         json_update(SUBS_FILE, function (array $st) use ($id) {
             foreach ($st['subs'] ?? [] as $sid => $s) {
@@ -1285,8 +1288,8 @@ function push_encrypt(string $plain, string $uaPublic, string $auth): string
     return $salt . pack('N', 4096) . chr(65) . $asPublic . $ct . $tag;
 }
 
-/** Send one encrypted push; returns the push service's HTTP status (201 = accepted). */
-function web_push(array $sub, array $msg): int
+/** Send one encrypted push; returns the push service's HTTP status (201 = accepted). $ttl: how long the push service may hold it. */
+function web_push(array $sub, array $msg, int $ttl = 3600): int
 {
     $host = (string)parse_url((string)$sub['endpoint'], PHP_URL_HOST);
     $body = push_encrypt(json_encode($msg, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
@@ -1301,7 +1304,7 @@ function web_push(array $sub, array $msg): int
         CURLOPT_HTTPHEADER => [
             'Content-Type: application/octet-stream',
             'Content-Encoding: aes128gcm',
-            'TTL: 3600',
+            'TTL: ' . max(0, $ttl),
             'Urgency: high',
             'Authorization: vapid t=' . vapid_jwt('https://' . $host) . ', k=' . vapid_public(),
         ],
@@ -1410,6 +1413,9 @@ function notify_joined(array $cfg, array $g): int
             if ($onlyFor !== '' && $s['person'] !== $onlyFor) {
                 continue;   // a private room: only its owner's devices
             }
+            if (($s['joins'] ?? true) === false) {
+                continue;   // this device keeps only calls (CALLS.md, 2026-11-24)
+            }
             $own = ($s['person'] !== '' && $s['person'] === $g['p']) || ($s['device'] !== '' && $s['device'] === $g['d']);
             $there = ($s['person'] !== '' && in_array($s['person'], $inP, true)) || ($s['device'] !== '' && in_array($s['device'], $inD, true));
             // Also to those in that room (owner 2026-11-17: «Make notifications when someone enters the room i am
@@ -1461,6 +1467,686 @@ function notify_joined(array $cfg, array $g): int
         join_log('NOTIFY ' . json_encode($joiner['name']) . "$where sent=$sent of " . count($targets) . ($gone ? ' expired=' . count($gone) : ''));
     }
     return $sent;
+}
+
+/** A subscription's choices from a notify.php request (CALLS.md): only the fields it names; a missing one means on. */
+function sub_flags(array $in): array
+{
+    $f = [];
+    foreach (['joins', 'calls'] as $k) {
+        if (array_key_exists($k, $in)) {
+            $f[$k] = !empty($in[$k]);
+        }
+    }
+    if (is_array($in['caps'] ?? null)) {   // what the app draws itself: "call" = its own ring screen (Android 2.18+)
+        $f['caps'] = array_values(array_intersect(['call'], array_filter($in['caps'], 'is_string')));
+    }
+    return $f;
+}
+
+/** The first note a new subscription gets. */
+function sub_hello(array $flags): array
+{
+    $joins = $flags['joins'] ?? true;
+    return ['title' => 'Notifications are on', 'tag' => 'voice-room-hello', 'url' => '/',
+        'body' => $joins ? "You'll get a message here when someone joins the Voice Room." : 'Calls to you will ring here.'];
+}
+
+// ------------------------------------------------------------- contacts and calls (2026-11-24)
+// Owner, 2026-11-24: «Should be cost free. Should be adressable to individual users, adding a contactbook
+// Feature with contacts who connected their Accounts. Then when i am in a room i can open adress book and
+// select connected contacts to call into the room», and «Both accept». The contract with the apps: CALLS.md.
+//
+// contacts.json  {"pairs": {"<a>|<b>": {t}}, "requests": {rid: {from, to, name, t}}, "nudged": {"<from>><to>": t}}
+//                a and b sorted. to = '' when no account has that name: kept and shown like a real request,
+//                so nobody can find out which names exist. nudged: when that request last went to the devices.
+// state/calls.json  {"calls": {id: {from, to, room, t, until, state, end}}, "sent": {caller: [times]}}
+// state/ring.json   {"n", "events": [{n, t, to, type, ...}]}: wss-front.mjs writes each to that account's streams.
+// Accounts: individual logins that have chosen their password ("p" + 8 hex) and the owner ("owner").
+
+const CONTACTS_FILE = VOICE_DATA . '/contacts.json';
+const CALLS_FILE = VOICE_DATA . '/state/calls.json';
+const RING_FILE = VOICE_DATA . '/state/ring.json';
+const CONTACTS_MAX = 200;           // contacts per account
+const CONTACT_REQ_MAX = 20;         // open requests per account
+const CONTACT_REQ_TTL = 30 * 86400; // an unanswered request goes after 30 days
+const CALL_RING = 30;               // seconds a call rings
+const CALL_HOLD = 120;              // an encrypted room's call, picked up: time to type the room's password
+const CALL_KEEP = 600;              // an ended call stays this long (the caller's last look at it), then goes
+const CALLS_PER_HOUR = 30;          // rings per caller
+const CALL_TO_MAX = 11;             // callees per ring: a room holds 12
+
+function account_id_valid(string $id): bool
+{
+    return $id === 'owner' || preg_match('/^p[0-9a-f]{8}$/', $id) === 1;
+}
+
+/** An account's name: the owner username, or the person's name; '' when it is no account (any more). */
+function account_name(string $id, ?array $people = null): string
+{
+    if ($id === 'owner') {
+        return owner_user() !== '' ? owner_user() : 'Owner';
+    }
+    $p = ($people ?? people_load())[$id] ?? null;
+    return is_array($p) && empty($p['revoked']) && (string)($p['pw_hash'] ?? '') !== '' ? (string)$p['name'] : '';
+}
+
+/** The account with exactly this name (case does not matter), '' if none. */
+function account_by_name(string $name, ?array $people = null): string
+{
+    $want = mb_strtolower(clean_name($name));
+    if ($want === '') {
+        return '';
+    }
+    if (owner_user() !== '' && mb_strtolower(owner_user()) === $want) {
+        return 'owner';
+    }
+    foreach ($people ?? people_load() as $id => $p) {
+        if (empty($p['revoked']) && (string)($p['pw_hash'] ?? '') !== '' && mb_strtolower((string)$p['name']) === $want) {
+            return (string)$id;
+        }
+    }
+    return '';
+}
+
+function contact_key(string $a, string $b): string
+{
+    return strcmp($a, $b) < 0 ? "$a|$b" : "$b|$a";
+}
+
+/** contacts.json with all three parts present (arrays), requests older than CONTACT_REQ_TTL left out. */
+function contacts_clean(array $st): array
+{
+    $now = time();
+    $st['pairs'] = is_array($st['pairs'] ?? null) ? $st['pairs'] : [];
+    $st['requests'] = array_filter(is_array($st['requests'] ?? null) ? $st['requests'] : [], function ($r) use ($now) {
+        return is_array($r) && $now - (int)($r['t'] ?? 0) < CONTACT_REQ_TTL;
+    });
+    $st['nudged'] = array_filter(is_array($st['nudged'] ?? null) ? $st['nudged'] : [], function ($t) use ($now) {
+        return $now - (int)$t < 86400;
+    });
+    return $st;
+}
+
+function contacts_load(): array
+{
+    $st = json_decode((string)@file_get_contents(CONTACTS_FILE), true);
+    return contacts_clean(is_array($st) ? $st : []);
+}
+
+/** Read-modify-write contacts.json under one lock: $fn(state) returns [new state, result]. */
+function contacts_update(callable $fn)
+{
+    return json_update(CONTACTS_FILE, function (array $st) use ($fn) {
+        [$st, $result] = $fn(contacts_clean($st));
+        foreach (['pairs', 'requests', 'nudged'] as $k) {
+            $st[$k] = (object)$st[$k];   // {} when empty, never []
+        }
+        return [$st, $result];
+    });
+}
+
+/** The accounts $id is connected with: [id => since]. */
+function contacts_of(string $id, array $st): array
+{
+    $out = [];
+    foreach ($st['pairs'] as $k => $v) {
+        $ab = explode('|', (string)$k, 2);
+        if (count($ab) === 2 && ($ab[0] === $id || $ab[1] === $id)) {
+            $out[$ab[0] === $id ? $ab[1] : $ab[0]] = (int)($v['t'] ?? 0);
+        }
+    }
+    return $out;
+}
+
+/**
+ * May $from ring $to? Connected contacts may; the owner may ring every account (owner 2026-11-24: «Owner sees
+ * all also», on top of «Both accept»). $to must be an account.
+ */
+function contact_may_call(string $from, string $to, array $st): bool
+{
+    if (account_name($to) === '') {
+        return false;
+    }
+    return $from === 'owner' || isset($st['pairs'][contact_key($from, $to)]);
+}
+
+/**
+ * join.php contacts list: what $me's address book shows. pair: connected by both accepting (only those can be
+ * removed); the owner's book also holds every other account, with pair false (owner 2026-11-24: «Owner sees
+ * all also»).
+ */
+function contacts_view(string $me): array
+{
+    $st = contacts_load();
+    $people = people_load();
+    $byName = function ($a, $b) { return strcasecmp($a['name'], $b['name']); };
+    $contacts = [];
+    foreach (contacts_of($me, $st) as $id => $since) {
+        $n = account_name((string)$id, $people);
+        if ($n !== '') {
+            $contacts[(string)$id] = ['id' => (string)$id, 'name' => $n, 'since' => $since, 'pair' => true];
+        }
+    }
+    if ($me === 'owner') {
+        foreach (array_keys($people) as $id) {
+            $id = (string)$id;
+            if (!isset($contacts[$id]) && ($n = account_name($id, $people)) !== '') {
+                $contacts[$id] = ['id' => $id, 'name' => $n, 'since' => 0, 'pair' => false];
+            }
+        }
+    }
+    $contacts = array_values($contacts);
+    $in = [];
+    $out = [];
+    foreach ($st['requests'] as $rid => $r) {
+        if (($r['to'] ?? '') === $me && ($n = account_name((string)$r['from'], $people)) !== '') {
+            $in[] = ['id' => (string)$r['from'], 'name' => $n, 't' => (int)$r['t']];
+        }
+        if (($r['from'] ?? '') === $me) {
+            $out[] = ['rid' => (string)$rid, 'name' => (string)$r['name'], 't' => (int)$r['t']];   // the name as typed: nothing to learn from it
+        }
+    }
+    usort($contacts, $byName);
+    usort($in, $byName);
+    usort($out, $byName);
+    return ['contacts' => $contacts, 'incoming' => $in, 'outgoing' => $out];
+}
+
+/** Both have room for one more contact. */
+function contacts_room_for(array $st, string $a, string $b): bool
+{
+    return count(contacts_of($a, $st)) < CONTACTS_MAX && count(contacts_of($b, $st)) < CONTACTS_MAX;
+}
+
+/**
+ * $me asks the account called $name to connect: ['state' => 'sent'] (also when no account has that name),
+ * ['state' => 'connected', 'id'] when they had asked $me already, or ['error' => 'name'|'self'|'already'|'full'].
+ * 'to' (internal): whom to tell about a new request ('' for none).
+ */
+function contact_request(string $me, string $name): array
+{
+    $name = clean_name($name);
+    if ($name === '') {
+        return ['error' => 'name'];
+    }
+    $to = account_by_name($name);
+    if ($to === $me) {
+        return ['error' => 'self'];
+    }
+    return contacts_update(function (array $st) use ($me, $to, $name) {
+        if ($to !== '' && isset($st['pairs'][contact_key($me, $to)])) {
+            return [$st, ['error' => 'already']];
+        }
+        foreach ($st['requests'] as $rid => $r) {
+            if ($to !== '' && $r['from'] === $to && $r['to'] === $me) {   // they asked first: both want it
+                if (!contacts_room_for($st, $me, $to)) {
+                    return [$st, ['error' => 'full']];
+                }
+                unset($st['requests'][$rid]);
+                $st['pairs'][contact_key($me, $to)] = ['t' => time()];
+                return [$st, ['state' => 'connected', 'id' => $to, 'to' => '']];
+            }
+        }
+        $mine = 0;
+        foreach ($st['requests'] as $r) {
+            if ($r['from'] !== $me) {
+                continue;
+            }
+            if (mb_strtolower((string)$r['name']) === mb_strtolower($name) || ($to !== '' && $r['to'] === $to)) {
+                return [$st, ['state' => 'sent', 'to' => '']];   // asked already: nothing new
+            }
+            $mine++;
+        }
+        if ($mine >= CONTACT_REQ_MAX || count(contacts_of($me, $st)) >= CONTACTS_MAX) {
+            return [$st, ['error' => 'full']];
+        }
+        $st['requests'][b64url(random_bytes(9))] = ['from' => $me, 'to' => $to, 'name' => $name, 't' => time()];
+        $tell = '';
+        if ($to !== '' && time() - (int)($st['nudged']["$me>$to"] ?? 0) >= 86400) {
+            $st['nudged']["$me>$to"] = time();   // its devices hear of it at most once a day
+            $tell = $to;
+        }
+        return [$st, ['state' => 'sent', 'to' => $tell]];
+    });
+}
+
+/** $me accepts the request from $from: ['state' => 'connected'] or ['error' => 'request'|'full']. */
+function contact_accept(string $me, string $from): array
+{
+    if (account_name($from) === '') {
+        return ['error' => 'request'];
+    }
+    return contacts_update(function (array $st) use ($me, $from) {
+        foreach ($st['requests'] as $rid => $r) {
+            if ($r['from'] === $from && $r['to'] === $me) {
+                if (!contacts_room_for($st, $me, $from)) {
+                    return [$st, ['error' => 'full']];
+                }
+                unset($st['requests'][$rid]);
+                $st['pairs'][contact_key($me, $from)] = ['t' => time()];
+                return [$st, ['state' => 'connected']];
+            }
+        }
+        return [$st, ['error' => 'request']];
+    });
+}
+
+/** Removes requests and pairs: decline (from $other to $me), cancel ($me's own request $rid), remove (the pair). */
+function contact_drop(string $me, string $op, string $other): void
+{
+    contacts_update(function (array $st) use ($me, $op, $other) {
+        foreach ($st['requests'] as $rid => $r) {
+            if (($op === 'decline' && $r['from'] === $other && $r['to'] === $me) || ($op === 'cancel' && (string)$rid === $other && $r['from'] === $me)) {
+                unset($st['requests'][$rid]);
+            }
+        }
+        if ($op === 'remove') {
+            unset($st['pairs'][contact_key($me, $other)]);
+        }
+        return [$st, null];
+    });
+}
+
+/** A revoked person: their pairs, requests and calls go. */
+function contacts_forget(string $id): void
+{
+    if (is_file(CONTACTS_FILE)) {
+        contacts_update(function (array $st) use ($id) {
+            foreach (array_keys($st['pairs']) as $k) {
+                if (in_array($id, explode('|', (string)$k), true)) {
+                    unset($st['pairs'][$k]);
+                }
+            }
+            foreach ($st['requests'] as $rid => $r) {
+                if ($r['from'] === $id || $r['to'] === $id) {
+                    unset($st['requests'][$rid]);
+                }
+            }
+            foreach (array_keys($st['nudged']) as $k) {
+                if (in_array($id, explode('>', (string)$k), true)) {
+                    unset($st['nudged'][$k]);
+                }
+            }
+            return [$st, null];
+        });
+    }
+    if (is_file(CALLS_FILE)) {
+        calls_update(function (array $st) use ($id) {
+            foreach ($st['calls'] as $cid => $c) {
+                if ($c['from'] === $id || $c['to'] === $id) {
+                    unset($st['calls'][$cid]);
+                }
+            }
+            unset($st['sent'][$id]);
+            return [$st, null];
+        });
+    }
+}
+
+/**
+ * The device login a join proof from join.php "listen" was made with: the first 16 hex of its hash ('' for any
+ * other proof, and for the owner's). Such a proof, and a subscription made with it, end with that login.
+ */
+function grant_login(array $g): string
+{
+    return preg_match('/^listen\.([0-9a-f]{16})$/', $g['i'], $m) === 1 ? $m[1] : '';
+}
+
+/** Is that device login of $person still there (not logged out, not ended by a new password, link or revoke)? */
+function login_alive(string $person, string $prefix, ?array $people = null): bool
+{
+    $p = ($people ?? people_load())[$person] ?? null;
+    if (!is_array($p) || !empty($p['revoked'])) {
+        return false;
+    }
+    foreach (array_keys((array)($p['logins'] ?? [])) as $h) {
+        if (strpos((string)$h, $prefix) === 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * The subscriptions of one account that want $flag ('calls' or 'joins'): [sid => sub]. One made with a login's
+ * listen proof is left out once that login has ended (logged out there, or elsewhere by a new password).
+ */
+function account_subs(string $id, string $flag): array
+{
+    $st = json_decode((string)@file_get_contents(SUBS_FILE), true);
+    $out = [];
+    $people = null;
+    foreach ((array)($st['subs'] ?? []) as $sid => $s) {
+        if ($id !== '' && is_array($s) && ($s['person'] ?? '') === $id && ($s[$flag] ?? true) !== false) {
+            if ((string)($s['login'] ?? '') !== '' && !login_alive($id, (string)$s['login'], $people = $people ?? people_load())) {
+                continue;
+            }
+            $out[(string)$sid] = $s;
+        }
+    }
+    return $out;
+}
+
+/** To each subscription the message $msgFor($sub) gives (null: none); drops those the services call gone. Returns how many went out. */
+function push_subs(array $subs, callable $msgFor, int $ttl): int
+{
+    $sent = 0;
+    $gone = [];
+    foreach ($subs as $sid => $s) {
+        $m = $msgFor($s);
+        if ($m === null) {
+            continue;
+        }
+        try {
+            $st = push_any($s, $m, $ttl);
+        } catch (Throwable $e) {
+            error_log('voice push: ' . $e->getMessage());
+            continue;
+        }
+        if ($st >= 200 && $st < 300) {
+            $sent++;
+        } elseif ($st === 404 || $st === 410) {
+            $gone[] = $sid;
+        }
+    }
+    if ($gone) {
+        json_update(SUBS_FILE, function (array $st) use ($gone) {
+            foreach ($gone as $sid) {
+                unset($st['subs'][$sid]);
+            }
+            return [$st, null];
+        });
+    }
+    return $sent;
+}
+
+/** One event for the Windows apps of account $to (wss-front.mjs sends it only to their streams). */
+function ring_event(string $to, string $type, array $data): void
+{
+    json_update(RING_FILE, function (array $f) use ($to, $type, $data) {
+        $n = (int)($f['n'] ?? 0) + 1;
+        $f['n'] = $n;
+        $f['events'] = array_slice(array_merge((array)($f['events'] ?? []), [['n' => $n, 't' => time(), 'to' => $to, 'type' => $type] + $data]), -50);
+        return [$f, null];
+    });
+}
+
+/** A new contact request reaches $to's devices: a note, and the event for the Windows apps. */
+function contact_nudge(string $from, string $to): void
+{
+    $name = account_name($from);
+    if ($name === '') {
+        return;
+    }
+    $msg = ['type' => 'contact', 'title' => $name . ' wants to add you as a contact', 'body' => '', 'tag' => 'voice-room-contact', 'url' => '/#contacts',
+        'data' => ['type' => 'contact', 'from' => $name]];
+    push_subs(account_subs($to, 'calls'), function () use ($msg) { return $msg; }, 86400);
+    ring_event($to, 'contact', ['from' => $name]);
+}
+
+function calls_clean(array $st): array
+{
+    $st['calls'] = is_array($st['calls'] ?? null) ? $st['calls'] : [];
+    $st['sent'] = is_array($st['sent'] ?? null) ? $st['sent'] : [];
+    return $st;
+}
+
+function calls_load(): array
+{
+    $st = json_decode((string)@file_get_contents(CALLS_FILE), true);
+    return calls_clean(is_array($st) ? $st : []);
+}
+
+/** Read-modify-write state/calls.json under one lock: $fn(state) returns [new state, result]. */
+function calls_update(callable $fn)
+{
+    return json_update(CALLS_FILE, function (array $st) use ($fn) {
+        [$st, $result] = $fn(calls_clean($st));
+        $st['calls'] = (object)$st['calls'];
+        $st['sent'] = (object)$st['sent'];
+        return [$st, $result];
+    });
+}
+
+/**
+ * Inside calls_update: rings past their time become missed, calls ended longer than CALL_KEEP ago go, ring
+ * counts older than an hour go. Returns the calls that just became missed: [id => call].
+ */
+function calls_expire(array &$st): array
+{
+    $now = time();
+    $missed = [];
+    foreach ($st['calls'] as $id => $c) {
+        if (in_array($c['state'], ['ringing', 'answering'], true) && $now > (int)$c['until']) {
+            $st['calls'][$id]['state'] = 'missed';
+            $st['calls'][$id]['end'] = $now;
+            $missed[(string)$id] = $st['calls'][$id];
+        } elseif ((int)($c['end'] ?? 0) > 0 && $now - (int)$c['end'] > CALL_KEEP) {
+            unset($st['calls'][$id]);
+        }
+    }
+    foreach ($st['sent'] as $who => $ts) {
+        $ts = array_values(array_filter((array)$ts, function ($t) use ($now) { return $now - (int)$t < 3600; }));
+        if ($ts) {
+            $st['sent'][$who] = $ts;
+        } else {
+            unset($st['sent'][$who]);
+        }
+    }
+    return $missed;
+}
+
+/** Times out rings (the cron every minute, and every call request), and tells the callees of the ones that just ended. */
+function calls_sweep(): void
+{
+    $st = calls_load();
+    $due = false;
+    foreach ($st['calls'] as $c) {   // a look without the lock first: usually nothing is due
+        $live = in_array($c['state'], ['ringing', 'answering'], true);
+        if (($live && time() > (int)$c['until']) || (!$live && time() - (int)($c['end'] ?? 0) > CALL_KEEP)) {
+            $due = true;
+        }
+    }
+    foreach ($st['sent'] as $ts) {
+        foreach ((array)$ts as $t) {
+            $due = $due || time() - (int)$t >= 3600;
+        }
+    }
+    if (!$due) {
+        return;
+    }
+    $missed = calls_update(function (array $st) {
+        $m = calls_expire($st);
+        return [$st, $m];
+    });
+    foreach ($missed as $id => $c) {
+        call_ended((string)$id, $c, 'missed');
+    }
+}
+
+/** What a call's notes say about its room: [name, e2ee]. */
+function call_room_info(string $roomId): array
+{
+    $r = room_get($roomId);
+    return $r === null ? ['', false] : [(string)$r['name'], !empty($r['e2ee'])];
+}
+
+/** A call rings: on the callee's phones and browsers (push), and on their Windows apps (the stream). Returns [pushes sent, devices]. */
+function call_ring_send(string $id, array $c, string $fromName): array
+{
+    [$room, $e2ee] = call_room_info((string)$c['room']);
+    $fields = ['call' => $id, 'from' => $fromName, 'room' => $room, 'room_id' => (string)$c['room'], 'e2ee' => $e2ee, 'until' => (int)$c['until']];
+    $title = $fromName . ' is calling you';
+    $tag = 'voice-room-call-' . $id;
+    $subs = account_subs((string)$c['to'], 'calls');
+    $sent = push_subs($subs, function (array $s) use ($fields, $title, $tag, $room, $id) {
+        if (!empty($s['fcm']) && in_array('call', (array)($s['caps'] ?? []), true)) {   // the app draws its own ring screen
+            return ['title' => $title, 'body' => $room, 'tag' => $tag, 'data_only' => true, 'data' => ['type' => 'call'] + $fields];
+        }
+        // a browser (sw.js), or an older app: a note like a join note, which opens the call
+        return ['type' => 'call', 'title' => $title, 'body' => $room, 'tag' => $tag, 'url' => '/#call=' . $id] + $fields;
+    }, CALL_RING);
+    ring_event((string)$c['to'], 'call', $fields);
+    return [$sent, count($subs)];
+}
+
+/**
+ * A call is over ($why: answered, declined, missed, cancelled): its ring stops on the callee's devices, and a
+ * missed or hung-up one leaves "Missed call from <name>". Browsers and older apps get nothing for answered or
+ * declined (each push there shows a note); the page drops a stale ring by itself.
+ */
+function call_ended(string $id, array $c, string $why, string $logAs = ''): void
+{
+    $name = account_name((string)$c['from']);
+    [$room] = call_room_info((string)$c['room']);
+    $missed = $why === 'missed' || $why === 'cancelled';
+    $title = 'Missed call from ' . ($name !== '' ? $name : 'someone');
+    $tag = 'voice-room-call-' . $id;
+    push_subs(account_subs((string)$c['to'], 'calls'), function (array $s) use ($id, $why, $missed, $title, $tag, $room) {
+        if (!empty($s['fcm']) && in_array('call', (array)($s['caps'] ?? []), true)) {
+            return ['title' => $missed ? $title : '', 'body' => $missed ? $room : '', 'tag' => $tag, 'data_only' => true,
+                'data' => ['type' => 'call_end', 'call' => $id, 'why' => $why]];
+        }
+        return $missed ? ['type' => 'call_end', 'call' => $id, 'why' => $why, 'title' => $title, 'body' => $room, 'tag' => $tag, 'url' => '/', 'quiet' => true] : null;
+    }, 3600);
+    ring_event((string)$c['to'], 'call_end', ['call' => $id, 'why' => $why]);
+    join_log('CALL ' . ($logAs !== '' ? $logAs : $why) . ' call=' . substr($id, 0, 8) . ' from=' . $c['from'] . ' to=' . $c['to'] . ' room=' . $c['room']);
+}
+
+/**
+ * $from rings $to (account ids) into $room, where LiveKit lists $from right now ($people: who is in it).
+ * Returns [http status, reply] for join.php (CALLS.md "call ring").
+ */
+function call_ring(string $from, array $room, array $people, array $to, string $ip): array
+{
+    $fromName = account_name($from);
+    $here = array_values(array_filter(array_column($people, 'person')));
+    $st = contacts_load();
+    $out = [];
+    $want = [];
+    foreach (array_unique(array_filter($to, 'is_string')) as $id) {
+        if ($id === $from || !account_id_valid($id)) {
+            continue;
+        }
+        $name = account_name($id);
+        if (!contact_may_call($from, $id, $st)) {
+            $out[] = ['id' => null, 'to' => $id, 'name' => '', 'state' => 'not_contact'];
+        } elseif (in_array($id, $here, true)) {
+            $out[] = ['id' => null, 'to' => $id, 'name' => $name, 'state' => 'here'];
+        } else {
+            $want[$id] = $name;
+        }
+    }
+    $now = time();
+    $r = calls_update(function (array $st) use ($from, $room, $want, $now) {
+        $missed = calls_expire($st);
+        $calls = [];
+        $new = [];
+        $stopped = [];
+        foreach ($want as $id => $name) {
+            foreach ($st['calls'] as $cid => $c) {
+                if ($c['from'] === $from && $c['to'] === $id && in_array($c['state'], ['ringing', 'answering'], true)) {
+                    if ($c['room'] === $room['id']) {
+                        $calls[$id] = (string)$cid;   // it rings already: the same call
+                        continue 2;
+                    }
+                    $st['calls'][$cid]['state'] = 'cancelled';   // still ringing into the room the caller left
+                    $st['calls'][$cid]['end'] = $now;
+                    $stopped[(string)$cid] = $st['calls'][$cid];
+                }
+            }
+            $new[] = $id;
+        }
+        $sent = (array)($st['sent'][$from] ?? []);
+        if (count($sent) + count($new) > CALLS_PER_HOUR) {
+            return [$st, ['error' => true, 'missed' => $missed, 'stopped' => $stopped]];
+        }
+        foreach ($new as $id) {
+            $cid = b64url(random_bytes(12));
+            $st['calls'][$cid] = ['from' => $from, 'to' => $id, 'room' => $room['id'], 't' => $now, 'until' => $now + CALL_RING, 'state' => 'ringing', 'end' => 0];
+            $calls[$id] = $cid;
+            $sent[] = $now;
+        }
+        $st['sent'][$from] = $sent;
+        return [$st, ['calls' => $calls, 'new' => $new, 'missed' => $missed, 'stopped' => $stopped, 'st' => $st['calls']]];
+    });
+    foreach ($r['missed'] as $cid => $c) {
+        call_ended((string)$cid, $c, 'missed');
+    }
+    foreach ($r['stopped'] as $cid => $c) {
+        call_ended((string)$cid, $c, 'cancelled');
+    }
+    if (!empty($r['error'])) {
+        join_log("CALL refused from=$from room={$room['id']} ip=$ip: more than " . CALLS_PER_HOUR . ' rings in an hour');
+        return [429, ['error' => 'too_many_calls']];
+    }
+    foreach ($r['calls'] as $id => $cid) {
+        $out[] = ['id' => $cid, 'to' => $id, 'name' => $want[$id], 'state' => 'ringing'];
+        if (in_array($id, $r['new'], true)) {   // a new ring (one already ringing is just reported)
+            [$sent, $n] = call_ring_send($cid, $r['st'][$cid], $fromName);
+            join_log('CALL ring call=' . substr($cid, 0, 8) . " from=$from to=$id room={$room['id']} ip=$ip pushes=$sent/$n");
+        }
+    }
+    return [200, ['until' => $now + CALL_RING, 'calls' => $out]];
+}
+
+/**
+ * Moves call $cid to $state, if it belongs to $me on $side ('from' caller, 'to' callee) and is in one of $states
+ * now. Returns [the call as it was (null: not moved), its state now]; times out other calls on the way.
+ */
+function call_move(string $cid, string $me, string $side, array $states, string $state, int $until = 0): array
+{
+    [$was, $now, $missed] = calls_update(function (array $st) use ($cid, $me, $side, $states, $state, $until) {
+        $missed = calls_expire($st);
+        $c = $st['calls'][$cid] ?? null;
+        if (!is_array($c) || ($c[$side] ?? '') !== $me) {
+            return [$st, [null, 'gone', $missed]];
+        }
+        if (!in_array($c['state'], $states, true)) {
+            return [$st, [null, (string)$c['state'], $missed]];
+        }
+        $st['calls'][$cid]['state'] = $state;
+        if ($until > 0) {
+            $st['calls'][$cid]['until'] = $until;
+        }
+        if (in_array($state, ['answered', 'declined', 'cancelled'], true)) {
+            $st['calls'][$cid]['end'] = time();
+        }
+        return [$st, [$c, $state, $missed]];
+    });
+    foreach ($missed as $id => $c) {
+        call_ended((string)$id, $c, 'missed');
+    }
+    return [$was, $now];
+}
+
+/** The caller's view of their calls: [{id, state}] (the callee's id stays out: the caller knows it). */
+function call_states(string $me, array $ids): array
+{
+    calls_sweep();
+    $st = calls_load();
+    $out = [];
+    foreach (array_slice(array_filter($ids, 'is_string'), 0, 50) as $id) {
+        $c = $st['calls'][$id] ?? null;
+        $out[] = ['id' => $id, 'state' => is_array($c) && $c['from'] === $me ? (string)$c['state'] : 'gone'];
+    }
+    return $out;
+}
+
+/** The calls ringing for $me now: [{id, from, name, room_id, room, e2ee, until, state}]. */
+function calls_incoming(string $me): array
+{
+    calls_sweep();
+    $out = [];
+    foreach (calls_load()['calls'] as $id => $c) {
+        if ($c['to'] === $me && in_array($c['state'], ['ringing', 'answering'], true) && time() <= (int)$c['until']) {
+            [$room, $e2ee] = call_room_info((string)$c['room']);
+            $out[] = ['id' => (string)$id, 'from' => (string)$c['from'], 'name' => account_name((string)$c['from']), 'room_id' => (string)$c['room'],
+                'room' => $room, 'e2ee' => $e2ee, 'until' => (int)$c['until'], 'state' => (string)$c['state']];
+        }
+    }
+    return $out;
 }
 
 /** Server-side token for RoomService calls about one LiveKit room (roomCreate: DeleteRoom needs it). */
