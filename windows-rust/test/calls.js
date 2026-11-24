@@ -271,6 +271,23 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
     apps.push(annaApp);
     check('picture: call picker', (await annaApp.done()) && png('picker.png'));
 
+    // 8 open contact requests: a number on the account name (0.6.3, the owner: «also make a info number showing
+    // on account name if there is a contact request»). Cara's request from the start is still open; then Dan asks
+    // through the join stream, and the number follows at once (not with the session's next 10 s round).
+    ben = app('ben-badge', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_SHOT: path.join(OUT, 'badge.png'), VOICEROOM_SHOT_AT: '14' });
+    apps.push(ben);
+    const contactLines = () => ben.text().split('\n').filter((l) => /contact/.test(l)).join(' | ');
+    check('the name counts Cara\'s open request', await ben.waitLog(/contacts: 1 request waiting/), contactLines());
+    check('its stream is open for the next one', await ben.waitLog(/join stream open/));
+    const dkey = /#k=([A-Za-z0-9_-]+)/.exec(execFileSync('php', [path.join(V, 'admin.php'), 'person', 'add', 'Dan'], { encoding: 'utf8' }))[1];
+    A.dan = { login: (await post({ setup: dkey, newpw: 'danpw', name: 'Dan' })).j.login };
+    const asked = Date.now();
+    await as('dan', { contacts: 'add', name: 'Ben' });
+    const two = await ben.waitLog(/contacts: 2 requests waiting/, 9000);
+    const took = Date.now() - asked;
+    check(`Dan asks too: the number is 2 at once (${took} ms after his request)`, two && took < 5000, contactLines());
+    check('picture: the number on the name', (await ben.done()) && png('badge.png'));
+
     }
     check('no app stopped unexpectedly', !apps.some((a) => /panicked|stopped unexpectedly/.test(a.text())));
   } catch (e) {

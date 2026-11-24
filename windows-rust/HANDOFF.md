@@ -19,6 +19,17 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.3 (2026-11-24, PUBLISHED 22:13 on the owner's «publish 0.6.3 when green»; EXE sha256
+>   a14ff66cd0a61d51…f35c3, 41481216 bytes; zip Bridge/from-sygnif/voiceroom-0.6.3-windows-x64.zip; gate: unit
+>   33+33, rusttest 28 (one first run failed check 5 at block 11 while the pp34 emulator took ~700 % CPU; the rerun
+>   at load < 6 passed), leak clean, calls 37 + 10 with this EXE under Wine).** The number of open contact
+>   requests on the account pill (owner, via the owner seat: «also make a info number showing on account name if
+>   there is a contact request»): `widgets::badge_text` (nothing at 0, "9+" above 9) drawn by
+>   `widgets::account_pill` as a seal bubble with the page's soft ring after the name, the same look Bird uses on
+>   the page and in Android 2.18.3. A contact event from the join stream marks the book stale and `topbar` asks
+>   for it at once (`book_asked`), not with the session's next 10 s round; `load_book` logs "contacts: N
+>   request(s) waiting" when the count changes. Not in a room (the pill isn't shown there). Bench: test/calls.js
+>   part 8 (Cara's open request = 1, Dan asks: 2 within 202 ms, picture badge.png).
 > - **0.6.2 (2026-11-24, PUBLISHED 21:08 on the Infomaniak VPS on the owner's «Yes, publish» (he had told the owner
 >   seat «ja publizieren»); EXE sha256 2647705daa5a9282…b40e2, 41483264 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.2-windows-x64.zip; gate: unit 32+32, rusttest 28, leak clean, calls 33 + 10

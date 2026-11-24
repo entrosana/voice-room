@@ -101,6 +101,8 @@ pub struct App {
     card: Card,
     focus: bool,
     menu_open: bool,
+    /// The stale address book was asked for again (once per stale spell; see `topbar`).
+    book_asked: bool,
     /// What the window itself has to say in the open card (a field left empty, two passwords that
     /// differ); else the room thread's message shows.
     local_msg: Option<(String, bool)>,
@@ -188,6 +190,7 @@ impl App {
             card: Card::Join,
             focus: false,
             menu_open: false,
+            book_asked: false,
             local_msg: None,
             login_name: String::new(),
             login_pw: String::new(),
@@ -666,7 +669,7 @@ impl App {
         let owner = st.login.as_ref().map(|l| l.owner).unwrap_or(false);
         if self.card == Card::Owner {
             // the page's "Back to the room" pill
-            if widgets::account_pill(ui, p, s, "Back to the room", false, ui.ctx().screen_rect().width() * 0.6).clicked() {
+            if widgets::account_pill(ui, p, s, "Back to the room", false, 0, ui.ctx().screen_rect().width() * 0.6).clicked() {
                 self.open(Card::Join);
             }
             return;
@@ -677,7 +680,16 @@ impl App {
             None if self.card == Card::Join => "Individual login".to_string(),
             None => "General login".to_string(),
         };
-        let resp = widgets::account_pill(ui, p, s, &label, logged, ui.ctx().screen_rect().width() * 0.46);
+        // open contact requests: a number on the name (0.6.3). A request that came in through the join stream
+        // marks the book stale; it is read again at once, not with the next 10 s round
+        if logged && st.book_stale && !self.book_asked {
+            self.book_asked = true;
+            self.send(Cmd::BookLoad);
+        } else if !st.book_stale {
+            self.book_asked = false;
+        }
+        let asked = if logged && st.book_loaded { st.book.incoming.len() } else { 0 };
+        let resp = widgets::account_pill(ui, p, s, &label, logged, asked, ui.ctx().screen_rect().width() * 0.46);
         if resp.clicked() {
             if logged {
                 self.menu_open = !self.menu_open;

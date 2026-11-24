@@ -712,10 +712,20 @@ async fn load_book(site: &api::Site, st: &Shared) {
     let Some(asker) = account_of(st) else { return };
     match site.book(&asker).await {
         Ok(b) => set(st, |s| {
+            let before = if s.book_loaded { Some(s.book.incoming.len()) } else { None };
             s.book = b;
             s.book_loaded = true;
             s.book_stale = false;
             s.busy = false;
+            // the number on the account name (0.6.3) follows this count
+            let n = s.book.incoming.len();
+            if before != Some(n) {
+                log::info!("contacts: {}", match n {
+                    0 => "no request waiting".to_string(),
+                    1 => "1 request waiting".to_string(),
+                    _ => format!("{n} requests waiting"),
+                });
+            }
         }),
         Err(e) if e.downcast_ref::<api::JoinRefused>().map(|r| r.status == 401).unwrap_or(false) => logged_out(site, st),
         Err(_) => card(st, NETWORK, true),
