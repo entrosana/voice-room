@@ -30,3 +30,6 @@
 /android/app/.cxx/
 /android/local.properties
 node_modules/
+
+# The Rust client's folder on main is the shared build dir of ~/vr-native-050 (native-rust branch). Drop this line when native-rust is merged.
+/windows-rust/
