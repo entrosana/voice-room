@@ -35,6 +35,11 @@
 >    owner's word, draft pull request 4 against `main`): the loudspeaker list and the keys M
 >    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (34 checks). Not live.
 >    Until it is, the app has a loudspeaker row and keys the live page does not have.
+>    The same branch carries the **Android app's keys** (the owner, then: «Also for the android version»): M and
+>    the space bar with a keyboard attached (`android/.../MicKeys.kt`, `MainActivity`, `VoiceService`).
+>    **Not built**: the cloud session cannot fetch the Android tools. Its 11 unit tests run on a plain JVM
+>    and the activity's new block was compiled against Android's own classes; the first real build is
+>    e14's, and no version number is set. The other four needed nothing on Android (pull request 4 says why).
 >
 > **Networks that block the room's ports** (work and school Wi-Fi that lets only 443 out): no app can get
 > through to the Metanet server from there, it has no port 443 to offer (`README.md` on `main`, "Limits").
