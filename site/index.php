@@ -231,6 +231,11 @@ $dl = function (string $file, string $label, string $ver): string {
           <label for="micSel" class="qlabel">Your microphone</label>
           <select id="micSel" class="picker"></select>
         </div>
+        <!-- where you hear the others, while in the room (owner, 2026-11-24; app.js renderOuts) -->
+        <div id="outRow" class="quality mic" hidden>
+          <label for="outSel" class="qlabel">Your loudspeaker</label>
+          <select id="outSel" class="picker"></select>
+        </div>
         <div class="quality">
           <span id="qLabel" class="qlabel">Your mic quality</span>
           <div class="seg" role="radiogroup" aria-labelledby="qLabel">
@@ -259,7 +264,7 @@ $dl = function (string $file, string $label, string $ver): string {
     </details>
     <ul id="people" class="people"></ul>
     <div class="controls">
-      <button id="muteBtn" type="button" class="ctl" aria-pressed="false">
+      <button id="muteBtn" type="button" class="ctl" aria-pressed="false" aria-keyshortcuts="M" title="M mutes and unmutes. Muted, hold the space bar to talk.">
         <svg class="ico-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-2.07A7 7 0 0 0 19 12h-2Z"/></svg>
         <svg class="ico-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12h-2c0 .74-.16 1.43-.43 2.06l1.47 1.47A6.9 6.9 0 0 0 19 12Zm-4 .17V6a3 3 0 0 0-5.94-.6L15 11.17v1ZM4.27 3 3 4.27l6 6V12a3 3 0 0 0 4.52 2.59l1.48 1.48A5 5 0 0 1 7 12H5a7 7 0 0 0 6 6.93V21h2v-2.07a6.9 6.9 0 0 0 3.47-1.4L19.73 21 21 19.73 4.27 3Z"/></svg>
         <span id="muteLbl">Mute</span>

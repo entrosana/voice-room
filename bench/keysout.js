@@ -1,0 +1,119 @@
+// The loudspeaker list and the keys (2026-11-24) on the bench, never the live room. Two browsers in the main
+// room: Tom talks, Lena is the one looked at.
+//   keys: M mutes and unmutes; muted, the space bar talks while it is held, and a short tap ends muted;
+//         not with Ctrl held, not while a button has the keyboard, and a window that loses the keyboard ends it
+//   loudspeaker: the list shows the browser's loudspeakers; the one picked carries every voice (each audio
+//         element's sinkId) and is remembered for the next join; "Default" is the system's own again
+// TALK, SILENT: recordings for the two fake microphones (48 kHz mono wav), or NB: the folder with
+// speechnoise.wav and silence.wav as the other tests here take it.
+//   NODE_PATH=~/browser-harness/node_modules TALK=speech.wav SILENT=silence.wav node bench/keysout.js
+const { chromium } = require('playwright');
+const SITE = 'http://localhost:8790/', NB = process.env.NB;
+const TALK = process.env.TALK || `${NB}/speechnoise.wav`, SILENT = process.env.SILENT || `${NB}/silence.wav`;
+let fails = 0;
+const check = (l, c, x = '') => { if (!c) fails++; console.log(`${c ? 'PASS' : 'FAIL'} ${l}${x ? '  ' + x : ''}`); };
+const RUN = Array.from({ length: 3 }, () => 'abcdefghjkmnpqrstuvwxyz'[Math.floor(Math.random() * 23)]).join('');
+const inRoom = (p) => p.waitForFunction(() => !document.getElementById('room').hidden && document.getElementById('status').textContent === 'Connected', null, { timeout: 20000 });
+async function person(file, name) {
+  const b = await chromium.launch({ args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required', `--use-file-for-fake-audio-capture=${file}`] });
+  const p = await (await b.newContext({ permissions: ['microphone'], viewport: { width: 454, height: 900 } })).newPage();
+  const errs = []; p.on('pageerror', (e) => errs.push(e.message));
+  await p.goto(SITE);
+  await p.waitForSelector('#roomRow:not([hidden])');
+  await p.fill('#name', name + RUN); await p.fill('#password', 'mainpass'); await p.click('#joinBtn');
+  await inRoom(p);
+  return { b, p, errs };
+}
+const muted = (p) => p.$eval('#muteBtn', (e) => e.getAttribute('aria-pressed') === 'true');
+const settle = (p, want) => p.waitForFunction((w) => (document.getElementById('muteBtn').getAttribute('aria-pressed') === 'true') === w, want, { timeout: 4000 }).then(() => true, () => false);
+const outs = (p) => p.evaluate(() => {
+  const sel = document.getElementById('outSel');
+  return { shown: !document.getElementById('outRow').hidden && document.getElementById('opts').open && document.getElementById('outRow').offsetHeight > 0,
+    names: Array.from(sel.options, (o) => o.textContent), ids: Array.from(sel.options, (o) => o.value), picked: sel.value,
+    sinks: Array.from(document.querySelectorAll('#audio audio'), (a) => a.sinkId), stored: localStorage.getItem('voice.out'),
+    msg: document.getElementById('roomMsg').textContent };
+});
+(async () => {
+  const tom = await person(TALK, 'Tom'), me = await person(SILENT, 'Lena');
+  const p = me.p;
+  try {
+    // ---- keys
+    await p.click('h1');   // the keyboard is with the page, not with a button
+    check('in the room the microphone comes on', await settle(p, false));
+    await p.keyboard.press('m');
+    check('M mutes', await settle(p, true));
+    await p.keyboard.press('m');
+    check('M again unmutes', await settle(p, false));
+    await p.keyboard.press('Control+m'); await p.waitForTimeout(400);
+    check('Ctrl+M is not ours: still on', !(await muted(p)));
+    await p.keyboard.down('Space'); await p.waitForTimeout(400); await p.keyboard.up('Space'); await p.waitForTimeout(300);
+    check('the space bar while the microphone is on changes nothing', !(await muted(p)));
+    await p.keyboard.press('M'); await settle(p, true);
+    await p.keyboard.down('Space');
+    check('muted, holding the space bar talks', await settle(p, false));
+    for (let i = 0; i < 5; i++) await p.keyboard.down('Space');   // the key repeats while held
+    await p.waitForTimeout(300);
+    check('and stays on while it is held', !(await muted(p)));
+    await p.keyboard.up('Space');
+    check('letting go mutes again', await settle(p, true));
+    await p.keyboard.down('Space'); await p.keyboard.up('Space');   // a short tap: the release comes before the microphone is open
+    await p.waitForTimeout(1200);
+    check('a short tap ends muted', await muted(p));
+    await p.keyboard.down('Space'); await settle(p, false);
+    await p.evaluate(() => window.dispatchEvent(new Event('blur')));
+    check('the window loses the keyboard while the bar is held: muted', await settle(p, true));
+    await p.keyboard.up('Space'); await p.waitForTimeout(300);
+    check('the late release changes nothing', await muted(p));
+    await p.focus('#leaveBtn'); await p.keyboard.press('m'); await p.waitForTimeout(400);
+    check('M while a button has the keyboard is the button\'s: still muted, still in the room', await muted(p) && !(await p.$eval('#room', (e) => e.hidden)));
+    await p.focus('#muteBtn'); await p.keyboard.press('Space');
+    check('the space bar on the Mute button presses the button, once: on', await settle(p, false) && await p.waitForTimeout(500).then(() => muted(p)).then((m) => !m));
+    const scrolled = await p.evaluate(() => window.scrollY);
+    await p.click('h1'); await p.keyboard.press('m'); await settle(p, true);
+    await p.keyboard.down('Space'); await p.waitForTimeout(300); await p.keyboard.up('Space'); await settle(p, true);
+    check('a held space bar does not scroll the page', (await p.evaluate(() => window.scrollY)) === scrolled);
+    check('the Mute button says its keys', /M mutes and unmutes/.test(await p.$eval('#muteBtn', (e) => e.title)) && (await p.$eval('#muteBtn', (e) => e.getAttribute('aria-keyshortcuts'))) === 'M');
+
+    // ---- loudspeaker
+    await p.click('#opts > summary'); await p.waitForTimeout(700);
+    let o = await outs(p);
+    check('Options: the loudspeaker list is there, under the microphone, with the browser\'s loudspeakers', o.shown && o.names.length === 3 && o.picked === 'default'
+      && await p.evaluate(() => !!(document.getElementById('micRow').compareDocumentPosition(document.getElementById('outRow')) & Node.DOCUMENT_POSITION_FOLLOWING)), JSON.stringify(o.names));
+    // (visitors of a run just before may still be listed for some seconds: every voice counts, however many)
+    check('Tom is heard on the system\'s loudspeaker', o.sinks.length >= 1 && o.sinks.every((s) => s === '' || s === 'default'), JSON.stringify(o.sinks));
+    const second = o.ids[2];
+    await p.selectOption('#outSel', second); await p.waitForTimeout(700);
+    o = await outs(p);
+    check('picked: Tom\'s voice goes to that loudspeaker, and it is remembered', o.picked === second && o.sinks.length >= 1 && o.sinks.every((s) => s === second) && o.stored === second && o.msg === '', JSON.stringify(o));
+    // louder than 50 %: the voice goes through the page's own sound engine, which must play there too
+    await p.$eval('#volRange', (e) => { e.value = '80'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    await p.waitForTimeout(300);
+    const boosted = await p.evaluate(() => Array.from(document.querySelectorAll('#audio audio'), (a) => a.muted));
+    check('at 80 % the voice plays through the page\'s sound engine (its element is silent), as before', boosted.length >= 1 && boosted.every((m) => m === true), JSON.stringify(boosted));
+    await p.$eval('#volRange', (e) => { e.value = '50'; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); });
+    // a second voice joins later: it starts on the chosen loudspeaker
+    const voices = o.sinks.length;
+    const ann = await person(TALK, 'Ann'); await p.waitForTimeout(1500);
+    o = await outs(p);
+    check('someone who joins later is heard there too', o.sinks.length === voices + 1 && o.sinks.every((s) => s === second), JSON.stringify(o.sinks));
+    await ann.b.close();
+    // leave and come back
+    await p.click('#leaveBtn'); await p.waitForSelector('#join:not([hidden])');
+    await p.fill('#password', 'mainpass'); await p.click('#joinBtn'); await inRoom(p); await p.waitForTimeout(1500);
+    o = await outs(p);
+    check('after leaving and joining again it is the same loudspeaker', o.picked === second && o.sinks.length >= 1 && o.sinks.every((s) => s === second), JSON.stringify(o));
+    await p.selectOption('#outSel', 'default'); await p.waitForTimeout(700);
+    o = await outs(p);
+    check('"Default" is the system\'s own again, and nothing is remembered', o.picked === 'default' && o.sinks.every((s) => s === '' || s === 'default') && !o.stored, JSON.stringify(o));
+    // a loudspeaker that is remembered but gone: the join does not stumble
+    await p.evaluate(() => localStorage.setItem('voice.out', 'no-such-device'));
+    await p.click('#leaveBtn'); await p.waitForSelector('#join:not([hidden])');
+    await p.fill('#password', 'mainpass'); await p.click('#joinBtn'); await inRoom(p); await p.waitForTimeout(1200);
+    o = await outs(p);
+    check('a remembered loudspeaker that is not there: the system\'s own, no message', o.picked === 'default' && o.msg === '' && o.sinks.every((s) => s === '' || s === 'default'), JSON.stringify([o.picked, o.msg, o.sinks, o.stored]));
+    check('no page errors', me.errs.length === 0 && tom.errs.length === 0, [...me.errs, ...tom.errs].join(' | '));
+  } catch (e) { fails++; console.log('ERROR', e.message.split('\n')[0]); }
+  await tom.b.close(); await me.b.close();
+  console.log(fails ? `${fails} FAILED` : 'ALL PASS');
+  process.exit(fails ? 1 : 0);
+})();
