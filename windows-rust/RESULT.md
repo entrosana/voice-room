@@ -387,10 +387,11 @@ within 0.010); `test/rusttest.js` 28 of 28.
 wrote this (the EXE came from the page, so its log lies beside it on his PC), so which of the three it was on
 his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of 0.5.1 is e14's to build.
 
-## 0.6.1 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
+## 0.6.2 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
 
 (Written and measured as 0.5.6, on top of 0.5.5. Meanwhile 0.6.0, contacts and calls, was published from
-e14; merged with it, this is 0.6.1. The numbers below are 0.5.6's; the bench tests were run again after the
+e14 and is merged in. The number 0.6.2 is a stand-in: e14 is building a 0.6.1 of its own, and whoever
+publishes this gives it the next free number. The numbers below are 0.5.6's; the bench tests were run again after the
 merge, and so was the calls' own test, `test/calls.js`: 23 of 23 with the Linux build. `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
@@ -448,7 +449,7 @@ join.php allows RED but the room is encrypted (`engine.rs` `loss_floor`; the cha
 media server to a browser that listens; 30 s of speech each; "made up" is the share of the sound the
 listener had to invent):
 
-| Lost on the way | Encrypted room, before | Encrypted room, 0.6.1 | For comparison: plain room with RED |
+| Lost on the way | Encrypted room, before | Encrypted room, 0.6.2 | For comparison: plain room with RED |
 |---|---|---|---|
 | 5 % | 4.5 % made up | 0.5 % | |
 | 10 % | 9.9 % | 2.2 % | 0.9 % |

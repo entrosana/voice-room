@@ -1,15 +1,20 @@
-# Voice Room native (Rust): handoff, 2026-11-24 (0.6.1 from a cloud session, on top of e14's 0.6.0)
+# Voice Room native (Rust): handoff, 2026-11-24 (0.6.2 from a cloud session, on top of e14's 0.6.0)
 
-> **Newest (cloud session, 2026-11-24): 0.6.1**, on the session's branch `sygnif-agent/loving-cannon-jp5qxu`
+> **Newest (cloud session, 2026-11-24): 0.6.2**, on the session's branch `sygnif-agent/loving-cannon-jp5qxu`
 > with a draft pull request against `native-rust`. The owner, asked what the apps still lack: «Do loudspeaker
 > choice, loss protection, network restrictions, updates for native, keyboard shortcuts push to talk. Only
-> this nothing else». What each became and how it was measured: `RESULT.md`, "0.6.1". **All of it is proven
+> this nothing else». What each became and how it was measured: `RESULT.md`, "0.6.2". **All of it is proven
 > on the bench only.** The Windows-only parts (the icon's new menu entries, the keys for every window, the
 > updater's wait and swap) are type-checked for Windows (`test/wincheck.sh`, needs only
 > `rustup target add x86_64-pc-windows-msvc`) and have never run.
 >
-> **It was written as 0.5.6 on top of 0.5.5.** Meanwhile e14 published 0.6.0, contacts and calls (the entry
-> "0.6.0" below), on `native-rust`; that is merged in here, and the two together are 0.6.1. What the merge
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Meanwhile e14 published 0.6.0, contacts and
+> calls (the entry "0.6.0" below), on `native-rust`; that is merged in here. For two hours this branch called
+> itself 0.6.1, until the e14 session's transcript showed that it is building another 0.6.1 of its own (the
+> ring in a room, the calls switch moved), not pushed when this was written. One number is one build (the
+> owner's rule), so this branch says 0.6.2 now. **The number is not this branch's to fix: whoever builds and
+> publishes it on e14 gives it the next free one**, and when e14's 0.6.1 reaches `native-rust` it has to be
+> merged in here first (it will conflict again: the version, and most likely `session.rs` and `ui.rs`). What the merge
 > touched of the calls: both ways into a room (the join card and an answered call) let a download of an
 > update go first; the icon has two kinds of notes now (`Tray::note` for a call, `Tray::word` for what
 > "Check for updates" found). After the merge, in the cloud session: it builds, `cargo test` 40 + 7, the
@@ -18,14 +23,14 @@
 > serves the page's branch (`main` plus the loudspeaker list and the keys). For it the bench's media server
 > runs on the machine's own address (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the
 > address also goes into `NO_PROXY`): the test's browser has no microphone and then never reaches 127.0.0.1.
-> Still e14's before 0.6.1 is published: the same test with the EXE under Wine, as for 0.6.0.
+> Still e14's before 0.6.2 is published: the same test with the EXE under Wine, as for 0.6.0.
 >
 > **For e14, in this order:**
 > 1. **Build it.** Two things are new to the Windows compiler: C++ in `vendor/webrtc-sys/src/voiceroom_hooks.cpp`
 >    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
 >    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
 >    to the cloud session or is fixed there; nothing else in the build changed.
-> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it 0.6.1
+> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it 0.6.2
 >    works as every version before (no updates from inside, the log says so in its first lines).
 > 3. **The checks as for 0.6.0** (unit tests, `rusttest.js`, `leakscan.js` and `test/calls.js`, with the EXE
 >    under Wine where 0.6.0 had them).
@@ -310,7 +315,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 
 ## Also open, and what the owner queued (2026-11-23)
 
-1. **Updates from inside the apps** (the Rust app's are built in 0.6.1 and wait for a key, see the top of this
+1. **Updates from inside the apps** (the Rust app's are built in 0.6.2 and wait for a key, see the top of this
    file; Android as below): his raw plan, refined, is `UPDATES.md` at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
    update, because Play Protect blocked 2.15, which installed it itself; the raw plan's "one tap" needs that
    permission back, so the plan sets the two ways side by side and recommends the order (stay, register with
@@ -339,7 +344,7 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 7. A microphone unplugged in the middle of a call: the app does not move to another by itself as a browser
    does (the microphone list in Options is current; LiveKit's Rust layer offers no way to pick "the system's
    default" again, so this needs one more hook in `vendor/webrtc-sys`). A chosen loudspeaker that is unplugged
-   does give way to the system's own since 0.6.1.
+   does give way to the system's own since 0.6.2.
 8. The app's log (`voiceroom-native-log.txt`) is added to at every start and has no upper limit: small, but
    worth a limit before many people have the app (with the updater's version).
 9. Users of today's Windows app do not see the new link inside that app: it replaces the page's "Get the
