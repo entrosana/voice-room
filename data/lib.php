@@ -1,14 +1,14 @@
 <?php
 /**
- * Voice room on Metanet (voice.entrosana.com): shared code for the web pages
+ * Voice room on the Infomaniak VPS (voice.entrosana.com; Metanet until 2026-11-24): shared code for the web pages
  * (join.php, switch.php: PHP 8.5 FPM) and the owner CLI (admin.php, chroot
  * php 7.4). Keep it 7.4-compatible.
  *
  * Lives outside the webroot in ~/voice-data/. Next to it, all chmod 600:
  *   config.php      room, origin (+ legacy Metanet keys), written by `voice-room init`
- *   backends.php    both media servers: metanet (self-hosted SFU) and cloud
+ *   backends.php    both media servers: infomaniak (the own SFU on the VPS) and cloud
  *                   (LiveKit Cloud), each ws_url/twirp/api_key/api_secret/red
- *   backend         one word: which of them new joins use (default metanet)
+ *   backend         one word: which of them new joins use (default infomaniak; the old word metanet reads as infomaniak)
  *   password.hash   bcrypt of the room password (`voice-room passwd`)
  *   owner.hash      bcrypt of the owner password for /switch (`voice-room ownerpw`)
  *   owner.secret    HMAC key for the owner's sign-in cookie
@@ -17,24 +17,34 @@
 declare(strict_types=1);
 
 const VOICE_DATA = __DIR__;
-const VOICE_BACKENDS = ['metanet', 'cloud'];
-const VOICE_BACKEND_LABEL = ['metanet' => 'Metanet', 'cloud' => 'LiveKit Cloud'];
+const VOICE_BACKENDS = ['infomaniak', 'cloud'];
+const VOICE_BACKEND_LABEL = ['infomaniak' => 'Infomaniak', 'cloud' => 'LiveKit Cloud'];
 const OWNER_COOKIE = 'vr_owner';
 const OWNER_TTL = 43200;          // 12 h: a password sign-in without "Remember me"
 const OWNER_KEEP = 400 * 86400;   // browsers keep a cookie 400 days at most, so a remembered sign-in is renewed on every visit
 
 // ------------------------------------------------------------- config
 
+/** The own SFU was called "metanet" until it moved to the Infomaniak VPS (2026-11-24): the old word still reads. */
+function backend_id(string $b): string
+{
+    return $b === 'metanet' ? 'infomaniak' : $b;
+}
+
 function voice_backends(): array
 {
     $f = VOICE_DATA . '/backends.php';
-    return is_file($f) ? (array)(require $f) : [];
+    $all = [];
+    foreach (is_file($f) ? (array)(require $f) : [] as $b => $c) {
+        $all[backend_id((string)$b)] = $c;
+    }
+    return $all;
 }
 
 function voice_backend(): string
 {
-    $b = trim((string)@file_get_contents(VOICE_DATA . '/backend'));
-    return in_array($b, VOICE_BACKENDS, true) ? $b : 'metanet';
+    $b = backend_id(trim((string)@file_get_contents(VOICE_DATA . '/backend')));
+    return in_array($b, VOICE_BACKENDS, true) ? $b : 'infomaniak';
 }
 
 /** Active configuration: config.php, overlaid with the active backend's entry. */
@@ -55,8 +65,8 @@ function voice_cfg(): array
             'twirp' => 'http://127.0.0.1:41785/twirp/livekit.RoomService/',
             'origin' => 'https://voice.entrosana.com',
             'token_ttl' => 600,
-            // RED (redundant audio packets): pointless over TCP (Metanet SFU),
-            // useful over UDP (LiveKit Cloud).
+            // RED (redundant audio packets): pointless over TCP (the old Metanet SFU),
+            // useful over UDP.
             'red' => false,
             'max_participants' => 12,
             'rl_window' => 900,
@@ -69,6 +79,7 @@ function voice_cfg(): array
 /** Configuration for a given backend (for talking to the old one while switching). */
 function voice_cfg_for(string $b): ?array
 {
+    $b = backend_id($b);
     $all = voice_backends();
     if (!isset($all[$b])) {
         return null;
@@ -80,6 +91,7 @@ function voice_cfg_for(string $b): ?array
 
 function voice_set_backend(string $b): void
 {
+    $b = backend_id($b);
     if (!in_array($b, VOICE_BACKENDS, true)) {
         throw new InvalidArgumentException("unknown backend $b");
     }
@@ -128,7 +140,7 @@ function join_token(array $cfg, string $identity, string $name, array $attrs = [
             'canPublishSources' => ['microphone'],
             'canUpdateOwnMetadata' => false,
         ],
-        // Applied when the room is created by the first join. On the Metanet SFU
+        // Applied when the room is created by the first join. On the own SFU
         // livekit.yaml says the same; on LiveKit Cloud this is the only place.
         'roomConfig' => [
             'maxParticipants' => (int)$cfg['max_participants'],
@@ -2165,7 +2177,7 @@ function admin_token(array $cfg, ?string $room = null): string
     ], $cfg['api_secret']);
 }
 
-/** LiveKit RoomService call (Twirp JSON): loopback for Metanet, HTTPS for the cloud. Returns [http_status, decoded body]. */
+/** LiveKit RoomService call (Twirp JSON): loopback for the own SFU, HTTPS for the cloud. Returns [http_status, decoded body]. */
 function twirp(array $cfg, string $method, array $body): array
 {
     $url = $cfg['twirp'] . $method;
@@ -2251,6 +2263,7 @@ function room_people(array $cfg, ?string $lkRoom = null): ?array
 function voice_switch(string $to, bool $force, string $who): array
 {
     $from = voice_backend();
+    $to = backend_id($to);
     if (!in_array($to, VOICE_BACKENDS, true)) {
         return [false, "unknown server '$to'"];
     }
@@ -2760,7 +2773,7 @@ function rl_update(array $cfg, string $ip, callable $fn)
 // LiveKit Cloud's usage API is only on paid plans, so usage is measured here:
 // a cron job runs `admin.php sample` once a minute and adds who is in the room
 // to this month's totals (participant-minutes = what the free plan counts),
-// plus an estimate of the data sent to listeners and the Metanet SFU's load.
+// plus an estimate of the data sent to listeners and the own SFU's load.
 
 const FREE_PLAN = ['minutes' => 5000, 'data_gb' => 50, 'concurrent' => 100];
 
@@ -2781,7 +2794,7 @@ function usage_sample(): void
     $counts = [];
     $present = [];
     foreach (array_keys(voice_backends()) as $b) {
-        if ($b === 'metanet' && !sfu_pid()) {
+        if ($b === 'infomaniak' && !sfu_pid()) {
             continue;
         }
         $c = voice_cfg_for($b);
@@ -2853,7 +2866,7 @@ function sfu_pid(): int
     return ($pid > 0 && is_dir("/proc/$pid")) ? $pid : 0;
 }
 
-/** Metanet livekit-server process: CPU ticks, memory, start time; null when it is not running. */
+/** The own livekit-server process on the VPS: CPU ticks, memory, start time; null when it is not running. */
 function sfu_reading(): ?array
 {
     $pid = sfu_pid();

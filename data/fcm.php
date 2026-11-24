@@ -8,9 +8,9 @@
  *
  * Credentials: a service-account key that can only send messages
  * (role Firebase Cloud Messaging API Admin), ~/voice-data/fcm-sa.json (600),
- * copy in pass sygnif/metanet/VOICE_FCM_SA. Without that file, app
+ * copy in pass sygnif/voice-room/VOICE_FCM_SA. Without that file, app
  * subscriptions are refused (503) and nothing else changes.
- * Source of truth: e14 ~/voice-metanet/data/fcm.php
+ * Source of truth: e14 ~/voice-room/data/fcm.php
  */
 declare(strict_types=1);
 

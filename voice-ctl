@@ -1,6 +1,6 @@
 #!/bin/bash
 # Voice room on the Infomaniak VPS: the two processes are systemd units (voice-sfu, voice-front), so this
-# is only the old voice-ctl interface on top of systemctl. Source of truth: e14 ~/voice-metanet/voice-ctl.
+# is only the old voice-ctl interface on top of systemctl. Source of truth: e14 ~/voice-room/voice-ctl.
 #   voice-ctl start|stop|restart [sfu|front]   status   watch (no-op: systemd restarts them)
 set -uo pipefail
 which_() { [ -n "${1:-}" ] && echo "$1" || echo "sfu front"; }

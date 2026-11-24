@@ -1,12 +1,12 @@
 #!/bin/bash
-# voice-watch: what nobody watched on Metanet (gap analysis 2026-11-23: OPS-1, AV-5, AV-2). Every 10 minutes from
+# voice-watch: what nobody watched on the server (Metanet until 2026-11-24, now the Infomaniak VPS; gap analysis 2026-11-23: OPS-1, AV-5, AV-2). Every 10 minutes from
 # the e14 user timer voice-watch.timer (e14/), one read-only ssh call, and a Telegram message (notify-gi) only when
 # something changes. The site and the :50443 front themselves are watched by sygnif-web-watch (every 5 minutes).
-#   - The minute job (admin.php sample, Metanet's crontab): its usage file must be younger than 15 minutes.
+#   - The minute job (admin.php sample, the VPS's voice-sample.timer): its usage file must be younger than 15 minutes.
 #     It stops silently otherwise (the crontab sends its output to /dev/null).
 #   - The daily IP removal from the join log: ip-scrub.stamp younger than 26 hours.
 #   - The reserve media server: voice-ctl's minute job restarts it when the host kills it (13 times since 8 Nov).
-#     Reported only while the reserve carries the calls (voice-data/backend = metanet): then calls drop.
+#     Reported only while the reserve carries the calls (voice-data/backend = infomaniak, or the old word metanet): then calls drop.
 #   - The LiveKit Cloud free plan (data/lib.php FREE_PLAN): minutes and data at 80 % and 95 %, once a month each.
 #   voice-watch            check now (what the timer runs)
 #   voice-watch --status   the same, and print every value
@@ -49,16 +49,16 @@ PY
 REMOTE
 )"
 
-# Metanet itself out of reach: say so after three checks in a row (30 minutes), then judge nothing else
+# The VPS itself out of reach: say so after three checks in a row (30 minutes), then judge nothing else
 fails="$(cat "$STATE/ssh-fails" 2>/dev/null || echo 0)"
 if [ "$(get ok)" != 1 ]; then
   fails=$((fails + 1)); echo "$fails" > "$STATE/ssh-fails"
   [ "$fails" -ge 3 ] && flip ssh bad "✗ Voice Room: e14 erreicht den VPS seit 30 Minuten nicht (ssh voicehost). Ob der Raum selbst läuft, meldet web-watch." ""
-  echo "voice-watch: Metanet not reachable ($fails)" >&2
+  echo "voice-watch: the VPS not reachable ($fails)" >&2
   exit 0
 fi
 echo 0 > "$STATE/ssh-fails"
-flip ssh ok "" "✓ Voice Room: e14 erreicht Metanet wieder."
+flip ssh ok "" "✓ Voice Room: e14 erreicht den Infomaniak-Server wieder."
 
 now="$(get now)"; usage="$(get usage_mtime)"; scrub="$(get scrub_mtime)"; backend="$(get backend)"
 restarts="$(get sfu_restarts)"; minutes="$(get cloud_minutes)"; bytes="$(get cloud_bytes)"
@@ -68,7 +68,7 @@ hm() { date -d "@$1" +'%d.%m. %H:%M'; }
 if [ $((now - usage)) -gt 900 ]; then
   flip cron bad "✗ Voice Room: der Minutenjob auf dem VPS läuft nicht mehr (Nutzung zuletzt $(hm "$usage") geschrieben). Prüfen: ssh entrosana-vps systemctl status voice-sample.timer" ""
 else
-  flip cron ok "" "✓ Voice Room: der Minutenjob auf Metanet läuft wieder."
+  flip cron ok "" "✓ Voice Room: der Minutenjob auf dem Infomaniak-Server läuft wieder."
 fi
 # the daily IP removal
 if [ $((now - scrub)) -gt $((26 * 3600)) ]; then
@@ -79,8 +79,8 @@ fi
 # the reserve media server, restarted while it carries the calls
 before="$(cat "$STATE/sfu-restarts" 2>/dev/null || echo "$restarts")"
 [ "$restarts" -lt "$before" ] && before=0   # the log was started anew
-if [ "$restarts" -gt "$before" ] && [ "$backend" = metanet ]; then
-  say "⚠ Voice Room: der Reserve-Medienserver bei Metanet wurde neu gestartet ($((restarts - before))×), während er die Gespräche trug: wer im Raum war, wurde kurz getrennt."
+if [ "$restarts" -gt "$before" ] && { [ "$backend" = infomaniak ] || [ "$backend" = metanet ]; }; then
+  say "⚠ Voice Room: der eigene Medienserver bei Infomaniak wurde neu gestartet ($((restarts - before))×), während er die Gespräche trug: wer im Raum war, wurde kurz getrennt."
 fi
 echo "$restarts" > "$STATE/sfu-restarts"
 
@@ -95,7 +95,7 @@ for what in min data; do
   f="$STATE/plan-$what-$month"; done_level="$(cat "$f" 2>/dev/null || echo 0)"
   for level in 80 95; do
     if [ "$pct" -ge "$level" ] && [ "$done_level" -lt "$level" ]; then
-      say "⚠ Voice Room: LiveKit Cloud Gratisplan zu $pct % verbraucht ($text in $(date +%B)). Bei 100 % sperrt LiveKit; Ausweg: voice-room switch metanet (der Reserve-Server)."
+      say "⚠ Voice Room: LiveKit Cloud Gratisplan zu $pct % verbraucht ($text in $(date +%B)). Bei 100 % sperrt LiveKit; Ausweg: voice-room switch infomaniak (der eigene Server)."
       echo "$level" > "$f"; done_level=$level
     fi
   done

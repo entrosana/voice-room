@@ -4,7 +4,7 @@
 # 30 s and swaps it in without a restart. Key first, chain last, so the file
 # the front watches only changes once both halves are in place.
 set -euo pipefail
-D="$HOME/voice-metanet/tls"
+D="$HOME/voice-room/tls"
 fail() { command -v notify-gi >/dev/null && notify-gi "voice.entrosana.com: cert push to the VPS failed ($1)" || true; echo "push-cert: $1" >&2; exit 1; }
 # Since 2026-11-24 also the Infomaniak VPS (ssh entrosana-vps): same cert for nginx :443 and wss-front :50443.
 ssh -n entrosana-vps 'umask 077; mkdir -p /tmp/voice-cert' || fail "vps ssh mkdir"

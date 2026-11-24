@@ -3,7 +3,7 @@
    one you are on opened to its sections. On a phone the pages come first as tabs, then "On this
    page", and a "Contents" button stays in the corner. No scripts: the part you jumped to is marked
    with :target (and its entry in the contents with :has(), where the browser has it).
-   Source of truth: e14 ~/voice-metanet/site/security.css */
+   Source of truth: e14 ~/voice-room/site/security.css */
 
 html { scroll-padding-top: 18px; }   /* jumps, no smooth scroll: a deep link lands at once */
 
