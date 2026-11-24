@@ -1,4 +1,60 @@
-# Voice Room native (Rust): handoff, 2026-11-23 (0.5.1, then 0.5.4 from e14)
+# Voice Room native (Rust): handoff, 2026-11-24 (0.5.6 from a cloud session, on top of e14's 0.5.5)
+
+> **Newest (cloud session, 2026-11-24): 0.5.6**, on the session's branch `sygnif-agent/loving-cannon-jp5qxu`
+> with a draft pull request against `native-rust`. The owner, asked what the apps still lack: «Do loudspeaker
+> choice, loss protection, network restrictions, updates for native, keyboard shortcuts push to talk. Only
+> this nothing else». What each became and how it was measured: `RESULT.md`, "0.5.6". **All of it is proven
+> on the bench only.** The Windows-only parts (the icon's new menu entries, the keys for every window, the
+> updater's wait and swap) are type-checked for Windows (`test/wincheck.sh`, needs only
+> `rustup target add x86_64-pc-windows-msvc`) and have never run.
+>
+> **For e14, in this order:**
+> 1. **Build it.** Two things are new to the Windows compiler: C++ in `vendor/webrtc-sys/src/voiceroom_hooks.cpp`
+>    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
+>    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
+>    to the cloud session or is fixed there; nothing else in the build changed.
+> 2. **The update key**, once, on the owner's word: `server/README.md`, "The update key". Without it 0.5.6
+>    works as every version before (no updates from inside, the log says so in its first lines).
+> 3. **The checks as for 0.5.5** (unit tests, `rusttest.js` and `leakscan.js` with the EXE under Wine).
+> 4. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
+>    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
+>      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
+>      `playing through the chosen loudspeaker, …`, `the chosen loudspeaker is gone: the system's own takes over`.
+>      The join and leave plops stay on the system's own loudspeaker (Windows plays them).
+>    - Keys in the window: M; muted, hold the space bar. Log: `microphone: muted (the button or a key)`,
+>      `microphone: open (a key is held to talk)`, `microphone: muted (the key held to talk is up)`.
+>    - Keys in every window: the icon's menu, "Microphone keys in every window". With one chosen and another
+>      program in front, in a room: it mutes, or talks while held; after leaving the room the key is the other
+>      programs' again. Log: `the key F8 for every window: Windows registered it` (or `refused it`, with a
+>      notification), `icon menu: the key to …`.
+>    - Updates (needs the key, and a second, higher version to offer): the line above the join card,
+>      "Update", the restart. Log: every line that begins `updates:`.
+>    - Lost packets: one line at each join, `lost packets: …`. On the Metanet server it must say `nothing
+>      added`; `Opus carries a second copy…` only in an encrypted room while the site runs on LiveKit Cloud.
+> 5. **The page's share** is the branch `web-speaker-keys` (from `main`): the loudspeaker list and the keys M
+>    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (34 checks). Not live.
+>    Until it is, the app has a loudspeaker row and keys the live page does not have.
+>
+> **Networks that block the room's ports** (work and school Wi-Fi that lets only 443 out): no app can get
+> through to the Metanet server from there, it has no port 443 to offer (`README.md` on `main`, "Limits").
+> In the app, only the wait changed: one try and the page's sentence after 15 s, where it was a minute.
+> What does get such a network in is the owner's choice, none of it made:
+> - **The site's switch to LiveKit Cloud**, there since 2026-11-08 (the dashboard; all rooms at once). It works
+>   on 443. A single room kept there for mixed company is not built (join.php would hand out that room's
+>   server instead of the site's).
+> - **The media server on a small rented machine** with 443 and UDP open, the README's "clean home": nothing
+>   to change in any app (join.php hands out another address), sound over UDP instead of TCP, RED usable.
+> - **Cloudflare in the path, no new machine** (checked against Cloudflare's and LiveKit's documentation on
+>   2026-11-24, nothing of it tried): signalling through Cloudflare's proxy on 443 (a free plan's origin rule
+>   may send it on to port 50443; the certificate there must then carry the proxied name, because overriding
+>   the name is not in the free plan), and the sound through Cloudflare's TURN relay on 443 (1,000 GB a month
+>   free; it reaches the media server over UDP only, which works if Metanet's firewall lets in the answers to
+>   what the media server sends out first, as the note in `livekit.yaml` expects and nobody has seen). Its
+>   credentials last 48 hours at most, so join.php would have to hand them out and all three apps would have
+>   to take them (the page's library replaces the server's list with the one it is given), or `livekit.yaml`
+>   gets fresh ones every day with a restart. Cloudflare would then see who talks with whom, and every
+>   join's token.
+
 
 > **Newer than the sections below (e14, 2026-11-23 evening).** The app is on the room page: "Get the app:
 > Android · Windows · Windows native", live since 18:10 (0.5.0) and now **0.5.4** (20:36), each on the owner's
@@ -218,8 +274,8 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
 
 ## Also open, and what the owner queued (2026-11-23)
 
-1. **Updates from inside the apps** (next; nothing of it is in 0.5.0): his raw plan, refined, is `UPDATES.md`
-   at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
+1. **Updates from inside the apps** (the Rust app's are built in 0.5.6 and wait for a key, see the top of this
+   file; Android as below): his raw plan, refined, is `UPDATES.md` at the repository's top. In short: no new file on the site. Android since 2.16 lets the browser install the
    update, because Play Protect blocked 2.15, which installed it itself; the raw plan's "one tap" needs that
    permission back, so the plan sets the two ways side by side and recommends the order (stay, register with
    Google, then test). Windows: the updater goes into the Rust app, with a signed version file. From 2027
@@ -244,9 +300,10 @@ here (`[patch.crates-io]` in `Cargo.toml`, what was changed in them: `VENDOR.md`
    `server/README.md`).
 6. The page's rings at 60 looks a second too, if the two are to have the same pace again (`PARITY.md`, last
    paragraph); the page's quicker whistle rule is not live yet.
-7. A sound device unplugged in the middle of a call: the app does not move to another by itself as a browser
+7. A microphone unplugged in the middle of a call: the app does not move to another by itself as a browser
    does (the microphone list in Options is current; LiveKit's Rust layer offers no way to pick "the system's
-   default" again, so this needs one more hook in `vendor/webrtc-sys`).
+   default" again, so this needs one more hook in `vendor/webrtc-sys`). A chosen loudspeaker that is unplugged
+   does give way to the system's own since 0.5.6.
 8. The app's log (`voiceroom-native-log.txt`) is added to at every start and has no upper limit: small, but
    worth a limit before many people have the app (with the updater's version).
 9. Users of today's Windows app do not see the new link inside that app: it replaces the page's "Get the

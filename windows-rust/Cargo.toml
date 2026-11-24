@@ -1,6 +1,6 @@
 [package]
 name = "voiceroom"
-version = "0.5.5"
+version = "0.5.6"
 edition = "2021"
 description = "Voice Room: native client prototype (no browser engine)"
 publish = false

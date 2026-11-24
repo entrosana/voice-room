@@ -108,6 +108,14 @@ WebView2 app keeps the updater and the file it has: the two apps are offered sid
    individuals only from the USA and Canada (organisations in the EU can), a certificate costs 150 to 300
    dollars a year with a hardware key.
 
+**Built in the Rust app's 0.5.6 (2026-11-24), bench-proven, not yet run on Windows:** points 1 to 5 as
+written (`windows-rust/src/app/update.rs`; the notice is a line above the join card with "Update", and the
+icon's menu has "Check for updates" or "Update to Voice Room <version>"). The signature is Ed25519; the
+signed text is "Voice Room native update", then version, file name, size and SHA-256, one per line. Point 6:
+a swap that fails says so in the notice and leaves the program as it was (provoked on the bench only for a
+download that is not the announced file). **It starts working once there is a key:** point 3 under "Needed
+from the owner"; the steps are in `windows-rust/server/README.md`, "The update key".
+
 ## "Synced automatically"
 
 Read as: nobody has to remember anything.

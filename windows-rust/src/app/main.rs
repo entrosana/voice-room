@@ -32,6 +32,9 @@
 //!                                          computer that does not hand it over every 10 ms
 //!   VOICEROOM_TEST_LINK="8:poor,14:good"   this many seconds after the join, act as if the media server had
 //!                                          rated this connection so (the mic quality's step down)
+//!   VOICEROOM_LOSS_FLOOR=n                 the Opus encoder is told to expect at least n % of its packets lost,
+//!                                          in every room (0: never); normally 10 in an encrypted room on a
+//!                                          media server reached over UDP, else 0 (engine.rs `loss_floor`)
 //!   VOICEROOM_SHOT=file.png VOICEROOM_SHOT_AT=seconds   save a picture of the window, then quit
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

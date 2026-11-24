@@ -387,6 +387,89 @@ within 0.010); `test/rusttest.js` 28 of 28.
 wrote this (the EXE came from the page, so its log lies beside it on his PC), so which of the three it was on
 his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of 0.5.1 is e14's to build.
 
+## 0.5.6 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
+
+The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
+updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
+everything below is proven on the bench only. Nothing of it has run on Windows, and the parts that exist
+only on Windows (the icon's menu entries, the keys for every window, the updater's swap of a running EXE)
+are type-checked against the Windows bindings (`test/wincheck.sh`) and no more. The page's share of the
+loudspeaker choice and the keys is on the branch `web-speaker-keys` (from `main`), not live.
+
+**Loudspeaker choice.** "Your loudspeaker" in Options, under the microphone, when there are two or more to
+choose from: "Default" (the system's own, and it follows the system) and each device by name. The choice is
+kept (`settings.json`, "out") and taken again at the next join if the device is there; one that is unplugged
+during a call gives way to the system's own within three seconds. `test/outrun.sh`, with two loudspeakers that
+go nowhere on the test's own sound server, reads from the sound server where the app's sound really goes: the
+system's own after joining, the picked one at once after the click, the system's own after unplugging, the
+picked one from the start after a restart. One thing found on the way: a choice made before the join did
+not survive the sound engine's start, so it is applied again right after connecting. Not covered: the two
+plops are played by Windows itself (`PlaySound`), so they stay on the system's own loudspeaker.
+
+**The microphone's keys.** In the window, as on the page: M mutes and unmutes; while you are muted, the space
+bar talks for as long as it is held. Not while a field is typed in, not with Ctrl or Alt held, and where Tab
+has taken the keyboard to a button, the space bar presses that button. The Mute button says so when the
+pointer rests on it, in the page's words. `test/keysrun.sh` presses real keys (17 steps; a web visitor in the
+room is the witness): a short tap ends muted, M during a hold mutes and the release then changes nothing, the
+window losing the keyboard ends a hold. Who holds the microphone open is the room thread's to know
+(`mic_keys.rs`), so two quick presses of the button now end where they should, too.
+Besides the page, on Windows only and off until chosen ("Microphone keys in every window" in the icon's
+menu): one key to mute and unmute (Ctrl+Shift+M or F7) and one to hold for talking (F8, F9 or Pause), for when
+a game or a document has the keyboard. Windows hands a registered key to this app alone, so they are
+registered only while you are in a room, and a key another program holds is said in a notification. Single
+keys only for the hold: of a combination one key comes up first, and the other would start typing into the
+window in front. **This part has never run.**
+
+**Updates from inside the app.** The plan of `../UPDATES.md`, built: the app looks at
+`download/windows-native.json` four seconds after its start and every six hours, never in a room. A newer
+version shows a line above the join card with "Update"; the click fetches the EXE beside the running one,
+checks its size and SHA-256 against the version file, puts it in the program's place, starts it and ends;
+the new one waits for the old to end and clears its file away. **The version file must be signed** (Ed25519
+over version, file name, size and hash) with a key whose public half is compiled into the app
+(`update-key.pub`): the site alone cannot make the app run something. There is no key yet, so a build takes
+no update and says so in its log; making the key is the owner's and e14's step (`HANDOFF.md`).
+`test/updaterun.sh`, with a key of the test's own: found by itself, nothing fetched before the click;
+fetched, swapped, restarted, the old file gone; a file that is not the signed one refused and the program
+untouched; a version file signed with another key ignored; a signed offer of an older version ignored.
+`publish.sh` signs, and refuses an EXE that does not carry the key it signs with.
+
+**Lost packets in encrypted rooms.** In a room that is not encrypted, RED carries a copy of each packet in
+the next. In an encrypted room it cannot (the media server would have to read it), and Opus's own second copy
+stays off: the encoder adds it only when the media server reports loss on the way up to it, and of loss on
+the way down to a listener it never hears. Now the app tells its encoder to expect 10 % loss wherever
+join.php allows RED but the room is encrypted (`engine.rs` `loss_floor`; the change in LiveKit's glue code:
+`VENDOR.md`). Measured with `test/lossrun.js` (this machine's firewall drops packets on their way from the
+media server to a browser that listens; 30 s of speech each; "made up" is the share of the sound the
+listener had to invent):
+
+| Lost on the way | Encrypted room, before | Encrypted room, 0.5.6 | For comparison: plain room with RED |
+|---|---|---|---|
+| 5 % | 4.5 % made up | 0.5 % | |
+| 10 % | 9.9 % | 2.2 % | 0.9 % |
+| 20 % | 19.1 % | 6.8 % | |
+
+The bitrate stays the same (56 kbit/s with headers; RED: 91). What it costs: the second copy takes its bits
+from the first, and by the encoder's own rule (read in its source, not measured here) it gives up the top of
+the spectrum to fit the copy in at 24 kbit/s (12 instead of 20 kHz), and more at 16 kbit/s. How it sounds was
+not judged by ear. Told to expect 5 % or 20 %, the result was the same within the spread of
+single runs. **Where this matters and where not:** on the Metanet server sound runs over TCP: nothing is
+lost there, only late, and join.php says "no RED", so the app changes nothing. It matters on a server
+reached over UDP (LiveKit Cloud). **And it covers only what this app sends.** A browser talking in the same
+encrypted room: 8.2 % made up at 10 % loss, and a page cannot change that (what the encoder expects is not a
+page's to set; LiveKit's "loss proxying" switch on the bench's media server changed nothing: in 1.13.6's source no
+code switches it on). The Android app
+could do what this app does; it was not touched.
+
+**Networks that block the room's ports.** Not solvable in an app: the Metanet server can only be reached on
+ports 50443 and 50742, and a network that lets nothing but 443 out reaches neither (the README's "Limits").
+What changed in the app: it now says so after one try, about 15 s, as the page does. LiveKit's Rust layer
+tries four times, so the message used to come after a minute (`test/blockedrun.sh`: the bench's firewall drops
+what goes to the media server's sound ports; 16 s with the app's start). What gets such a network in is a
+server-side choice: `HANDOFF.md`.
+
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29); the bench scripts named above; `test/layout.sh` with
+the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
+
 ## How it is built
 
 `./build.sh` (both), `./build.sh linux`, `./build.sh windows` (writes `dist/VoiceRoomNative.exe` and `dist/voiceroom-cli.exe`). All tools sit in `~/rust-toolchain`
