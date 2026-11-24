@@ -486,6 +486,63 @@
             <TextView
                 android:id="@+id/accountMsg"
                 style="@style/Msg" />
+            <!-- 2.18: calls to you on this phone (CALLS.md «Calls ring here»): off until switched on (owner 2026-11-24: «Add
+                 option to let calls ring»), here with the profile settings («Locate it where indi accounts have their
+                 settings of profile management»). It acts at once, apart from Save. The owner has no such card in the
+                 app: MainActivity.placeCallsBox puts this box under the join card for him. -->
+            <LinearLayout
+                android:id="@+id/callsBox"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+                <View
+                    android:id="@+id/callsRule"
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/line" />
+                <TextView
+                    android:id="@+id/callsHead"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="6dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:text="On this phone"
+                    android:textColor="@color/ink"
+                    android:textSize="16sp" />
+                <LinearLayout
+                    android:id="@+id/callsRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Calls ring here"
+                        android:textColor="@color/ink2"
+                        android:textSize="14sp" />
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/callsSwitch"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" />
+                </LinearLayout>
+                <TextView
+                    android:id="@+id/cInfo"
+                    style="@style/Mono"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp" />
+                <TextView
+                    android:id="@+id/callsFixBtn"
+                    style="@style/Pill.Ghost"
+                    android:layout_width="match_parent"
+                    android:layout_marginTop="10dp"
+                    android:visibility="gone" />
+            </LinearLayout>
             <TextView
                 android:id="@+id/accountCancel"
                 android:layout_width="wrap_content"
@@ -689,6 +746,115 @@
                 android:visibility="gone" />
             <TextView
                 android:id="@+id/privCancel"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginTop="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingStart="12dp"
+                android:paddingEnd="12dp"
+                android:text="Back"
+                android:textColor="@color/muted"
+                android:textSize="15sp" />
+        </LinearLayout>
+
+        <!-- 2.18: the address book (account menu "Contacts"; owner 2026-11-24: «adding a contactbook Feature
+             with contacts who connected their Accounts», «Both accept», «Owner sees all also»). Rows: MainActivity. -->
+        <LinearLayout
+            android:id="@+id/contactsCard"
+            style="@style/Card"
+            android:visibility="gone">
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:text="Contacts"
+                android:textColor="@color/ink"
+                android:textSize="20sp" />
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="People you can call into a room you are in. Add someone with their exact name; once they accept, you are in each other's contacts."
+                android:textColor="@color/muted"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/cOwnerNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="@color/muted"
+                android:textSize="14sp"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/cReqHead"
+                style="@style/Label"
+                android:layout_marginTop="16dp"
+                android:text="Requests"
+                android:visibility="gone" />
+            <LinearLayout
+                android:id="@+id/cReqs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:divider="@drawable/gap8"
+                android:orientation="vertical"
+                android:showDividers="middle" />
+            <TextView
+                style="@style/Label"
+                android:layout_marginTop="16dp"
+                android:text="Your contacts" />
+            <LinearLayout
+                android:id="@+id/cList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:divider="@drawable/gap8"
+                android:orientation="vertical"
+                android:showDividers="middle" />
+            <TextView
+                android:id="@+id/cEmpty"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="No contacts yet."
+                android:textColor="@color/muted"
+                android:textSize="14sp"
+                android:visibility="gone" />
+            <TextView
+                android:id="@+id/cWaitHead"
+                style="@style/Label"
+                android:layout_marginTop="16dp"
+                android:text="Waiting for them to accept"
+                android:visibility="gone" />
+            <LinearLayout
+                android:id="@+id/cWait"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:divider="@drawable/gap8"
+                android:orientation="vertical"
+                android:showDividers="middle" />
+            <TextView
+                style="@style/Label"
+                android:layout_marginTop="18dp"
+                android:text="Add someone: their name, exactly as they log in" />
+            <EditText
+                android:id="@+id/cAddName"
+                style="@style/Field"
+                android:imeOptions="actionSend"
+                android:importantForAutofill="no"
+                android:inputType="textPersonName|textCapWords"
+                android:maxLength="32" />
+            <TextView
+                android:id="@+id/cAddBtn"
+                style="@style/Pill.Ghost"
+                android:layout_width="match_parent"
+                android:layout_marginTop="10dp"
+                android:text="Send request" />
+            <TextView
+                android:id="@+id/cMsg"
+                style="@style/Msg" />
+            <TextView
+                android:id="@+id/cBack"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
                 android:layout_gravity="center_horizontal"
@@ -971,6 +1137,46 @@
                     android:drawableTint="@color/warn"
                     android:text="Leave"
                     android:textColor="@color/warn" />
+                <!-- 2.18: call contacts into this room (accounts only); in the same row, so the room is no taller -->
+                <TextView
+                    android:id="@+id/callBtn"
+                    style="@style/Pill.Ghost"
+                    android:layout_width="0dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:contentDescription="Call into this room"
+                    android:drawableStart="@drawable/ic_call"
+                    android:text="Call"
+                    android:visibility="gone" />
+            </LinearLayout>
+            <!-- 2.18: the calls you rang from here, a line each, and Hang up while any rings. They fold in and out
+                 without making the page smaller (FitLayout.folding). -->
+            <LinearLayout
+                android:id="@+id/callFold"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+                <LinearLayout
+                    android:id="@+id/callOut"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:divider="@drawable/gap8"
+                    android:orientation="vertical"
+                    android:showDividers="middle" />
+                <TextView
+                    android:id="@+id/hangBtn"
+                    style="@style/Pill.Ghost"
+                    android:layout_width="match_parent"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/pill_warn"
+                    android:text="Hang up"
+                    android:textColor="@color/warn"
+                    android:visibility="gone" />
+                <TextView
+                    android:id="@+id/callMsg"
+                    style="@style/Msg" />
             </LinearLayout>
             <TextView
                 android:id="@+id/roomMsg"

@@ -76,6 +76,8 @@ class VoiceService : LifecycleService() {
         const val ACTION_OUTPUT = "com.entrosana.voiceroom.OUTPUT"
         const val ACTION_NS = "com.entrosana.voiceroom.NS"
         const val ACTION_VOLUME = "com.entrosana.voiceroom.VOLUME"
+        /** 2.18: a call rings (or stopped ringing) for you while you are in a room (Calls): the ring once every 7 s. */
+        const val ACTION_RING = "com.entrosana.voiceroom.RING"
         private const val EXTRA_DEVICE = "device"
         private const val SEAL_DRAIN_MS = 120L // silence for this long, and the last sound has left the encoder (MicSeal)
 
@@ -141,13 +143,17 @@ class VoiceService : LifecycleService() {
             .build()
         sfxJoin = pool.load(this, R.raw.plopp_join, 1)
         sfxLeave = pool.load(this, R.raw.plopp_leave, 1)
+        sfxRing = pool.load(this, R.raw.ring, 1)
         sfxMs = intArrayOf(wavMillis(R.raw.plopp_join), wavMillis(R.raw.plopp_leave))
+        ringMs = wavMillis(R.raw.ring)
         sfx = pool
     }
 
     private fun sfxRelease() {
         sfxWatch?.cancel()
         sfxWatch = null
+        ringJob?.cancel()
+        ringJob = null
         micGateJob?.cancel()
         micGateJob = null
         sfx?.release()
@@ -275,6 +281,40 @@ class VoiceService : LifecycleService() {
         return ms
     }
 
+    // 2.18, a call for you while you are in a room (Calls): its note is silent there, and the ring sounds here
+    // once every 7 s like a call waiting, at the room's volume, with the microphone sending silence while it
+    // plays and for its echo (micGate), so the others never hear it (owner's ring: sounds/ring.wav, 2.4 s).
+    private var sfxRing = 0
+    private var ringMs = 2400
+    private var ringJob: Job? = null
+
+    private fun ringChime() {
+        val want = Calls.rings.value.isNotEmpty() && room != null
+        if (!want) {
+            ringJob?.cancel()
+            ringJob = null
+            return
+        }
+        if (ringJob?.isActive == true) return
+        ringJob = lifecycleScope.launch {
+            while (isActive && room != null && Calls.rings.value.isNotEmpty()) {
+                chimeOnce()
+                delay(7000)
+            }
+            ringJob = null
+        }
+    }
+
+    private fun chimeOnce() {
+        val pool = sfx ?: return
+        if (Voice.phase.value != Voice.Phase.LIVE) return
+        val vol = 0.5f * (Prefs(this).volume / 50f).coerceAtMost(1f)
+        if (vol <= 0f) return
+        val gated = micGate(ringMs + 300L)
+        val stream = pool.play(sfxRing, vol, vol, 1, 0, 1f)
+        Log.i(TAG, "sound: a call rings" + (if (stream == 0) " (not loaded yet)" else "") + if (gated > 0) " (microphone off for $gated ms)" else "")
+    }
+
     /** A PCM WAV's length in ms from its 44-byte header (make.py writes plain ones); 300 if it can't be read. */
     private fun wavMillis(res: Int): Int = runCatching {
         resources.openRawResource(res).use { inp ->
@@ -305,6 +345,7 @@ class VoiceService : LifecycleService() {
             ACTION_OUTPUT -> pickOutput(intent.getStringExtra(EXTRA_DEVICE))
             ACTION_NS -> room?.let { applyNs(it) }
             ACTION_VOLUME -> room?.let { applyVolume(it) }
+            ACTION_RING -> ringChime()
         }
         if (!active) stopSelf() // nothing to hold (e.g. restarted without a room)
         return START_NOT_STICKY

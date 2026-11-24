@@ -158,6 +158,15 @@ switch ($cmd) {
     case 'sample':   // cron, every minute: count who is in the rooms, Metanet SFU load
         usage_sample();
         ip_scrub();   // the join log's IP addresses, once a day even on days nobody joins
+        calls_sweep();   // rings nobody answered (a caller who left stops asking): "Missed call" (CALLS.md)
+        break;
+
+    case 'contacts':   // contacts and calls (CALLS.md): how many, no names
+        $c = contacts_load();
+        $k = calls_load();
+        $live = count(array_filter($k['calls'], function ($x) { return in_array($x['state'], ['ringing', 'answering'], true); }));
+        echo count($c['pairs']) . ' connected pair(s), ' . count($c['requests']) . ' open request(s), ' . count($k['calls'])
+            . " call(s) in the last 10 minutes ($live ringing)\n";
         break;
 
     case 'usage':
@@ -199,10 +208,13 @@ switch ($cmd) {
             break;
         }
         $people = people_load();
-        echo count($subs) . " device(s) get join notifications\n";
+        echo count($subs) . " device(s) get notifications\n";
         foreach ($subs as $sid => $s) {
-            $who = $s['person'] !== '' ? ($people[$s['person']]['name'] ?? $s['person']) : '(room password)';
-            printf("  %-18s %-22s %-32s since %s\n", $sid, $who, !empty($s['fcm']) ? 'Android app (FCM)' : parse_url($s['endpoint'], PHP_URL_HOST), date('Y-m-d', (int)$s['created']));
+            $who = $s['person'] !== '' ? ($s['person'] === 'owner' ? 'owner' : ($people[$s['person']]['name'] ?? $s['person'])) : '(room password)';
+            $what = (($s['joins'] ?? true) !== false ? 'joins' : '') . (($s['calls'] ?? true) !== false && $s['person'] !== '' ? ' calls' : '')
+                . (in_array('call', (array)($s['caps'] ?? []), true) ? ' (ring screen)' : '');
+            printf("  %-18s %-22s %-32s %-26s since %s\n", $sid, $who, !empty($s['fcm']) ? 'Android app (FCM)' : parse_url($s['endpoint'], PHP_URL_HOST),
+                trim($what), date('Y-m-d', (int)$s['created']));
         }
         break;
 

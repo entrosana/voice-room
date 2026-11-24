@@ -11,6 +11,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 2.18, calls: the ring screen over the lock screen (RingActivity), as a calling app's incoming call.
+         Android 14 has it off at first for this app (installed from the site); the calls row offers the setting. -->
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
     <!-- 2.6: ask to run in the background, so a closed app is woken for "<name> Joined" -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 2.16: no <queries> for the phone makers' security apps any more (Huawei's, Xiaomi's, Oppo's ... system
@@ -76,6 +79,22 @@
             android:exported="false"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize" />
+
+        <!-- 2.18: a call ringing for you, also over the lock screen (Calls) -->
+        <activity
+            android:name=".RingActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:taskAffinity=""
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- 2.18: Decline in a ring's note, without opening anything -->
+        <receiver
+            android:name=".CallActionReceiver"
+            android:exported="false" />
 
         <service
             android:name=".VoiceService"

@@ -50,6 +50,10 @@
  *   {"feed": "<grant>", "after": n}          joins announced after number n (-1: just the current number),
  *                                            for the Windows app's notifications: 200 {n, joins: [{n, t, name, person}]}
  *
+ * Contacts and calls (2026-11-24; the whole contract with the apps is in CALLS.md), for accounts only
+ * ("login" or "owner": true): {"contacts": "list"|"add"|"accept"|"decline"|"cancel"|"remove", ...},
+ * {"call": "ring"|"state"|"cancel"|"incoming"|"answer"|"decline", ...}, {"listen": true}.
+ *
  *   401 wrong password, unknown or revoked link / login · 429 too many failures from this address · 4xx bad request
  *
  * The record is DNS-only (no Cloudflare in front), so REMOTE_ADDR is the real
@@ -147,7 +151,11 @@ $trayAllowed = function (string $grant): bool {
         return true;
     }
     $pp = people_load()[$g['p']] ?? null;
-    return is_array($pp) && empty($pp['revoked']);
+    if (!is_array($pp) || !empty($pp['revoked'])) {
+        return false;
+    }
+    $login = grant_login($g);   // a proof from "listen" ends with the login it was made with (CALLS.md)
+    return $login === '' || login_alive($g['p'], $login);
 };
 // joins as they are announced (lib.php feed_add): the app notifies within 3 s
 if (isset($in['feed'])) {
@@ -234,6 +242,165 @@ if ($blocked) {
     join_log("LIMITED ip=$ip");
     header('Retry-After: ' . (int)$cfg['rl_window']);
     reply(429, ['error' => 'rate_limited']);
+}
+
+/**
+ * Let them in: the join token for that room and the rest of the join reply. Everything about who may
+ * come in is decided before this. $extra: more reply fields; $note: more for the join log line.
+ */
+$letIn = function (string $as, string $personId, string $loginHash, string $name, string $roomId, array $room, array $extra = [], string $note = '') use ($cfg, $ip, $device) {
+    if ($as === 'person') {
+        person_seen($personId, $loginHash);
+    }
+    @unlink(VOICE_DATA . '/state/rooms-now.json');   // someone is about to be in a room: the next room list counts afresh
+
+    // Same name twice must not kick the first person out (LiveKit drops the older
+    // connection on a duplicate identity), so the identity gets a random tail.
+    $identity = mb_substr(preg_replace('/[^\p{L}\p{N}_.-]+/u', '-', $name), 0, 24) . '~' . bin2hex(random_bytes(3));
+    join_log($room['kind'] === 'private' ? "OK private room=$roomId ip=$ip$note"
+        : 'OK ip=' . $ip . ' name=' . json_encode($name) . " identity=$identity" . ($personId !== '' ? " person=$personId" : '') . ($roomId !== 'main' ? " room=$roomId" : '') . $note);
+
+    reply(200, [
+        'url' => $cfg['ws_url'],
+        'token' => join_token($cfg, $identity, $name, ['person' => $personId, 'device' => $device], room_lk($cfg, $roomId)),
+        'room' => room_lk($cfg, $roomId),
+        'room_id' => $roomId,
+        'room_name' => $room['name'],
+        'e2ee' => !empty($room['e2ee']),   // a private room with a password: the page encrypts with the key from it
+        'identity' => $identity,
+        'name' => $name,
+        'person' => $personId !== '' ? $personId : null,
+        'red' => !empty($cfg['red']),
+        // for notifications: proof of this join, and the key browsers subscribe with
+        'grant' => grant_make($personId, $device, $identity, $roomId),
+        'vapid' => vapid_public(),
+    ] + $extra);
+};
+
+// ---- contacts and calls (owner 2026-11-24: «adressable to individual users, adding a contactbook Feature with
+// contacts who connected their Accounts. Then when i am in a room i can open adress book and select connected
+// contacts to call into the room», «Both accept»). Accounts only. The contract with the apps: CALLS.md.
+if (isset($in['contacts']) || isset($in['call']) || isset($in['listen'])) {
+    [$as, $me, $p] = $caller();
+    if ($as === 'guest') {
+        $fail('BADLOGIN', 'login');   // no account: a guest, or a login that stopped working
+    }
+    if (isset($in['listen'])) {   // a join proof for the stream and notify.php, for an app that is logged in but in no room
+        // an individual login's proof names this device's login (16 hex of its hash): it ends with that login
+        $listen = $as === 'person' ? 'listen.' . substr((string)$p['login_hash'], 0, 16) : 'listen';
+        reply(200, ['grant' => grant_make($me, $device, $listen), 'vapid' => vapid_public()]);
+    }
+    if (isset($in['contacts'])) {
+        $op = $str('contacts', 8);
+        if ($op === 'list') {
+            reply(200, contacts_view($me));
+        }
+        if ($op === 'add') {
+            $r = contact_request($me, $str('name'));
+            if (isset($r['error'])) {
+                reply($r['error'] === 'name' ? 400 : 409, ['error' => $r['error']]);
+            }
+            join_log('CONTACT ' . ($r['state'] === 'connected' ? "connected $me+{$r['id']}" : "request from=$me") . " ip=$ip");
+            if ($r['to'] !== '') {
+                contact_nudge($me, $r['to']);
+            }
+            reply(200, $r['state'] === 'connected' ? ['state' => 'connected', 'id' => $r['id']] : ['state' => 'sent']);
+        }
+        $other = $str($op === 'cancel' ? 'rid' : 'id', 32);
+        if ($op === 'accept') {
+            $r = contact_accept($me, $other);
+            if (isset($r['error'])) {
+                reply($r['error'] === 'full' ? 409 : 404, ['error' => $r['error']]);
+            }
+            join_log("CONTACT connected $me+$other ip=$ip");
+            reply(200, $r);
+        }
+        if (in_array($op, ['decline', 'cancel', 'remove'], true)) {
+            contact_drop($me, $op, $other);
+            if ($op === 'remove') {
+                join_log("CONTACT removed $me-$other ip=$ip");
+            }
+            reply(200, []);
+        }
+        reply(400, ['error' => 'bad_request']);
+    }
+    $op = $str('call', 12);
+    if ($op === 'ring') {   // from the room the caller is in, into that room
+        $roomId = $str('room', 16);
+        $room = room_id_valid($roomId) ? room_get($roomId) : null;
+        if ($room === null || $room['closed']) {
+            reply(404, ['error' => 'room']);
+        }
+        $to = is_array($in['to'] ?? null) ? array_values($in['to']) : [];
+        if (!$to || count($to) > CALL_TO_MAX) {
+            reply(400, ['error' => 'to']);
+        }
+        $people = room_people($cfg, room_lk($cfg, $roomId));
+        if ($people === null) {
+            reply(503, ['error' => 'unavailable']);
+        }
+        if (!in_array($me, array_column($people, 'person'), true)) {
+            reply(403, ['error' => 'not_in_room']);   // only from inside the room, as this account
+        }
+        if (count($people) >= (int)$cfg['max_participants']) {
+            reply(409, ['error' => 'room_full']);
+        }
+        [$code, $body] = call_ring($me, $room, $people, $to, $ip);
+        reply($code, $body);
+    }
+    if ($op === 'state') {
+        reply(200, ['calls' => call_states($me, is_array($in['ids'] ?? null) ? $in['ids'] : [])]);
+    }
+    if ($op === 'incoming') {
+        reply(200, ['calls' => calls_incoming($me)]);
+    }
+    $cid = $str('id', 24);
+    if ($op === 'cancel' || $op === 'decline') {   // the caller hangs up, or the callee says no
+        [$was, $state] = call_move($cid, $me, $op === 'cancel' ? 'from' : 'to', ['ringing', 'answering'], $op === 'cancel' ? 'cancelled' : 'declined');
+        if ($was !== null) {
+            call_ended($cid, $was, $state);
+        }
+        reply(200, ['state' => $state]);
+    }
+    if ($op === 'answer') {
+        calls_sweep();
+        $c = calls_load()['calls'][$cid] ?? null;
+        if (!is_array($c) || $c['to'] !== $me || !in_array($c['state'], ['ringing', 'answering'], true)) {
+            reply(409, ['error' => 'over', 'state' => is_array($c) && $c['to'] === $me ? (string)$c['state'] : 'gone']);
+        }
+        $room = room_get((string)$c['room']);
+        if ($room === null || $room['closed']) {
+            reply(404, ['error' => 'room']);
+        }
+        if (!empty($room['e2ee'])) {   // its key comes from its password, which this server never has
+            $auth = $str('auth', 64);
+            if ($auth === '') {   // picked up: the other devices stop, the caller sees "answering", and 2 minutes to type the password
+                [$was] = call_move($cid, $me, 'to', ['ringing'], 'answering', time() + CALL_HOLD);
+                if ($was !== null) {
+                    call_ended($cid, $was, 'answered', 'picked up');
+                }
+                reply(401, ['error' => 'auth', 'salt' => (string)$room['salt'], 'iter' => (int)$room['iter']]);
+            }
+            if (room_admit($room, $as, '', $auth) !== '') {
+                $fail('WRONG call', 'auth', '', " room={$room['id']}");
+            }
+        }
+        $here = room_people($cfg, room_lk($cfg, $room['id']));
+        if ($here !== null && count($here) >= (int)$cfg['max_participants']) {
+            reply(409, ['error' => 'room_full']);
+        }
+        [$was, $state] = call_move($cid, $me, 'to', ['ringing', 'answering'], 'answered');
+        if ($was === null) {
+            reply(409, ['error' => 'over', 'state' => $state]);
+        }
+        if ($was['state'] === 'ringing') {
+            call_ended($cid, $was, 'answered');   // its other devices stop ringing
+        } else {
+            join_log('CALL answered call=' . substr($cid, 0, 8) . ' from=' . $was['from'] . " to=$me room={$room['id']}");
+        }
+        $letIn($as, $me, $as === 'person' ? (string)$p['login_hash'] : '', account_name($me), $room['id'], $room, ['call' => $cid], ' call=' . substr($cid, 0, 8));
+    }
+    reply(400, ['error' => 'bad_request']);
 }
 
 // ---- an individual login's own private room (2026-11-11): create, new password, delete
@@ -441,30 +608,4 @@ if ($as === 'guest') {   // unique names (owner, 2026-11-11): not a login's name
         reply(409, ['error' => $clash]);
     }
 }
-if ($as === 'person') {
-    person_seen($personId, $loginHash);
-}
-
-@unlink(VOICE_DATA . '/state/rooms-now.json');   // someone is about to be in a room: the next room list counts afresh
-
-// Same name twice must not kick the first person out (LiveKit drops the older
-// connection on a duplicate identity), so the identity gets a random tail.
-$identity = mb_substr(preg_replace('/[^\p{L}\p{N}_.-]+/u', '-', $name), 0, 24) . '~' . bin2hex(random_bytes(3));
-join_log($private ? "OK private room=$roomId ip=$ip"
-    : 'OK ip=' . $ip . ' name=' . json_encode($name) . " identity=$identity" . ($personId !== '' ? " person=$personId" : '') . ($roomId !== 'main' ? " room=$roomId" : ''));
-
-reply(200, [
-    'url' => $cfg['ws_url'],
-    'token' => join_token($cfg, $identity, $name, ['person' => $personId, 'device' => $device], room_lk($cfg, $roomId)),
-    'room' => room_lk($cfg, $roomId),
-    'room_id' => $roomId,
-    'room_name' => $room['name'],
-    'e2ee' => $e2ee,   // a private room with a password: the page encrypts with the key from it
-    'identity' => $identity,
-    'name' => $name,
-    'person' => $personId !== '' ? $personId : null,
-    'red' => !empty($cfg['red']),
-    // for notifications: proof of this join, and the key browsers subscribe with
-    'grant' => grant_make($personId, $device, $identity, $roomId),
-    'vapid' => vapid_public(),
-]);
+$letIn($as, $personId, $loginHash, $name, $roomId, $room);

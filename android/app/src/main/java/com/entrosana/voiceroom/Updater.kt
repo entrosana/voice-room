@@ -386,7 +386,8 @@ object Updater {
     // ------------------------------------------------------- after the install
 
     private const val NOTE_CHANNEL = "updated"
-    private const val NOTE_ID = 13 // Notify uses 11 and 12
+    private const val NOTE_ID = 13 // Notify has 11, 12 and 14; Calls has 21, with a tag
+    private const val OPEN_CODE = 16 // a PendingIntent of its own: 10, 13 and 14 open MainActivity for other notes
 
     /**
      * This app was just replaced by a newer version. Android ended the old one for that and does not start the
@@ -411,7 +412,7 @@ object Updater {
             )
         }
         val open = PendingIntent.getActivity(
-            ctx, NOTE_ID,
+            ctx, OPEN_CODE,
             Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )

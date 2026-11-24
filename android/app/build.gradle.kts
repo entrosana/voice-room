@@ -17,10 +17,10 @@ android {
         applicationId = "com.entrosana.voiceroom"
         minSdk = 26
         targetSdk = 34
-        // 22 is 2.17.2, the published version. One-tap test version, not published; its name was agreed with the
-        // owner (2026-11-23). An update test needs two builds, an older and a newer one: 23 is 2.18-onetap1, and
-        // -Pvcode=24 -Pvname=2.18-onetap2 make the second. The next release has to be above both.
-        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 23         // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        // 23 is 2.18, the published version. One-tap test version, not published; its name was agreed with the
+        // owner (2026-11-23). An update test needs two builds, an older and a newer one: 24 is 2.18-onetap1, and
+        // -Pvcode=25 -Pvname=2.18-onetap2 make the second. The next release has to be above both.
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 24         // 1 browser wrapper, 2+ native; same key, so each installs over the last
         versionName = (project.findProperty("vname") as String?) ?: "2.18-onetap1"
         // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
         // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
