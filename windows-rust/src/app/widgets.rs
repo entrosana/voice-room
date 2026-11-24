@@ -476,11 +476,29 @@ pub fn small_ctl(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, warn: bool) -> Respo
     resp
 }
 
-/// .acct-btn: the pill in the top right corner ("Individual login", or your name once logged in).
-pub fn account_pill(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, logged_in: bool, max_width: f32) -> Response {
+/// The number on the account pill: how many asked to be your contact and wait for your answer (0.6.3, the
+/// owner: «also make a info number showing on account name if there is a contact request»). Nothing at 0,
+/// "9+" above 9.
+pub fn badge_text(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1..=9 => Some(n.to_string()),
+        _ => Some("9+".to_string()),
+    }
+}
+
+/// .acct-btn: the pill in the top right corner ("Individual login", or your name once logged in). `count`:
+/// open contact requests, drawn after the name as a bubble in the room's colour with the soft ring of the
+/// page's .acct-btn.news.
+pub fn account_pill(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, logged_in: bool, count: usize, max_width: f32) -> Response {
     let pad = s.small;
-    let plain = clipped(ui, label, theme::mono(s.small), p.ink2, 0.04 * s.small, (max_width - 2.0 * pad - 2.0).max(40.0));
-    let size = vec2(plain.size().x + 2.0 * pad + 2.0, (s.small * 2.5 + 2.0).round());
+    let badge = badge_text(count).map(|t| theme::line(ui, &t, theme::mono(s.small * 0.85), p.bg, 0.0));
+    let bh = (s.small * 1.25).round();
+    let bw = badge.as_ref().map(|g| (g.size().x + 0.7 * s.small).max(bh)).unwrap_or(0.0);
+    let extra = if badge.is_some() { (0.45 * s.small).round() + bw } else { 0.0 };
+    let room = (max_width - 2.0 * pad - 2.0 - extra).max(40.0);
+    let plain = clipped(ui, label, theme::mono(s.small), p.ink2, 0.04 * s.small, room);
+    let size = vec2(plain.size().x + extra + 2.0 * pad + 2.0, (s.small * 2.5 + 2.0).round());
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), size.y.max(34.0)), Sense::hover());
     let rect = Rect::from_min_size(pos2(row.max.x - size.x, row.min.y), size);
     boxes::mark(".acct-btn", rect);
@@ -488,8 +506,16 @@ pub fn account_pill(ui: &mut Ui, p: &Pal, s: &Sz, label: &str, logged_in: bool, 
     let color = if logged_in || resp.hovered() { p.ink } else { p.ink2 };
     let border = if resp.hovered() { p.muted } else if logged_in { alpha(p.seal, 0.6) } else { p.control };
     ui.painter().rect_stroke(rect, CornerRadius::same(255), Stroke::new(1.0_f32, border), StrokeKind::Inside);
-    let g = clipped(ui, label, theme::mono(s.small), color, 0.04 * s.small, (max_width - 2.0 * pad - 2.0).max(40.0));
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, color);
+    let g = clipped(ui, label, theme::mono(s.small), color, 0.04 * s.small, room);
+    // without a number this is the old place exactly: the name in the middle of the pill
+    ui.painter().galley(pos2(rect.min.x + pad + 1.0, rect.center().y - g.size().y / 2.0), g, color);
+    if let Some(n) = badge {
+        let c = pos2(rect.max.x - pad - 1.0 - bw / 2.0, rect.center().y);
+        let b = Rect::from_center_size(c, vec2(bw, bh));
+        ui.painter().rect_filled(b.expand(3.0), CornerRadius::same(255), alpha(p.seal, 0.2));
+        ui.painter().rect_filled(b, CornerRadius::same(255), p.seal);
+        ui.painter().galley(pos2(c.x - n.size().x / 2.0, mid16(ui.ctx(), c.y, &n)), n, p.bg);
+    }
     resp
 }
 
@@ -948,4 +974,18 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
         ui.painter().galley(pos2(after, y), you, p.muted);
     }
     (clicked, Some(c))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::badge_text;
+
+    #[test]
+    fn the_request_number_hides_at_zero_and_stops_at_nine() {
+        assert_eq!(badge_text(0), None);
+        assert_eq!(badge_text(1).as_deref(), Some("1"));
+        assert_eq!(badge_text(9).as_deref(), Some("9"));
+        assert_eq!(badge_text(10).as_deref(), Some("9+"));
+        assert_eq!(badge_text(250).as_deref(), Some("9+"));
+    }
 }

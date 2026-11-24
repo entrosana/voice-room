@@ -203,11 +203,8 @@ pub struct State {
     pub book: api::Book,
     pub book_loaded: bool,
     pub book_stale: bool,
-    /// The call ringing for you now.
+    /// The call ringing for you now (in a room the room plays the ring once every 7 s: in_room).
     pub ring: Option<Ringing>,
-    /// Counts the rings that came while you were in a room: the room plays one plop for each (the ring
-    /// itself would reach the others through the microphone).
-    pub ring_cue: u64,
     /// The calls you placed from the room you are in, and what the site last said about the last try.
     pub placed: Vec<api::Placed>,
     pub placed_msg: String,
@@ -333,8 +330,6 @@ pub enum Cmd {
     Ring(Vec<String>),
     /// Hang up the calls of yours that still ring.
     HangUp,
-    /// Forget the lines about the calls you placed.
-    ClearPlaced,
     /// The call that rings for you: answer it (with an encrypted room's password, or ""), or say no.
     Answer(String),
     Decline,
@@ -636,7 +631,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     }
                     refresh(&site, &st, &mut want).await;
                 }
-                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline | Cmd::ClearPlaced)) => {
+                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline)) => {
                     calls_cmd(&site, &st, &watch, c).await;
                 }
                 Some(Cmd::Ring(_)) => set(&st, |s| {
@@ -947,10 +942,20 @@ async fn load_book(site: &api::Site, st: &Shared) {
     let Some(asker) = account_of(st) else { return };
     match site.book(&asker).await {
         Ok(b) => set(st, |s| {
+            let before = if s.book_loaded { Some(s.book.incoming.len()) } else { None };
             s.book = b;
             s.book_loaded = true;
             s.book_stale = false;
             s.busy = false;
+            // the number on the account name (0.6.3) follows this count
+            let n = s.book.incoming.len();
+            if before != Some(n) {
+                log::info!("contacts: {}", match n {
+                    0 => "no request waiting".to_string(),
+                    1 => "1 request waiting".to_string(),
+                    _ => format!("{n} requests waiting"),
+                });
+            }
         }),
         Err(e) if e.downcast_ref::<api::JoinRefused>().map(|r| r.status == 401).unwrap_or(false) => logged_out(site, st),
         Err(_) => card(st, NETWORK, true),
@@ -1021,12 +1026,23 @@ async fn calls_cmd(site: &api::Site, st: &Shared, watch: &watch::Shared, cmd: Cm
                 }
             }
         }
-        Cmd::ClearPlaced => set(st, |s| {
-            s.placed.clear();
-            s.placed_msg.clear();
-        }),
         _ => {}
     }
+}
+
+/// An answered call's line says "Joined" this long, then goes.
+const JOINED_SHOWN: Duration = Duration::from_secs(60);
+
+/// The caller sees a callee only while it rings and once they joined (owner 2026-11-24: «The account called is
+/// only visible while calling and if joined, not after call didnt come trhough»): "Ringing…", "Answering…", then
+/// "Joined" for a minute. Declined, no answer, hung up, in the room already, not a contact: the line goes at once.
+fn keep_placed(s: &mut State) {
+    let now = std::time::Instant::now();
+    s.placed.retain_mut(|c| match c.state.as_str() {
+        "ringing" | "answering" => true,
+        "answered" => now < *c.joined_until.get_or_insert(now + JOINED_SHOWN),
+        _ => false,
+    });
 }
 
 /// The ring stops (that call's, or any): no card, no sound.
@@ -1055,6 +1071,7 @@ async fn place_calls(site: &api::Site, st: &Shared, room_id: &str, to: &[String]
                     s.placed.retain(|x| x.to != c.to);
                     s.placed.push(c);
                 }
+                keep_placed(s); // not rung (here, not a contact): no line
             });
             None
         }
@@ -1082,25 +1099,32 @@ fn placed_live(st: &Shared) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// How the calls that still ring stand now.
-async fn poll_placed(site: &api::Site, st: &Shared) {
-    let ids = placed_live(st);
-    let Some(asker) = account_of(st) else { return };
-    if ids.is_empty() {
-        return;
-    }
-    if let Ok(states) = site.call_states(&asker, &ids).await {
-        set(st, |s| {
-            for (id, state) in states {
-                if let Some(c) = s.placed.iter_mut().find(|c| c.id == id) {
-                    c.state = state;
-                }
-            }
-        });
-    }
+/// Lines of calls you placed are still shown (ringing, or "Joined" for a while): the room keeps looking.
+fn placed_any(st: &Shared) -> bool {
+    st.lock().map(|s| !s.placed.is_empty()).unwrap_or(false)
 }
 
-/// Hangs up every call of yours that still rings.
+/// How the calls that still ring stand now; lines that are over go (keep_placed).
+async fn poll_placed(site: &api::Site, st: &Shared) {
+    let ids = placed_live(st);
+    if let (false, Some(asker)) = (ids.is_empty(), account_of(st)) {
+        if let Ok(states) = site.call_states(&asker, &ids).await {
+            set(st, |s| {
+                for (id, state) in states {
+                    if let Some(c) = s.placed.iter_mut().find(|c| c.id == id) {
+                        if c.state != state {
+                            log::info!("a call you placed: {} -> {state}", c.state);
+                            c.state = state;
+                        }
+                    }
+                }
+            });
+        }
+    }
+    set(st, keep_placed);
+}
+
+/// Hangs up every call of yours that still rings: their lines go.
 async fn hang_up(site: &api::Site, st: &Shared) {
     let Some(asker) = account_of(st) else { return };
     for id in placed_live(st) {
@@ -1112,6 +1136,7 @@ async fn hang_up(site: &api::Site, st: &Shared) {
             });
         }
     }
+    set(st, keep_placed);
 }
 
 /// Answering did not bring you in: say why on the ring (it can be tried again), or end it.
@@ -1917,10 +1942,20 @@ struct Sfx {
     alive: HashSet<String>,
     /// identity -> packets received, and when that count last grew
     seen: HashMap<String, (u64, tokio::time::Instant)>,
-    /// A plop was just played: the microphone has to stay silent for it.
+    /// A plop (or the ring) was just played: the microphone has to stay silent for it, this long.
     played: bool,
+    gate_for: Duration,
     /// The volume slider's value: the plops follow it.
     volume: u32,
+}
+
+/// A call rings for you while you are in a room: the ring once this often (the page's and Android's "call
+/// waiting"), never the loop, which the microphone would carry to the others.
+const RING_EVERY: Duration = Duration::from_secs(7);
+
+/// The ring in a room as the page and Android play it: half its level, following the volume slider.
+fn ring_gain(volume: u32) -> f32 {
+    0.5 * (volume as f32 / 50.0).min(1.0)
 }
 
 /// Without any audio packet for this long, someone with their microphone on is gone (Opus sends a little
@@ -1936,8 +1971,20 @@ impl Sfx {
             alive: HashSet::new(),
             seen: HashMap::new(),
             played: false,
+            gate_for: sound::LENGTH,
             volume,
         }
+    }
+
+    /// The ring once, for a call that rings for you while you are here; the microphone stays silent for it.
+    fn ring(&mut self) {
+        let gain = ring_gain(self.volume);
+        if gain > 0.0 {
+            self.played = true;
+            self.gate_for = sound::RING_LENGTH;
+            log::info!("a call rings here in the room: the ring once, the microphone silent while it sounds");
+        }
+        sound::play(sound::Plop::Ring, gain);
     }
 
     fn quiet(&mut self, ms: u64) {
@@ -1953,6 +2000,7 @@ impl Sfx {
         let gain = plop_gain(self.volume);
         if gain > 0.0 {
             self.played = true; // only a plop that sounds needs the microphone kept silent
+            self.gate_for = sound::LENGTH;
         }
         sound::play(which, gain);
     }
@@ -2316,7 +2364,7 @@ async fn in_room(
     // calls (CALLS.md): the ones you place are looked at every 2 s while they ring; a call that rings for
     // you while you are here plays one plop (through the gate), not the ring; answering it leaves this room
     let mut call_tick = tokio::time::interval(Duration::from_secs(2));
-    let mut cue_seen = st.lock().map(|s| s.ring_cue).unwrap_or(0);
+    let mut ring_next: Option<tokio::time::Instant> = None;
     let mut answer_next: Option<String> = None;
     set(st, |s| {
         s.placed.clear();
@@ -2512,13 +2560,13 @@ async fn in_room(
                     answer_next = Some(pw);
                     break TO_CALL;
                 }
-                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline | Cmd::ClearPlaced)) => {
+                Some(c @ (Cmd::BookLoad | Cmd::Contact { .. } | Cmd::Calls(_) | Cmd::Decline)) => {
                     calls_cmd(site, st, watch, c).await;
                     keep(cfg, site, st, watch);
                 }
                 Some(_) => {}
             },
-            _ = call_tick.tick(), if !placed_live(st).is_empty() => poll_placed(site, st).await,
+            _ = call_tick.tick(), if placed_any(st) => poll_placed(site, st).await,
             _ = async { tokio::time::sleep_until(notice_until.unwrap()).await }, if notice_until.is_some() => {
                 notice_until = None;
                 set(st, |s| s.room_msg.clear());
@@ -2535,10 +2583,13 @@ async fn in_room(
             }
             _ = sfx_tick.tick() => {
                 sfx.watch(&room).await;
-                let cue = st.lock().map(|s| s.ring_cue).unwrap_or(cue_seen);
-                if cue != cue_seen {
-                    cue_seen = cue;
-                    sfx.play(sound::Plop::Join); // a call rings for you: one plop, gated like the others
+                // a call rings for you (not one this device is picking up): the ring once every 7 s, gated
+                let ringing = st.lock().map(|s| s.ring.as_ref().map(|r| !r.answering).unwrap_or(false)).unwrap_or(false);
+                if !ringing {
+                    ring_next = None;
+                } else if ring_next.map(|t| tokio::time::Instant::now() >= t).unwrap_or(true) {
+                    ring_next = Some(tokio::time::Instant::now() + RING_EVERY);
+                    sfx.ring();
                 }
                 // a headset plugged in or out: the microphone list follows, as the page's does
                 mics_tick += 1;
@@ -2559,12 +2610,14 @@ async fn in_room(
             }
         }
         if std::mem::take(&mut sfx.played) {
-            // for the plop, the time it takes to come out and 0.3 s of room echo
+            // for the plop (or the ring), the time it takes to come out and 0.3 s of room echo; a gate that runs
+            // longer already (the ring's) is not cut short
             if let Some(t) = track.as_ref().filter(|t| !gated && !t.is_muted()) {
                 t.disable();
                 gated = true;
             }
-            gate_until = Some(tokio::time::Instant::now() + sound::LENGTH + Duration::from_millis(100 + 300));
+            let until = tokio::time::Instant::now() + sfx.gate_for + Duration::from_millis(100 + 300);
+            gate_until = Some(gate_until.map_or(until, |g| g.max(until)));
         }
         ctx.request_repaint();
     };
@@ -2609,6 +2662,20 @@ mod tests {
     use super::room_token;
 
     const SITE: &str = "https://voice.entrosana.com";
+
+    #[test]
+    fn a_callee_shows_only_while_it_rings_and_once_joined() {
+        let mut s = super::State::default();
+        for (id, state) in [("a", "ringing"), ("b", "answering"), ("c", "answered"), ("d", "declined"), ("e", "missed"), ("f", "cancelled"), ("g", "here"), ("h", "not_contact")] {
+            s.placed.push(crate::api::Placed { id: id.into(), to: id.into(), name: id.into(), state: state.into(), joined_until: None });
+        }
+        super::keep_placed(&mut s);
+        assert_eq!(s.placed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a", "b", "c"]);
+        // "Joined" for a minute, then the line goes too
+        s.placed[2].joined_until = Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        super::keep_placed(&mut s);
+        assert_eq!(s.placed.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
 
     #[test]
     fn room_links_as_the_page_reads_them() {

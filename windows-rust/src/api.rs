@@ -130,6 +130,8 @@ pub struct Placed {
     pub to: String,
     pub name: String,
     pub state: String,
+    /// Answered: its line says "Joined" until then (session.rs keep_placed).
+    pub joined_until: Option<std::time::Instant>,
 }
 
 /// A call ringing for you (the join stream's "call", or join.php "call incoming").
@@ -395,7 +397,7 @@ impl Site {
         let calls = v
             .get("calls")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(|c| Placed { id: s(c, "id"), to: s(c, "to"), name: s(c, "name"), state: s(c, "state") }).collect())
+            .map(|a| a.iter().map(|c| Placed { id: s(c, "id"), to: s(c, "to"), name: s(c, "name"), state: s(c, "state"), joined_until: None }).collect())
             .unwrap_or_default();
         Ok(Ok((v.get("until").and_then(Value::as_i64).unwrap_or(0), calls)))
     }

@@ -387,12 +387,14 @@ within 0.010); `test/rusttest.js` 28 of 28.
 wrote this (the EXE came from the page, so its log lies beside it on his PC), so which of the three it was on
 his PC is a reading of his words, not a finding: 1 fits them. The Windows EXE of 0.5.1 is e14's to build.
 
-## 0.6.2 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
+## 0.7.0 (2026-11-24): loudspeaker, keys, updates, lost packets, blocked networks
 
-(Written and measured as 0.5.6, on top of 0.5.5. Meanwhile 0.6.0, contacts and calls, was published from
-e14 and is merged in. The number 0.6.2 is a stand-in: e14 is building a 0.6.1 of its own, and whoever
-publishes this gives it the next free number. The numbers below are 0.5.6's; the bench tests were run again after the
-merge, and so was the calls' own test, `test/calls.js`: 23 of 23 with the Linux build. `HANDOFF.md`, top.)
+(Written and measured as 0.5.6, on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.3 (contacts and
+calls, the ring in a room, the number of open contact requests), all merged in. The number 0.7.0 is a
+stand-in: this branch called itself 0.6.1 and then 0.6.2, and e14 published a version of its own under each
+within hours; whoever publishes this gives it its number. The measurements below are 0.5.6's; after each
+merge the bench tests were run again, and so was the calls' own test, `test/calls.js`: 37 of 37 with the
+Linux build on top of 0.6.3. `HANDOFF.md`, top.)
 
 The owner, asked what the apps still lack: «Do loudspeaker choice, loss protection, network restrictions,
 updates for native, keyboard shortcuts push to talk. Only this nothing else». Written in a cloud session;
@@ -449,7 +451,7 @@ join.php allows RED but the room is encrypted (`engine.rs` `loss_floor`; the cha
 media server to a browser that listens; 30 s of speech each; "made up" is the share of the sound the
 listener had to invent):
 
-| Lost on the way | Encrypted room, before | Encrypted room, 0.6.2 | For comparison: plain room with RED |
+| Lost on the way | Encrypted room, before | Encrypted room, 0.7.0 | For comparison: plain room with RED |
 |---|---|---|---|
 | 5 % | 4.5 % made up | 0.5 % | |
 | 10 % | 9.9 % | 2.2 % | 0.9 % |
@@ -459,10 +461,13 @@ The bitrate stays the same (56 kbit/s with headers; RED: 91). What it costs: the
 from the first, and by the encoder's own rule (read in its source, not measured here) it gives up the top of
 the spectrum to fit the copy in at 24 kbit/s (12 instead of 20 kHz), and more at 16 kbit/s. How it sounds was
 not judged by ear. Told to expect 5 % or 20 %, the result was the same within the spread of
-single runs. **Where this matters and where not:** on the Metanet server sound runs over TCP: nothing is
-lost there, only late, and join.php says "no RED", so the app changes nothing. It matters on a server
-reached over UDP, and that is LiveKit Cloud, where the rooms normally run (the security page calls the
-Metanet server the reserve; I first had the two the wrong way round). **And it covers only what this app sends.** A browser talking in the same
+single runs. **Where this matters and where not** (rewritten 2026-11-24, late: the site left Metanet that
+evening for a rented server at Infomaniak; read in the e14 sessions' transcripts, not looked at on the live
+site): the app adds the copy only where join.php says RED may be used, and that is LiveKit Cloud, where the
+rooms normally run. The reserve media server is the new machine's own LiveKit now. Unlike Metanet's, which
+could only do TCP (nothing lost there, only late), it is reached over UDP, but its entry in `backends.php`
+still says "no RED", so there the app changes nothing. With UDP there, switching RED on for the reserve would
+give its plain rooms RED and its encrypted rooms this second copy: e14's to decide, not tried. **And it covers only what this app sends.** A browser talking in the same
 encrypted room: 8.2 % made up at 10 % loss, and a page cannot change that (what the encoder expects is not a
 page's to set; LiveKit's "loss proxying" switch on the bench's media server changed nothing: in 1.13.6's source no
 code switches it on). The Android app
@@ -471,12 +476,16 @@ could do what this app does; it was not touched.
 **Networks that block the room's ports.** What changed in the app: it now says so after one try, about
 15 s, as the page does. LiveKit's Rust layer tries four times, so the message used to come after a minute
 (`test/blockedrun.sh`: the bench's firewall drops what goes to the media server's sound ports; 16 s with the
-app's start). Who is shut out, corrected after reading the security page (the rooms normally run on LiveKit
-Cloud, the Metanet server is the reserve): on LiveKit Cloud a network that lets only 443 out gets into the
-rooms and misses only the join stream on port 50443 (call rings, join notes); switched to the reserve
-server, it cannot get in at all. `HANDOFF.md` has both cases and the ways round them, none tried.
+app's start). Who is shut out (the rooms normally run on LiveKit Cloud; the reserve is the site's own media
+server, since 2026-11-24 on the rented machine at Infomaniak): on LiveKit Cloud a network that lets only 443
+out gets into the rooms and misses only the join stream on port 50443. Without it this app shows joins up to
+30 s late and **does not ring for a call** (read in the code: nothing asks for calls while the stream is
+down); a page still rings by Web Push where notifications are allowed, Android by Firebase. Switched to the
+reserve server, such a network cannot get in at all (signalling on 50443, sound on 50742). Since the move
+both can be closed on the server itself, which Metanet did not allow. `HANDOFF.md` has both cases and the
+ways round them, none tried.
 
-Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; 40 with the two of 0.6.0 after the merge); the bench scripts named above; `test/layout.sh` with
+Tests: `cargo test --bin voiceroom` 38 (0.5.5: 29; with e14's own tests after the merges 40 on 0.6.0 and 42 on 0.6.3); the bench scripts named above; `test/layout.sh` with
 the loudspeaker row; `rusttest.js` 28 of 28 again with the encoder change.
 
 ## How it is built

@@ -102,6 +102,8 @@ pub struct App {
     card: Card,
     focus: bool,
     menu_open: bool,
+    /// The stale address book was asked for again (once per stale spell; see `topbar`).
+    book_asked: bool,
     /// What the window itself has to say in the open card (a field left empty, two passwords that
     /// differ); else the room thread's message shows.
     local_msg: Option<(String, bool)>,
@@ -189,6 +191,7 @@ impl App {
             card: Card::Join,
             focus: false,
             menu_open: false,
+            book_asked: false,
             local_msg: None,
             login_name: String::new(),
             login_pw: String::new(),
@@ -708,7 +711,7 @@ impl App {
         let owner = st.login.as_ref().map(|l| l.owner).unwrap_or(false);
         if self.card == Card::Owner {
             // the page's "Back to the room" pill
-            if widgets::account_pill(ui, p, s, "Back to the room", false, ui.ctx().screen_rect().width() * 0.6).clicked() {
+            if widgets::account_pill(ui, p, s, "Back to the room", false, 0, ui.ctx().screen_rect().width() * 0.6).clicked() {
                 self.open(Card::Join);
             }
             return;
@@ -719,7 +722,16 @@ impl App {
             None if self.card == Card::Join => "Individual login".to_string(),
             None => "General login".to_string(),
         };
-        let resp = widgets::account_pill(ui, p, s, &label, logged, ui.ctx().screen_rect().width() * 0.46);
+        // open contact requests: a number on the name (0.6.3). A request that came in through the join stream
+        // marks the book stale; it is read again at once, not with the next 10 s round
+        if logged && st.book_stale && !self.book_asked {
+            self.book_asked = true;
+            self.send(Cmd::BookLoad);
+        } else if !st.book_stale {
+            self.book_asked = false;
+        }
+        let asked = if logged && st.book_loaded { st.book.incoming.len() } else { 0 };
+        let resp = widgets::account_pill(ui, p, s, &label, logged, asked, ui.ctx().screen_rect().width() * 0.46);
         if resp.clicked() {
             if logged {
                 self.menu_open = !self.menu_open;
@@ -1022,6 +1034,9 @@ impl App {
         let (mut go, mut cancel) = (false, false);
         widgets::card(ui, p, s, |ui| {
             h2(ui, p, "Name and password");
+            // calls to this login on this computer: here, where the account is changed (CALLS.md)
+            self.calls_switch(ui, p, s, st);
+            ui.add_space(16.0);
             let a = widgets::field(ui, p, s, "Name", &mut self.acc_name, false, 32);
             let b = widgets::field(ui, p, s, "Current password", &mut self.acc_pw, true, 4096);
             let c = widgets::field(ui, p, s, "New password (leave empty to keep yours)", &mut self.acc_new, true, 4096);
@@ -1214,18 +1229,22 @@ impl App {
                 ui.add_space(8.0);
                 widgets::text(ui, theme::para(ui, "It starts once you have joined the room on this computer.", theme::mono(s.small), p.muted, 0.0, ui.available_width(), 1.6));
             }
-            // calls to your account (CALLS.md): only with an account
-            if st.login.is_some() {
-                ui.add_space(10.0);
-                let label = theme::line(ui, "Calls ring on this computer", theme::mono(s.small), p.ink2, 0.04 * s.small);
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
-                    ui.painter().galley(pos2(r.min.x, widgets::mid16(ui.ctx(), r.center().y, &label)), label, p.ink2);
-                    ui.add_space((ui.available_width() - 46.0).max(12.0));
-                    if widgets::switch(ui, p, st.calls, true).clicked() {
-                        self.send(Cmd::Calls(!st.calls));
-                    }
-                });
+        });
+    }
+
+    /// "Calls ring on this computer" (CALLS.md): where the account is changed, as the owner wants it (owner
+    /// 2026-11-24: «Locate it where indi accounts have their settings of profile management», «I said the switch
+    /// should be only on the page where account is modified»): an individual login's "Name and password", the
+    /// owner's dashboard.
+    fn calls_switch(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
+        let label = theme::line(ui, "Calls ring on this computer", theme::mono(s.small), p.ink2, 0.04 * s.small);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(label.size().x, 26.0), Sense::hover());
+            boxes::mark("#callsRow", r);
+            ui.painter().galley(pos2(r.min.x, widgets::mid16(ui.ctx(), r.center().y, &label)), label, p.ink2);
+            ui.add_space((ui.available_width() - 46.0).max(12.0));
+            if widgets::switch(ui, p, st.calls, true).clicked() {
+                self.send(Cmd::Calls(!st.calls));
             }
         });
     }
@@ -1421,31 +1440,24 @@ impl App {
                 self.picked.clear();
             }
         }
+        // a callee shows only while it rings and once joined (owner 2026-11-24: «The account called is only visible
+        // while calling and if joined, not after call didnt come trhough»; session.rs keep_placed drops the rest)
         if !st.placed.is_empty() {
             ui.add_space(10.0);
             for c in &st.placed {
                 let word = match c.state.as_str() {
                     "ringing" => "Ringing…",
                     "answering" => "Answering…",
-                    "answered" => "Answered",
-                    "declined" => "Declined",
-                    "missed" => "No answer",
-                    "cancelled" => "Hung up",
-                    "here" => "In the room already",
-                    "not_contact" => "Not a contact (any more)",
-                    other => other,
+                    _ => "Joined",
                 };
                 let name = if c.name.is_empty() { st.book.contacts.iter().find(|x| x.id == c.to).map(|x| x.name.as_str()).unwrap_or("Someone") } else { c.name.as_str() };
                 name_row(ui, p, s, name, word, &[]);
             }
-            ui.add_space(6.0);
-            let live = st.placed.iter().any(|c| matches!(c.state.as_str(), "ringing" | "answering"));
-            if live {
+            if st.placed.iter().any(|c| matches!(c.state.as_str(), "ringing" | "answering")) {
+                ui.add_space(6.0);
                 if widgets::small_ctl(ui, p, s, "Hang up", true).clicked() {
                     self.send(Cmd::HangUp);
                 }
-            } else if widgets::small_ctl(ui, p, s, "Done", false).clicked() {
-                self.send(Cmd::ClearPlaced);
             }
         }
         if !st.placed_msg.is_empty() {
