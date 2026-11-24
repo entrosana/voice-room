@@ -437,6 +437,15 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
   space bar only while it is worked with the keyboard (Tab, Enter); right after
   a click with the mouse both keys work. The Mute button's `title` says it.
   `bench/keysout.js` (34 checks).
+  The Android app has the same two keys for when a keyboard is attached (a
+  tablet, a Chromebook): `MicKeys.kt`, taken in `MainActivity.dispatchKeyEvent`
+  before the views get them, because Android gives the keyboard to some button
+  by itself at the first key press after a touch. Written 2026-11-24 without an
+  Android build: `MicKeysTest` (11 tests) runs on a plain JVM, and the new code
+  in the activity was compiled against Android's own classes; building it and
+  trying it with a keyboard are still to do. Its "Your microphone and
+  loudspeaker" list has been the loudspeaker choice there all along (on a phone
+  the microphone goes with the sound).
 - Visualizer: a ring of 40 frequency bars around each avatar, fed only by that
   participant's own mic track (WebAudio analyser on the local mic or on the
   received track, into a zero-gain sink, so nothing plays twice). Muted = still,
