@@ -294,6 +294,21 @@ const loginPrefix = (token) => crypto.createHash('sha256').update('voice-room-lo
     check('update: Anna\'s device keeps calls, drops join notes', r.j.ok === true && php('echo json_encode(json_decode(file_get_contents(SUBS_FILE), true)["subs"]["fakeanna"]["joins"]);').trim() === 'false');
     check('update: not someone else\'s device', (await post({ action: 'update', grant: lg.cara, sid: 'fakeanna', joins: true }, undefined, 'notify.php')).j.ok === false);
     check('subscribe: both off is refused', (await post({ action: 'subscribe', grant: lg.anna, joins: false, calls: false, subscription: {} }, undefined, 'notify.php')).j.error === 'nothing');
+    // the two subscribe paths all the way through (2026-11-24: fcm_subscribe's closure missed $flags and failed live).
+    // Nothing leaves this machine: the browser key is random (no ECDH, the hello fails before any request), and the
+    // Firebase key below cannot sign (no access token, no request).
+    const subOf = (sid) => JSON.parse(php('echo json_encode(json_decode(file_get_contents(SUBS_FILE), true)["subs"][$argv[1]] ?? null);', sid));
+    const web = await post({ action: 'subscribe', grant: lg.cara, joins: false, calls: true,
+      subscription: { endpoint: 'https://fcm.googleapis.com/fcm/send/bench-' + crypto.randomBytes(6).toString('hex'), keys: { p256dh: b64u(crypto.randomBytes(65)), auth: b64u(crypto.randomBytes(16)) } } }, undefined, 'notify.php');
+    const ws = web.j && web.j.sid && subOf(web.j.sid);
+    check('subscribe (browser): stored with its choices and its login', web.s === 200 && ws && ws.joins === false && ws.calls === true && ws.person === ids.cara
+      && ws.login === loginPrefix(A.cara.login), JSON.stringify([web.s, web.j, ws]));
+    fs.writeFileSync(path.join(V, 'fcm-sa.json'), JSON.stringify({ private_key: 'not a key', client_email: 'bench@invalid', project_id: 'bench' }));
+    const app = await post({ action: 'subscribe', grant: lg.cara, fcm: 'bench-token-' + crypto.randomBytes(6).toString('hex'), joins: false, calls: true, caps: ['call', 'x'] }, undefined, 'notify.php');
+    fs.unlinkSync(path.join(V, 'fcm-sa.json'));
+    const as2 = app.j && app.j.sid && subOf(app.j.sid);
+    check('subscribe (Android app): stored with its choices, caps and login', app.s === 200 && as2 && as2.joins === false && as2.calls === true
+      && JSON.stringify(as2.caps) === '["call"]' && as2.login === loginPrefix(A.cara.login), JSON.stringify([app.s, app.j, as2]));
     check('calls go to Anna\'s device, join notes not', php('echo count(account_subs("' + ids.anna + '", "calls")), count(account_subs("' + ids.anna + '", "joins"));').trim() === '10');
     // a guest joins Lounge: Ben's device (join notes on) is told, Anna's (calls only) is not
     const g = await post({ name: 'Gus', room: lounge, device: 'gusdevice01' });
