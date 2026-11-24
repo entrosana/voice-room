@@ -1691,7 +1691,9 @@
     if (ev.target && ev.target.tagName === 'SELECT') listKeys = true;
   }, true);
   document.addEventListener('keydown', (ev) => {
-    if (!room || ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
+    // only once the room is there: while it is still connecting there is no microphone to switch
+    if (!room || room.state === 'connecting' || room.state === 'disconnected') return;
+    if (ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
     if (ev.key === 'm' || ev.key === 'M') {
       if (!ev.repeat) { ev.preventDefault(); talkKey = false; setMic(); }
     } else if (ev.key === ' ') {
