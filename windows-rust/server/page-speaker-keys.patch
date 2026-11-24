@@ -1,7 +1,7 @@
 From c059de30c5004f88b7052ed6c98d056f62b24a61 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 24 Nov 2026 11:18:37 +0000
-Subject: [PATCH 1/3] Page: a loudspeaker list, and the keys M and space bar
+Subject: [PATCH 1/4] Page: a loudspeaker list, and the keys M and space bar
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -409,7 +409,7 @@ index 54dfae7..8199ff8 100644
 From 7ab958825cacc660a56136c2a5cbccb48186a2f1 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 24 Nov 2026 12:29:22 +0000
-Subject: [PATCH 2/3] Page keys: M and the space bar work right after a click
+Subject: [PATCH 2/4] Page keys: M and the space bar work right after a click
  on Mute
 
 After a click with the mouse a button keeps the keyboard as the browser
@@ -596,7 +596,7 @@ index 9212d45..a084dbf 100644
 From 030cd4c8f0905044a81557382b0f5067070dfa02 Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
 Date: Tue, 24 Nov 2026 13:08:56 +0000
-Subject: [PATCH 3/3] README: the loudspeaker list and the keys
+Subject: [PATCH 3/4] README: the loudspeaker list and the keys
 
 Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01FU2KTzbkYuSQ5U2CfsGK1f
@@ -630,6 +630,42 @@ index 8ba7f14..a5afb60 100644
  - Visualizer: a ring of 40 frequency bars around each avatar, fed only by that
    participant's own mic track (WebAudio analyser on the local mic or on the
    received track, into a zero-gain sink, so nothing plays twice). Muted = still,
+-- 
+2.43.0
+
+
+From a3f3b56e1472bc47375f4bbe6add0ae9e6b34bdb Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 24 Nov 2026 13:22:17 +0000
+Subject: [PATCH 4/4] Page keys: only once the room is connected
+
+While the room is still connecting there is no microphone to switch; a key
+pressed then would have asked for one and shown its error. Now the keys
+wait for the room, as in the native app.
+
+bench/keysout.js (34) and bench/optstest.js pass.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01FU2KTzbkYuSQ5U2CfsGK1f
+---
+ site/app.js | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/site/app.js b/site/app.js
+index a084dbf..ca62440 100644
+--- a/site/app.js
++++ b/site/app.js
+@@ -1691,7 +1691,9 @@
+     if (ev.target && ev.target.tagName === 'SELECT') listKeys = true;
+   }, true);
+   document.addEventListener('keydown', (ev) => {
+-    if (!room || ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
++    // only once the room is there: while it is still connecting there is no microphone to switch
++    if (!room || room.state === 'connecting' || room.state === 'disconnected') return;
++    if (ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
+     if (ev.key === 'm' || ev.key === 'M') {
+       if (!ev.repeat) { ev.preventDefault(); talkKey = false; setMic(); }
+     } else if (ev.key === ' ') {
 -- 
 2.43.0
 

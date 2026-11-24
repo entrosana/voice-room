@@ -215,9 +215,9 @@ they come.
 
 What 0.5.6 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choice … keyboard shortcuts push to
 talk»): "Your loudspeaker" in Options under the microphone, and in the room M to mute and unmute and the
-space bar to talk while held. Three commits on top of `main` (2276e13): `site/index.php`, `site/app.js`,
+space bar to talk while held. Four commits on top of `main` (2276e13): `site/index.php`, `site/app.js`,
 `bench/keysout.js` (34 checks; `bench/optstest.js` passes unchanged), `README.md`. They are the cloud
-session's branch `web-speaker-keys`; this file is the same three commits as a patch, kept here so they are
+session's branch `web-speaker-keys`; this file is the same four commits as a patch, kept here so they are
 not lost with the session:
 
     git checkout -b web-speaker-keys main && git am ../<worktree>/windows-rust/server/page-speaker-keys.patch

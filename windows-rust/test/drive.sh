@@ -10,17 +10,24 @@ BIN=${BIN:-$H/../target/debug/voiceroom}
 xvfb() {
   pgrep -f "Xvfb :97" > /dev/null && return
   rm -f /tmp/.X11-unix/X97 /tmp/.X97-lock
-  (Xvfb :97 -screen 0 1400x1100x24 -nolisten tcp >"$D/xvfb.log" 2>&1 & echo $! > "$D/xvfb.pid"); sleep 1.5
+  # -noreset: without it the display starts over each time its last program ends, and a program that
+  # comes in that moment is turned away ("Failed to open connection")
+  (Xvfb :97 -screen 0 1400x1100x24 -nolisten tcp -noreset >"$D/xvfb.log" 2>&1 & echo $! > "$D/xvfb.pid"); sleep 1.5
 }
 start() {   # start DATA_DIR [VAR=value ...]
   xvfb
   local data=$1; shift
   mkdir -p "$data"
-  env -u XDG_RUNTIME_DIR -u WAYLAND_DISPLAY PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent \
-    VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$data" VOICEROOM_TEST_TONE=1 VOICEROOM_MULTI=1 "$@" \
-    "$BIN" > "$data/app.log" 2>&1 &
-  echo $! > "$data/pid"
-  for i in $(seq 1 40); do WID=$(xdotool search --name "Voice Room" 2>/dev/null | head -1); [ -n "$WID" ] && break; sleep 0.25; done
+  local try
+  for try in 1 2; do   # a display that turned the program away: once more
+    env -u XDG_RUNTIME_DIR -u WAYLAND_DISPLAY PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH=/nonexistent \
+      VOICEROOM_SITE=http://localhost:8790 VOICEROOM_DATA="$data" VOICEROOM_TEST_TONE=1 VOICEROOM_MULTI=1 "$@" \
+      "$BIN" > "$data/app.log" 2>&1 &
+    echo $! > "$data/pid"
+    for i in $(seq 1 40); do WID=$(xdotool search --name "Voice Room" 2>/dev/null | head -1); [ -n "$WID" ] && break; sleep 0.25; done
+    [ -n "$WID" ] && break
+    kill "$(cat "$data/pid")" 2>/dev/null; sleep 1
+  done
   sleep 1.5
   eval "$(xdotool getwindowgeometry --shell $WID)"; WX=$X; WY=$Y
   xdotool windowfocus $WID 2>/dev/null
