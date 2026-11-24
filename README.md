@@ -422,6 +422,21 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
 - Adaptation protects the speaker's upload only. Each listener receives every
   active speaker at that speaker's rate (the SFU does not transcode audio).
 - Browser echo cancellation, noise suppression and auto gain are on.
+- Loudspeaker (since 2026-11-24, not live yet): in Options under the microphone,
+  "Your loudspeaker", shown while you are in the room and the browser names two
+  or more to the page (tested in Chromium only; Chrome and Edge do; a browser
+  that keeps them to itself, as Safari and every browser on an iPhone, never
+  shows the row). "Default" follows the system.
+  The choice is remembered per device (`voice.out`) and taken again at the next
+  join if it is plugged in; it carries the voices and, in Chrome and Edge, what
+  goes through the page's own sound engine (the louder half of the volume row,
+  the plops). `bench/keysout.js`.
+- Keys in the room (since 2026-11-24, not live yet): M mutes and unmutes; while
+  muted, the space bar talks for as long as it is held. Not while typing or in
+  a list, not with Ctrl, Alt or the Windows/Command key. A button takes the
+  space bar only while it is worked with the keyboard (Tab, Enter); right after
+  a click with the mouse both keys work. The Mute button's `title` says it.
+  `bench/keysout.js` (34 checks).
 - Visualizer: a ring of 40 frequency bars around each avatar, fed only by that
   participant's own mic track (WebAudio analyser on the local mic or on the
   received track, into a zero-gain sink, so nothing plays twice). Muted = still,
