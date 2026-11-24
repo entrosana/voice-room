@@ -17,11 +17,8 @@ android {
         applicationId = "com.entrosana.voiceroom"
         minSdk = 26
         targetSdk = 34
-        // 23 is 2.18, the published version. One-tap test version, not published; its name was agreed with the
-        // owner (2026-11-23). An update test needs two builds, an older and a newer one: 24 is 2.18-onetap1, and
-        // -Pvcode=25 -Pvname=2.18-onetap2 make the second. The next release has to be above both.
-        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 24         // 1 browser wrapper, 2+ native; same key, so each installs over the last
-        versionName = (project.findProperty("vname") as String?) ?: "2.18-onetap1"
+        versionCode = (project.findProperty("vcode") as String?)?.toInt() ?: 23         // 1 browser wrapper, 2+ native; same key, so each installs over the last
+        versionName = "2.18"
         // The site the app talks to (join.php, notify.php, updates). Fixed for release builds;
         // a debug build can be pointed at a test server: -Psite=http://10.0.2.2:8791 (debug only, below).
         buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")
@@ -30,6 +27,14 @@ android {
         val updates = (project.findProperty("updates") as String?) ?: "download/"
         require(Regex("^([A-Za-z0-9_-]+/)+$").matches(updates)) { "-Pupdates: folders on the site, ending in /" }
         buildConfigField("String", "UPDATES", "\"$updates\"")
+        // One-tap test version, not published. The two version lines at the top of this block stay as main has
+        // them, so that a new release there merges in without a conflict; the test version takes its own from
+        // them: one above the published versionCode, and the published name with "-onetap1" (the form of the name
+        // was agreed with the owner, 2026-11-23). An update test needs a second, newer build:
+        // -Pvcode=<two above the published one> -Pvname=<published name>-onetap2. The next release has to be
+        // above both once they are on a phone.
+        if (project.findProperty("vcode") == null) versionCode = (versionCode ?: 0) + 1
+        versionName = (project.findProperty("vname") as String?) ?: "$versionName-onetap1"
         // Phones: 64- and 32-bit ARM. WebRTC is ~12 MB per CPU type, so the
         // emulator ones are left out unless asked for (-Pabis=x86_64 for a test build).
         ndk {

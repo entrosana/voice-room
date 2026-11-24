@@ -133,8 +133,10 @@ like v1 (the Trusted Web Activity), so v2 installs as an update; minSdk 26.
   between two debug builds on an emulator against a local bench (2026-11-23, without Google Play:
   Android 12 and 14 one tap and no question from Android once the permission is there, three taps the
   first time; Android 11 one tap more each time for Android's own question, and the app is ended at the
-  permission switch and goes on by itself). The two test builds are 2.18-onetap1 and 2.18-onetap2
-  (`-Pvcode=N -Pvname=NAME`; versionCode above the published one, and the next release above both);
+  permission switch and goes on by itself). The test build takes its version from the published one
+  in `app/build.gradle.kts`: one versionCode above it and its name with "-onetap1" (2.18-onetap1 on
+  2.18); the second build of an update test is `-Pvcode=<two above> -Pvname=<name>-onetap2`. The next
+  release has to be above both once they are on a phone;
   `-Pupdates=download/onetap/` makes a build look in a folder of its own on the site, so that what lies
   there is offered to it alone. `publish.sh` refuses a build whose name has "test" or "onetap" in it.
 - Not in the app: the owner's Mute/Remove buttons (the owner dashboard does that).
