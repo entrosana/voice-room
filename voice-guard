@@ -18,7 +18,7 @@
 # Testing: VOICE_GUARD_DRYRUN=1 prints instead of sending; VOICE_GUARD_LOG=<file> reads a local
 # copy of the join log instead of Metanet's (and VOICE_GUARD_STATE=<file> keeps its own state);
 # VOICE_GUARD_URL=<site> and VOICE_GUARD_HOME=<folder> point the check at a bench and a local
-# folder laid out like the Metanet home, instead of the live site and ssh metanet.
+# folder laid out like the Metanet home, instead of the live site and ssh voicehost.
 set -uo pipefail
 URL="${VOICE_GUARD_URL:-https://voice.entrosana.com}"
 STATE="${VOICE_GUARD_STATE:-$HOME/.local/state/voice-room/owner-watch}"
@@ -58,7 +58,7 @@ check() {
       -o -name joins.log -o -name voice-data \) -printf "secret-looking file in the webroot: %p\n"
     echo "ok-ssh"'
   if [ -n "${VOICE_GUARD_HOME:-}" ]; then out=$(HOME="$VOICE_GUARD_HOME" bash -c "$remote" 2>&1)
-  else out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1) || { sleep 10; out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes metanet "$remote" 2>&1); }; fi
+  else out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes voicehost "$remote" 2>&1) || { sleep 10; out=$(ssh -n -o ConnectTimeout=15 -o BatchMode=yes voicehost "$remote" 2>&1); }; fi
   if ! printf '%s\n' "$out" | grep -q '^ok-ssh$'; then
     bad+=("could not check Metanet over ssh: $(printf '%s' "$out" | head -1)")
   fi
@@ -111,8 +111,8 @@ owner_watch() {
     out=$(bash -c "$remote" _ "$VOICE_GUARD_LOG" "$ino" "$off") || { echo "owner-watch: reading the log failed" >&2; return 1; }
   else
     # one retry for a real ssh hiccup
-    out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote") \
-      || { sleep 10; out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes metanet "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote"); } \
+    out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes voicehost "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote") \
+      || { sleep 10; out=$(ssh -o ConnectTimeout=15 -o BatchMode=yes voicehost "bash -s -- ~/voice-data/state/joins.log $ino $off" <<< "$remote"); } \
       || { echo "owner-watch: Metanet not reachable (twice)" >&2; return 1; }
   fi
   head=$(printf '%s\n' "$out" | head -1)

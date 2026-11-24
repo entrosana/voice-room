@@ -859,6 +859,19 @@ if ($app) {
       <button class="primary" type="submit">Save</button>
       <?php if ($amsg !== ''): ?><p class="msg err" role="alert"><?= $e($amsg) ?></p><?php endif; ?>
     </form>
+    <!-- "Calls ring here" for the owner in this browser (CALLS.md; owner 2026-11-24: «I said the switch should be only
+         on the page where account is modified»; an individual login has it under "Name and password" on the room
+         page). owner.js shows it and keeps the push subscription in line; not in the Android app, which has its
+         own switch above this page. -->
+    <div id="ownerCalls" class="callsbox" hidden>
+      <p class="callshead">On this device</p>
+      <div class="quality callsrow">
+        <span id="oCLabel" class="qlabel">Calls ring here</span>
+        <button id="oCallsBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="oCLabel"><span></span></button>
+        <span id="oCInfo" class="qinfo" aria-live="polite"></span>
+        <button id="oCallsAllow" type="button" class="linkbtn copylink" hidden>Allow notifications</button>
+      </div>
+    </div>
   </section>
 
   <form method="post" action="owner" class="out">

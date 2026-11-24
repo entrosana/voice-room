@@ -39,8 +39,10 @@ and can't be called. A person who was given a link but never chose a password is
 - Answering lets the callee into that room without its password: the call is the invitation. Only an
   end-to-end encrypted room still needs its password, because its key comes from the password and never
   reaches the server (see "Answering an encrypted room").
-- Decline: the caller sees "Declined". No answer in 30 s: the caller sees "No answer", the callee gets
+- Decline: the caller's line for that person goes. No answer in 30 s: the line goes, the callee gets
   "Missed call from <name>". The caller can hang up while it rings: the callee gets "Missed call from <name>".
+  (Until 2026-11-24 the caller saw "Declined" / "No answer" for a minute; the owner: «The account called is only
+  visible while calling and if joined, not after call didnt come trhough».)
 - Someone already in that room is not rung (state `here`).
 - Limits: one ring at a time from the same caller to the same callee; 30 rings per caller per hour.
 
@@ -127,8 +129,12 @@ push there must show something); the page drops a stale ring when it opens (call
 
 With `caps: ["call"]`: data only, priority high, TTL 30 s, all fields strings:
 
-    {type: "call", call, from, room, room_id, e2ee: "1"|"", until, title, body, tag}
+    {type: "call", call, caller, room, room_id, e2ee: "1"|"", until, title, body, tag}
     {type: "call_end", call, why: "answered"|"declined"|"missed"|"cancelled", title, body, tag}
+
+The caller's name is `caller`, not `from`: FCM refuses the data key "from" (HTTP 400 "Invalid data payload key:
+from"; also reserved: "notification", "message_type", keys starting with "google" or "gcm"). Android up to 2.18.1
+reads `from`, so it rings with "Someone"; read `caller`, falling back to `from`.
 
 `call_end` with answered/declined just stops the ring; missed/cancelled turn it into "Missed call from
 <name>". Without caps: a notification like a join note (channel `joins`, sound), the missed note replaces
@@ -155,17 +161,33 @@ EventSource without credentials, the join proof (a "listen" one) in its URL.
 
 - An address book ("Contacts"): the connected contacts; Requests (Accept / Decline); open requests
   (Waiting for <name>, Cancel); a name field to add someone. Only when logged in (account or owner).
+- The number of Requests waiting (`incoming.length`) on the account name, owner included (owner, 2026-11-24: «also
+  make a info number showing on account name if there is a contact request», then «Do the notification counter like
+  telegram on the account name», then «i want it like this on the left outer corner»): a red counter on the account
+  pill's top-left corner, half outside it, as a phone's app badge: #E53935, the number white and bold in the normal
+  sans face, round for 1 to 9, a pill for "9+", none at 0; the menu keeps "Contacts (N new)". It follows the address book: asked again on a `contact` push or stream event, and in Android
+  2.18.3 each time the app comes back to the front. Page and Android 2.18.3, native 0.6.3.
 - In a room: "Call into this room" opens the contacts with tick boxes (people already in the room are
-  shown as here, not tickable) and a Call button. Then a line per callee: Ringing…, Answering…, Joined /
-  Declined / No answer, and Hang up while any rings. Poll `call state` every 2 s while any rings.
+  shown as here, not tickable) and a Call button. Then a line per callee while it rings (Ringing…,
+  Answering…) and once that person joined (Joined, for a minute); a call that didn't come through leaves no
+  line. Hang up while any rings. Poll `call state` every 2 s while any rings.
 - A ring: "<name> is calling you · <room>" with Answer and Decline, a ring sound for up to 30 s (the
   until time), also when the app sits in the background. Answering while in another room leaves that
   room first. A ring for a call that is over (call_end, or `incoming` no longer lists it) stops at once.
 - A setting per device: "Calls ring here", on by default when logged in, in every app, and it can be switched
   off (owner, 2026-11-24, asked about Firebase at login: first «Add option to let calls ring», then «Standard is
   on for call switch»). On Android that means a logged-in phone registers with Firebase at login while the
-  switch is on; switched off, nothing is registered for calls.
-- Ring sound: sounds/ring.wav (sounds/make_ring.py), the same in all apps.
+  switch is on; switched off, nothing is registered for calls. Where it is: only where the account is changed
+  (owner, 2026-11-24: «Locate it where indi accounts have their settings of profile management», «I said the
+  switch should be only on the page where account is modified»): for an individual login under "Name and
+  password"; for the owner on the owner page ("Your owner account" on the web, the top of the dashboard in the
+  Android app from 2.18.1 and in the native app from 0.6.1). Nowhere under the join card.
+- Ring sound: sounds/ring.wav, the same in all apps (site/ring.wav, Android res/raw/ring.wav). Since 2026-11-24
+  ~22:28 (owner) Chopin's Waltz Op. 64 No. 2 (the più mosso line) played on the join pop (plopp-join.wav, resampled
+  per note), 2.8 s, 44.1 kHz 16-bit mono, md5 4e449d2b…; made by ~/sygnif/media/audio/ring-classical/render.py
+  (pops() → Chopin_64-2_pop_as_written). It replaced, three minutes after, a 3.2 s piano version of the same line
+  (md5 4ed68a39…). The page asks for it as ring.wav?v=2; Android from 2.18.3. Until then a 2.4 s marimba phrase from
+  sounds/make_ring.py, which would overwrite the Chopin file if it were run again.
 
 ## Storage
 

@@ -16,27 +16,56 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipToPadding="false"
         android:orientation="vertical"
         android:paddingStart="20dp"
         android:paddingTop="12dp"
         android:paddingEnd="20dp"
         android:paddingBottom="20dp">
 
-        <!-- top bar: Log in (personal link) on the right, outside the room only -->
+        <!-- top bar: Log in (personal link) on the right, outside the room only. 2.18.3: the number of contact
+             requests waiting (acctBadge) sits on the account pill's top-left corner, half outside it, as a phone's app
+             badge (owner 2026-11-24: «i want it like this on the left outer corner»); the frame round the pill makes
+             room for it, the bar moves up as much, so the pill stays where it was (the column draws into its padding) -->
         <FrameLayout
             android:id="@+id/topbar"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-            <TextView
-                android:id="@+id/acctBtn"
-                style="@style/Pill.Ghost"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="-7dp">
+            <FrameLayout
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
-                android:layout_gravity="end"
-                android:maxWidth="200dp"
-                android:ellipsize="end"
-                android:textSize="14sp"
-                android:text="Log in" />
+                android:layout_height="wrap_content"
+                android:layout_gravity="end">
+                <!-- the pill 7dp in from the frame's corner, the badge at the corner itself (padding would move both) -->
+                <TextView
+                    android:id="@+id/acctBtn"
+                    style="@style/Pill.Ghost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="7dp"
+                    android:layout_marginTop="7dp"
+                    android:maxWidth="200dp"
+                    android:ellipsize="end"
+                    android:textSize="14sp"
+                    android:text="Log in" />
+                <TextView
+                    android:id="@+id/acctBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="20dp"
+                    android:layout_gravity="top|start"
+                    android:background="@drawable/badge_red"
+                    android:fontFamily="sans-serif"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:includeFontPadding="false"
+                    android:minWidth="20dp"
+                    android:paddingStart="5dp"
+                    android:paddingEnd="5dp"
+                    android:textColor="#FFFFFFFF"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
         </FrameLayout>
 
         <!-- brand -->
@@ -472,7 +501,8 @@
             <!-- 2.18: calls to you on this phone (CALLS.md «Calls ring here»): off until switched on (owner 2026-11-24: «Add
                  option to let calls ring»), here with the profile settings («Locate it where indi accounts have their
                  settings of profile management»). It acts at once, apart from Save. The owner has no such card in the
-                 app: MainActivity.placeCallsBox puts this box under the join card for him. -->
+                 app: his is in the owner dashboard (2.18.1, OwnerDashboardActivity; «I said the switch should be only on
+                 the page where account is modified»). -->
             <LinearLayout
                 android:id="@+id/callsBox"
                 android:layout_width="match_parent"
@@ -886,26 +916,37 @@
                     android:textSize="14sp"
                     android:visibility="gone" />
             </LinearLayout>
-            <!-- 2.8: this room's link, when join.php gives it to this caller -->
-            <TextView
-                android:id="@+id/roomCopyBtn"
-                style="@style/Pill.Ghost"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginBottom="12dp"
-                android:text="Copy link to this room"
-                android:textSize="14sp"
-                android:visibility="gone" />
-            <TextView
-                android:id="@+id/status"
-                android:layout_width="wrap_content"
+            <!-- 2.18.2: how the room connects, and beside it this room's link (2.8: when join.php gives it to this
+                 caller), on one line, so Call's own row below adds nothing to the room's height (owner 2026-11-24:
+                 «make sure it doesnt force phone to scroll on entry page otherwise make it slicker»). Until 2.18.1
+                 "Copy link to this room" had a line of its own above the state. -->
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="14dp"
-                android:drawablePadding="10dp"
                 android:gravity="center_vertical"
-                android:text="Connecting…"
-                android:textColor="@color/ink2"
-                android:textSize="15sp" />
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/status"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:drawablePadding="10dp"
+                    android:gravity="center_vertical"
+                    android:text="Connecting…"
+                    android:textColor="@color/ink2"
+                    android:textSize="15sp" />
+                <TextView
+                    android:id="@+id/roomCopyBtn"
+                    style="@style/Pill.Ghost"
+                    android:layout_width="wrap_content"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="10dp"
+                    android:contentDescription="Copy link to this room"
+                    android:text="Copy link"
+                    android:textSize="14sp"
+                    android:visibility="gone" />
+            </LinearLayout>
             <!-- 2.12: the settings fold into "Options" right above the people (Gianson 2026-11-17: «ok», «same
                  for android app», as the web page's Options). Folded, its line shows them, e.g. "48 kbit/s ·
                  Strong · 50%"; open or closed is remembered (Prefs.optsOpen). The rows inside are unchanged. -->
@@ -1120,18 +1161,34 @@
                     android:drawableTint="@color/warn"
                     android:text="Leave"
                     android:textColor="@color/warn" />
-                <!-- 2.18: call contacts into this room (accounts only); in the same row, so the room is no taller -->
-                <TextView
-                    android:id="@+id/callBtn"
-                    style="@style/Pill.Ghost"
-                    android:layout_width="0dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:contentDescription="Call into this room"
-                    android:drawableStart="@drawable/ic_call"
-                    android:text="Call"
-                    android:visibility="gone" />
             </LinearLayout>
+            <!-- 2.18: call contacts into this room (accounts only). 2.18.2: a row of its own below Mute and Leave, the
+                 icon beside the word (owner 2026-11-24: «Make call button horizontal below leave and mute. Otherwise
+                 gets cut»: three in one row cut "Leave" to "Lea…" on his phone) -->
+            <FrameLayout
+                android:id="@+id/callBtn"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/pill_ghost"
+                android:clickable="true"
+                android:contentDescription="Call into this room"
+                android:focusable="true"
+                android:visibility="gone">
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="center"
+                    android:drawableStart="@drawable/ic_call"
+                    android:drawablePadding="8dp"
+                    android:drawableTint="@color/ink"
+                    android:duplicateParentState="true"
+                    android:importantForAccessibility="no"
+                    android:singleLine="true"
+                    android:text="Call"
+                    android:textColor="@color/ink"
+                    android:textSize="16sp" />
+            </FrameLayout>
             <!-- 2.18: the calls you rang from here, a line each, and Hang up while any rings. They fold in and out
                  without making the page smaller (FitLayout.folding). -->
             <LinearLayout
@@ -1230,7 +1287,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="center_horizontal"
-            android:layout_marginTop="24dp"
+            android:layout_marginTop="8dp"
             android:clickable="true"
             android:focusable="true"
             android:gravity="center_vertical"

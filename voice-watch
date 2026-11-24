@@ -29,7 +29,7 @@ flip() {
   fi
 }
 
-raw="$(ssh -o BatchMode=yes -o ConnectTimeout=20 metanet 'bash -s' <<'REMOTE' 2>/dev/null
+raw="$(ssh -o BatchMode=yes -o ConnectTimeout=20 voicehost 'bash -s' <<'REMOTE' 2>/dev/null
 cd ~ || exit 1
 m=$(date +%Y-%m); p=$(date -d "$(date +%Y-%m-01) -1 day" +%Y-%m)
 u1=$(stat -c %Y "voice-data/state/usage-$m.json" 2>/dev/null || echo 0)
@@ -53,7 +53,7 @@ REMOTE
 fails="$(cat "$STATE/ssh-fails" 2>/dev/null || echo 0)"
 if [ "$(get ok)" != 1 ]; then
   fails=$((fails + 1)); echo "$fails" > "$STATE/ssh-fails"
-  [ "$fails" -ge 3 ] && flip ssh bad "✗ Voice Room: e14 erreicht Metanet seit 30 Minuten nicht (ssh metanet). Ob der Raum selbst läuft, meldet web-watch." ""
+  [ "$fails" -ge 3 ] && flip ssh bad "✗ Voice Room: e14 erreicht den VPS seit 30 Minuten nicht (ssh voicehost). Ob der Raum selbst läuft, meldet web-watch." ""
   echo "voice-watch: Metanet not reachable ($fails)" >&2
   exit 0
 fi
@@ -66,7 +66,7 @@ hm() { date -d "@$1" +'%d.%m. %H:%M'; }
 
 # the minute job
 if [ $((now - usage)) -gt 900 ]; then
-  flip cron bad "✗ Voice Room: der Minutenjob auf Metanet läuft nicht mehr (Nutzung zuletzt $(hm "$usage") geschrieben). Prüfen: ssh metanet 'crontab -l', php ~/voice-data/admin.php sample" ""
+  flip cron bad "✗ Voice Room: der Minutenjob auf dem VPS läuft nicht mehr (Nutzung zuletzt $(hm "$usage") geschrieben). Prüfen: ssh entrosana-vps systemctl status voice-sample.timer" ""
 else
   flip cron ok "" "✓ Voice Room: der Minutenjob auf Metanet läuft wieder."
 fi

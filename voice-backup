@@ -16,7 +16,7 @@
 # (the only file the off-site backup uploads: e14's uplink is slow).
 # A failure reaches the owner by Telegram (notify-gi); success is silent.
 #
-# Restore: see ~/backups/voice-room/README.txt (gpg -d <file> | ssh metanet 'tar -xzf - -C ~ voice-data' ...),
+# Restore: see ~/backups/voice-room/README.txt (gpg -d <file> | ssh voicehost 'tar -xzf - -C ~ voice-data' ...),
 # only on the owner's word, and after a fresh backup.
 #   voice-backup            take one now
 #   voice-backup --list     show what the newest copy holds (decrypts it to a pipe, writes nothing)
@@ -55,7 +55,7 @@ tmp="$out.part"
 
 # 1. the copy: tar on Metanet, encryption here; nothing on Metanet is written
 start="$(date +%s)"
-ssh -o BatchMode=yes -o ConnectTimeout=20 metanet \
+ssh -o BatchMode=yes -o ConnectTimeout=20 voicehost \
   'tar czf - -C ~ --exclude="voice.entrosana.com/download/*.apk" --exclude="voice.entrosana.com/download/*.exe" --exclude="voice-data/state/*.exe" --exclude=livekit/bin --exclude=livekit/dl voice-data voice.entrosana.com livekit' \
   | gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --symmetric --cipher-algo AES256 -o "$tmp" 3<<<"$pw" \
   || fail "the copy or its encryption failed"
@@ -72,7 +72,7 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as t:
 ' | sort -k2)" || fail "the copy does not decrypt or list"
 # Metanet's side: md5, modification time, name. A file written after the copy began (a login, a notification)
 # is left out of the comparison: the copy holds it as it was a moment earlier.
-there="$(ssh -o BatchMode=yes -o ConnectTimeout=20 metanet \
+there="$(ssh -o BatchMode=yes -o ConnectTimeout=20 voicehost \
   'cd ~ && for f in voice-data/*; do [ -f "$f" ] && printf "%s %s %s\n" "$(md5sum < "$f" | cut -d" " -f1)" "$(stat -c %Y "$f")" "$f"; done')" \
   || fail "could not read the md5 sums on Metanet"
 n="$(printf '%s\n' "$here" | grep -c . || true)"
@@ -87,4 +87,4 @@ missing="$(join -1 2 -2 2 -v 2 <(printf '%s\n' "$here") <(printf '%s\n' "$stable
 mv -f "$tmp" "$out"
 cp -f "$out" "$OFF/voice-room-latest.tgz.gpg"
 find "$DIR" -name 'voice-room-*.tgz.gpg' -mtime +"$KEEP_DAYS" -delete
-echo "voice-backup: $out ($(stat -c %s "$out") bytes, $n voice-data files checked against Metanet)"
+echo "voice-backup: $out ($(stat -c %s "$out") bytes, $n voice-data files checked against the VPS)"

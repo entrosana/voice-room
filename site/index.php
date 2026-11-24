@@ -179,6 +179,18 @@ $dl = function (string $file, string $label, string $ver): string {
       <p class="occ">A new password logs you out on your other devices; log in there with the new one.</p>
       <button class="primary" type="submit">Save</button>
       <p id="accountMsg" class="msg" role="alert" aria-live="polite"></p>
+      <!-- "Calls ring here" for this device, for an individual login (CALLS.md; owner 2026-11-24: «Locate it where indi
+           accounts have their settings of profile management», «I said the switch should be only on the page where
+           account is modified»). It acts at once, apart from Save. The owner's is on the owner page (switch.php). -->
+      <div id="callsBox" class="callsbox" hidden>
+        <p class="callshead">On this device</p>
+        <div id="callsRow" class="quality callsrow">
+          <span id="cLabel" class="qlabel">Calls ring here</span>
+          <button id="callsBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="cLabel"><span></span></button>
+          <span id="cInfo" class="qinfo" aria-live="polite"></span>
+          <button id="callsAllow" type="button" class="linkbtn copylink" hidden>Allow notifications</button>
+        </div>
+      </div>
       <button id="accountCancel" type="button" class="linkbtn">Cancel</button>
     </form>
   </section>
@@ -339,13 +351,6 @@ $dl = function (string $file, string $label, string $ver): string {
       <span id="nLabel" class="qlabel">Tell me when someone joins</span>
       <button id="notifyBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="nLabel"><span></span></button>
       <span id="nInfo" class="qinfo" aria-live="polite"></span>
-    </div>
-    <!-- calls to you, per device (CALLS.md: «Calls ring here», on by default when logged in) -->
-    <div id="callsRow" class="quality callsrow" hidden>
-      <span id="cLabel" class="qlabel">Calls ring here</span>
-      <button id="callsBtn" type="button" class="switch" role="switch" aria-checked="false" aria-labelledby="cLabel"><span></span></button>
-      <span id="cInfo" class="qinfo" aria-live="polite"></span>
-      <button id="callsAllow" type="button" class="linkbtn copylink" hidden>Allow notifications</button>
     </div>
   </section>
   <p class="credit">

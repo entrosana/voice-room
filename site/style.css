@@ -710,9 +710,20 @@ section > .redit { margin-top: 6px; }
 .clist .acts { flex-wrap: wrap; justify-content: flex-end; }
 .cadd { margin-top: 18px; }
 .cadd input { margin-bottom: .6rem; }
-.acct-btn.news::after {   /* a contact request is waiting */
-  content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%;
-  background: var(--seal); box-shadow: 0 0 0 3px color-mix(in srgb, var(--seal) 20%, transparent);
+/* Contact requests waiting: their number after the name (2026-11-24, owner: «also make a info number showing on
+   account name if there is a contact request», then «Do the notification counter like telegram on the account name»;
+   until then a 7px dot; then «i want it like this on the left outer corner»). Red, the number white and bold in the
+   sans face, on the pill's top-left corner and half outside it, as a phone's app badge: round for 1 to 9, a pill for
+   "9+" (app.js). The same in the Android app (acctBadge) and the native app. With it the pill no longer clips: the
+   name cuts itself short (.acct-name). */
+.acct-btn .acct-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acct-btn.news { position: relative; overflow: visible; }
+.acct-btn.news::after {
+  content: attr(data-n); position: absolute; top: -.7em; left: -.7em; pointer-events: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 1.6em; height: 1.6em; padding: 0 .4em; box-sizing: border-box; border-radius: 999px;
+  background: #e53935; color: #fff;
+  font-family: var(--font-sans); font-size: .78em; font-weight: 700; line-height: 1; letter-spacing: 0;
 }
 .callbox { margin: 10px 0 0; }
 .callpick {
@@ -788,7 +799,9 @@ section > .redit { margin-top: 6px; }
 .ring-ico.missed { width: 30px; height: 30px; padding: 7px; background: color-mix(in srgb, var(--warn) 22%, var(--surface-2)); fill: var(--warn); animation: none; }
 .ring-x { flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 1.3rem; line-height: 1; }
 .ring-x:hover { color: var(--ink); background: var(--surface-2); }
-.notify-card .callsrow { margin-top: 16px; }
-.notify-card #notifyRow[hidden] + .callsrow { margin-top: 0; }
+/* "Calls ring here" under "Name and password" (room page) and in "Your owner account" (owner page), 2026-11-24 */
+.callsbox { margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.callshead { margin: 0; font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); letter-spacing: .06em; }
+.callsbox .callsrow { margin-top: 6px; }
 .callsrow .linkbtn.copylink { margin: -4px 0 0; }
 @media (prefers-reduced-motion: reduce) { .ring, .ring-ico { animation: none; } }

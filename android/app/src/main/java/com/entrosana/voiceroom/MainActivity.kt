@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var topbar: View
     private lateinit var acctBtn: TextView
+    private lateinit var acctBadge: TextView // 2.18.3: contact requests waiting, on the pill's corner
     private lateinit var logo: LogoView
     private lateinit var birds: BirdsView
     private lateinit var fit: FitLayout // 2.16: draws the page smaller when it is slightly too tall
@@ -182,14 +183,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var cAddName: EditText
     private lateinit var cAddBtn: TextView
     private lateinit var cMsg: TextView
-    private lateinit var callBtn: TextView
+    private lateinit var callBtn: View // 2.18.2: a full-width row round "Call" and its icon
     private lateinit var callFold: View
     private lateinit var callOut: LinearLayout
     private lateinit var hangBtn: TextView
     private lateinit var callMsg: TextView
-    private lateinit var callsBox: View // 2.18: the calls switch, with the profile settings (placeCallsBox)
-    private lateinit var callsRule: View
-    private lateinit var callsHead: View
+    private lateinit var callsBox: View // 2.18: the calls switch, with the profile settings ("Name and password")
     private lateinit var callsSwitch: MaterialSwitch
     private lateinit var cInfo: TextView
     private lateinit var callsFixBtn: TextView
@@ -261,6 +260,7 @@ class MainActivity : AppCompatActivity() {
     private var roomsSeq = 0
     private var linkWant: String? = null // a room link's token waiting for join.php to say which room it means
     private var wasInRoom = false
+    private var afterLeave: Job? = null // 2.18.1: the list asked again once a leave has gone through
     private var joinAfterList = false // Join was tapped before the list came: join once it is there
     // your private room (2.7): as join.php "private get" says; null = none (or not known yet)
     private var own: OwnRoom? = null
@@ -373,6 +373,14 @@ class MainActivity : AppCompatActivity() {
                 launch { Calls.book.collect { b -> renderContacts(b); renderAccount() } }
                 launch { Calls.bookStale.collect { if (it) { Calls.bookStale.value = false; loadBook() } } }
                 launch { Notify.synced.collect { renderNotify() } }
+                // 2.18.1: who is where, every 30 s while the join card is in view (as the web page); an open
+                // drop-down is left alone, opening it asked already
+                launch {
+                    while (true) {
+                        delay(30_000)
+                        if (Voice.phase.value == Voice.Phase.IDLE && card == Card.JOIN && !roomPicker.isOpen) loadRooms()
+                    }
+                }
             }
         }
     }
@@ -393,6 +401,8 @@ class MainActivity : AppCompatActivity() {
         if (Notify.available(this) && Notify.isOn(this) && !Notify.background(this) && !Notify.askedBackground(this)) {
             Notify.askBackground(this)
         }
+        Notify.retryCalls(this) // 2.18.1: a calls registration that failed is tried again
+        if (account()) loadBook() // 2.18.3: the number of requests on the name is current each time the app comes back
     }
 
     override fun onResume() {
@@ -484,6 +494,7 @@ class MainActivity : AppCompatActivity() {
     private fun bind() {
         topbar = findViewById(R.id.topbar)
         acctBtn = findViewById(R.id.acctBtn)
+        acctBadge = findViewById(R.id.acctBadge)
         logo = findViewById(R.id.logo)
         joinCard = findViewById(R.id.joinCard)
         asLine = findViewById(R.id.asLine)
@@ -590,8 +601,6 @@ class MainActivity : AppCompatActivity() {
         hangBtn = findViewById(R.id.hangBtn)
         callMsg = findViewById(R.id.callMsg)
         callsBox = findViewById(R.id.callsBox)
-        callsRule = findViewById(R.id.callsRule)
-        callsHead = findViewById(R.id.callsHead)
         callsSwitch = findViewById(R.id.callsSwitch)
         cInfo = findViewById(R.id.cInfo)
         callsFixBtn = findViewById(R.id.callsFixBtn)
@@ -599,6 +608,13 @@ class MainActivity : AppCompatActivity() {
         cAddName.setOnEditorActionListener { _, id, _ -> if (id == EditorInfo.IME_ACTION_SEND) { onContactAdd(); true } else false }
         findViewById<View>(R.id.cBack).setOnClickListener { showCard(Card.JOIN) }
         callBtn.setOnClickListener { pickCallees() }
+        // 2.18.2: Call is a frame round its word, so the icon stays beside it on the full-width row: read as a button
+        callBtn.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.className = android.widget.Button::class.java.name
+            }
+        }
         hangBtn.setOnClickListener { hangUp() }
         callsSwitch.setOnClickListener { onCallsSwitch() }
         callsFixBtn.setOnClickListener { fixCalls() }
@@ -676,9 +692,14 @@ class MainActivity : AppCompatActivity() {
     private fun renderAccount() {
         val inn = Login.token != null
         val name = Login.name?.takeIf { it.isNotEmpty() }
-        placeCallsBox() // 2.18: the calls switch with the profile settings, or for the owner under the join card
         val asks = if (inn) Calls.book.value.incoming.size else 0 // 2.18: contact requests waiting for you
-        acctBtn.text = if (inn) (name ?: "Logged in") + (if (asks > 0) "  ·  $asks new" else "") else "Log in"
+        // 2.18.3: their number in red on the pill's top-left corner, half outside it (acctBadge; owner: «Do the
+        // notification counter like telegram», «i want it like this on the left outer corner»); until 2.18.2 the
+        // name was followed by "  ·  N new"
+        acctBtn.text = if (inn) name ?: "Logged in" else "Log in"
+        acctBadge.text = if (asks > 9) "9+" else asks.toString()
+        acctBadge.visibility = if (inn && asks > 0) View.VISIBLE else View.GONE
+        acctBtn.contentDescription = if (inn && asks > 0) "${name ?: "Logged in"}, $asks contact request${if (asks == 1) "" else "s"}" else null
         acctBtn.setTextColor(getColor(if (inn) R.color.seal else R.color.ink))
         asLine.visibility = if (inn) View.VISIBLE else View.GONE
         asLine.text = SpannableStringBuilder("Joining as ")
@@ -1163,6 +1184,20 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 2.18.1: back from a room. Asked at once (2.18), the list still counted you: the app's leave message
+     *  had not reached LiveKit yet, and join.php then kept that count for 5 s, for everyone. So: ask once
+     *  the leave has gone through (the room is let go after 1.5 s, VoiceService), and again a while later. */
+    private fun loadRoomsAfterLeave() {
+        afterLeave?.cancel()
+        afterLeave = lifecycleScope.launch {
+            for (wait in longArrayOf(2_500, 7_500)) { // at about 2.5 s and 10 s
+                delay(wait)
+                if (Voice.phase.value != Voice.Phase.IDLE) return@launch // in a room again
+                loadRooms()
+            }
+        }
+    }
+
     /** A room's link: join.php resolves its token ("want"), then that room is chosen. */
     private fun openRoomLink(token: String) {
         linkWant = token
@@ -1569,25 +1604,16 @@ class MainActivity : AppCompatActivity() {
         notifyRow.visibility = if (can) View.VISIBLE else View.GONE
         val on = can && Notify.isOn(this)
         notifySwitch.isChecked = on
-        // 2.6: say what still keeps a closed app from being woken, with the way to fix it
+        // 2.18.1: no status line under the switch (owner 2026-11-24: «Also remove the disclaimer below "tell me when someone
+        // joins"», as in the Windows app since 2026-11-09). Only an error from switching shows there (switchNotify,
+        // askNotify); what still keeps a closed app from being woken (2.6) has its buttons below.
         val bg = Notify.background(this)
         val auto = Notify.hasAutostart()
-        if (can) {
-            sayNotify(
-                when {
-                    !on -> "Off for this phone."
-                    !bg -> "On, but Android may hold them back while the app is closed."
-                    auto -> "On for this phone. On this brand, also switch on Autostart for Voice Room in its app settings, or they only arrive while the app is open."
-                    else -> "On for this phone, even when the app is closed."
-                },
-                on && !bg,
-            )
-        } else {
-            nInfo.visibility = View.GONE
-        }
-        val calls = can && Notify.callsRegistered(this) // 2.18: a closed app must be woken for a ring too
-        bgBtn.visibility = if ((on || calls) && !bg) View.VISIBLE else View.GONE
-        autoBtn.visibility = if ((on || calls) && auto) View.VISIBLE else View.GONE
+        nInfo.visibility = View.GONE
+        // for join notes only: what calls need is with "Calls ring here" (2.18.1, owner: «All the receive calls choice
+        // into account settings ... Not visible eslwhere than account settings»)
+        bgBtn.visibility = if (on && !bg) View.VISIBLE else View.GONE
+        autoBtn.visibility = if (on && auto) View.VISIBLE else View.GONE
         renderCallsRow()
     }
 
@@ -1903,7 +1929,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderCalls() {
         val now = SystemClock.elapsedRealtime()
-        outCalls.entries.removeAll { !it.value.live && it.value.end > 0 && now - it.value.end > 60_000 } // over a minute ago: gone
+        // 2.18.1 (owner 2026-11-24: «The account called is only visible while calling and if joined, not after call
+        // didnt come trhough»): a line only while it rings and once that person joined; declined, no answer, hung
+        // up, over, already here or not a contact: gone at once. "Joined" goes a minute later.
+        outCalls.entries.removeAll { val c = it.value; !c.live && (c.state != "answered" || (c.end > 0 && now - c.end > 60_000)) }
         callOut.removeAllViews()
         for (c in outCalls.values) {
             val row = LinearLayout(this).apply {
@@ -1941,41 +1970,20 @@ class MainActivity : AppCompatActivity() {
     // "Calls ring here" (2.18): per phone, on unless switched off (owner 2026-11-24: «Standard is on for call
     // switch»); it needs notifications, and on Android 14 the
     // call screen over the lock screen is a permission of its own. A closed app is woken through Firebase.
-    /** Where the calls switch is (owner 2026-11-24: «Locate it where indi accounts have their settings of profile
-     *  management»): an individual login's in "Name and password", under "On this phone"; the owner has no such card
-     *  in the app (his profile is the dashboard), so his is under the join card, with the notification switch. */
-    private fun placeCallsBox() {
-        val owner = Login.token == OWNER
-        val target = (if (owner) notifyCard else accountCard) as ViewGroup
-        if (callsBox.parent !== target) {
-            (callsBox.parent as? ViewGroup)?.removeView(callsBox)
-            if (owner) target.addView(callsBox) else target.addView(callsBox, target.indexOfChild(findViewById(R.id.accountCancel)))
-        }
-        callsRule.visibility = if (owner) View.GONE else View.VISIBLE
-        callsHead.visibility = if (owner) View.GONE else View.VISIBLE
-    }
-
+    /** "Calls ring here" under "Name and password", for an individual login (owner 2026-11-24: «Locate it where indi
+     *  accounts have their settings of profile management», «I said the switch should be only on the page where account
+     *  is modified»). The owner's is in the owner dashboard (OwnerDashboardActivity), nowhere on this screen. */
     private fun renderCallsRow() {
-        val show = account() && Notify.available(this)
+        val show = account() && Login.token != OWNER && Notify.available(this)
         callsBox.visibility = if (show) View.VISIBLE else View.GONE
         if (!show) return
-        val on = Notify.callsOn(this)
-        callsSwitch.isChecked = on
-        var fix: String? = null
-        val text = when {
-            !on -> "Off for this phone. Switch it on to let calls to you ring here, also when the app is closed."
-            !Notify.allowed(this) -> { fix = "Allow notifications"; "Notifications are off for Voice Room, so calls can't ring here." }
-            !Calls.fullScreenOk(this) -> { fix = "Allow the call screen"; "Calls ring as a notification. To ring over the lock screen too, allow Voice Room's full-screen notifications." }
-            !Notify.callsRegistered(this) -> Notify.lastFail?.let { "Calls can't reach this phone: $it" }
-                ?: "Calls ring here once this phone is registered."
-            !Notify.background(this) -> "On, but Android may hold calls back while the app is closed."
-            else -> "Calls to you ring on this phone, also when the app is closed."
-        }
+        val st = Calls.switchState(this)
+        callsSwitch.isChecked = st.on
         cInfo.visibility = View.VISIBLE
-        cInfo.text = text
-        cInfo.setTextColor(getColor(if (fix != null) R.color.warn else R.color.muted))
-        callsFixBtn.text = fix.orEmpty()
-        callsFixBtn.visibility = if (fix != null) View.VISIBLE else View.GONE
+        cInfo.text = st.text
+        cInfo.setTextColor(getColor(if (st.fix != null) R.color.warn else R.color.muted))
+        callsFixBtn.text = st.fix.orEmpty()
+        callsFixBtn.visibility = if (st.fix != null) View.VISIBLE else View.GONE
     }
 
     private fun onCallsSwitch() {
@@ -1996,12 +2004,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun fixCalls() {
-        when {
-            !Notify.allowed(this) ->
+        when (Calls.switchState(this).kind) {
+            Calls.Fix.NOTIFY ->
                 if (Build.VERSION.SDK_INT >= 33) askNotifyCalls.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings()
-            !Calls.fullScreenOk(this) -> runCatching {
+            Calls.Fix.FULL_SCREEN -> runCatching {
                 startActivity(Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$packageName")))
             }.onFailure { openAppSettings() }
+            Calls.Fix.BACKGROUND -> Notify.askBackground(this)
+            Calls.Fix.AUTOSTART -> Notify.openAutostart(this)
+            null -> {}
         }
     }
 
@@ -2077,7 +2088,7 @@ class MainActivity : AppCompatActivity() {
             for (v in listOf(joinCard, loginCard, setupCard, accountCard, privateCard, contactsCard)) v.visibility = View.GONE
         } else {
             showCard(card)
-            if (wasInRoom) loadRooms() // back from a room: who is where now
+            if (wasInRoom) loadRoomsAfterLeave() // back from a room: who is where now
         }
         wasInRoom = inRoom
         callBtn.visibility = if (inRoom && account()) View.VISIBLE else View.GONE // 2.18: Call, for an account

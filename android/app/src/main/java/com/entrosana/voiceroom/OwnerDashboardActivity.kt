@@ -1,7 +1,10 @@
 package com.entrosana.voiceroom
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.os.Build
+import android.provider.Settings
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -17,7 +20,14 @@ import android.webkit.WebViewClient
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.materialswitch.MaterialSwitch
+import kotlinx.coroutines.launch
 
 /**
  * The owner dashboard inside the app (2.17.1; owner 2026-11-23: «the owner dashboard should be in the app
@@ -34,6 +44,10 @@ import androidx.appcompat.app.AppCompatActivity
  * Only the dashboard opens in here: /owner and /switch on this app's own site. The link back to the room
  * page closes the dashboard; every other link opens in the browser. No file access, no bridge from the
  * page into the app.
+ *
+ * 2.18.1: above the page, the owner's "Calls ring here" for this phone (owner 2026-11-24: «I said the switch should
+ * be only on the page where account is modified»; an individual login has it under "Name and password"). Native,
+ * not part of the page: it is this phone's setting (Notify, Calls.switchState), the page knows nothing of it.
  */
 class OwnerDashboardActivity : AppCompatActivity() {
     companion object {
@@ -42,6 +56,14 @@ class OwnerDashboardActivity : AppCompatActivity() {
     }
 
     private lateinit var web: WebView
+    private lateinit var callsBox: LinearLayout
+    private lateinit var callsSwitch: MaterialSwitch
+    private lateinit var callsInfo: TextView
+    private lateinit var callsFix: TextView
+    private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (!ok) openNotificationSettings()
+        lifecycleScope.launch { runCatching { Notify.sync(this@OwnerDashboardActivity) }; renderCalls() }
+    }
     private val home: Uri = Uri.parse(Site.BASE)
     private var hadSignIn = false // the dashboard was signed in at some point: losing it then means "Sign out"
 
@@ -75,6 +97,51 @@ class OwnerDashboardActivity : AppCompatActivity() {
             setBackgroundColor(getColor(R.color.ground))
             addView(back, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, (52 * dp).toInt()))
             addView(title, LinearLayout.LayoutParams(0, (52 * dp).toInt(), 1f))
+        }
+        // 2.18.1: the owner's "Calls ring here" for this phone, right under the bar
+        val callsLabel = TextView(this).apply {
+            text = "On this phone"
+            setTextColor(getColor(R.color.muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.MONOSPACE
+            letterSpacing = 0.06f
+        }
+        val callsName = TextView(this).apply {
+            text = "Calls ring here"
+            setTextColor(getColor(R.color.ink2))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        }
+        callsSwitch = MaterialSwitch(this).apply { setOnClickListener { onCallsSwitch() } }
+        val callsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(callsName, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(callsSwitch)
+        }
+        callsInfo = TextView(this).apply {
+            setTextColor(getColor(R.color.muted))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            typeface = Typeface.MONOSPACE
+        }
+        callsFix = TextView(this).apply {
+            setTextColor(getColor(R.color.ink))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            gravity = Gravity.CENTER
+            background = ContextCompat.getDrawable(this@OwnerDashboardActivity, R.drawable.pill_ghost)
+            minHeight = (44 * dp).toInt()
+            isClickable = true
+            isFocusable = true
+            visibility = View.GONE
+            setOnClickListener { fixCalls() }
+        }
+        callsBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(getColor(R.color.surface))
+            setPadding((16 * dp).toInt(), (8 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+            addView(callsLabel)
+            addView(callsRow)
+            addView(callsInfo)
+            addView(callsFix, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = (8 * dp).toInt() })
         }
         web = WebView(this).apply {
             setBackgroundColor(getColor(R.color.ground)) // no white flash before the page's own dark ground
@@ -110,6 +177,7 @@ class OwnerDashboardActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.ground))
             addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+            addView(callsBox, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         })
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -124,6 +192,70 @@ class OwnerDashboardActivity : AppCompatActivity() {
         Cookies.get(COOKIE)?.let { cm.setCookie(Site.BASE, it.toString()) } // the owner sign-in the app holds
         cm.flush()
         if (savedInstanceState != null) web.restoreState(savedInstanceState) else web.loadUrl(Site.BASE + "/owner")
+        renderCalls()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { Notify.synced.collect { renderCalls() } } // registered (or not) after a switch
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderCalls() // back from the notification, full-screen, battery or Autostart settings
+        Notify.retryCalls(this) // 2.18.1: a calls registration that failed is tried again
+    }
+
+    private fun renderCalls() {
+        val show = Notify.available(this) // a build without Firebase: no calls to ring here, as in MainActivity
+        callsBox.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        val st = Calls.switchState(this)
+        callsSwitch.isChecked = st.on
+        callsInfo.text = st.text
+        callsInfo.setTextColor(getColor(if (st.fix != null) R.color.warn else R.color.muted))
+        callsFix.text = st.fix.orEmpty()
+        callsFix.visibility = if (st.fix != null) View.VISIBLE else View.GONE
+    }
+
+    private fun onCallsSwitch() {
+        val on = callsSwitch.isChecked
+        callsSwitch.isEnabled = false
+        lifecycleScope.launch {
+            var fail: String? = null
+            try {
+                Notify.setCalls(this@OwnerDashboardActivity, on)
+            } catch (e: Notify.Fail) {
+                fail = e.text
+            }
+            callsSwitch.isEnabled = true
+            renderCalls()
+            fail?.let { callsInfo.text = it; callsInfo.setTextColor(getColor(R.color.warn)) }
+            if (on && !Notify.allowed(this@OwnerDashboardActivity) && Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    private fun fixCalls() {
+        when (Calls.switchState(this).kind) {
+            Calls.Fix.NOTIFY ->
+                if (Build.VERSION.SDK_INT >= 33) askNotify.launch(Manifest.permission.POST_NOTIFICATIONS) else openNotificationSettings()
+            Calls.Fix.FULL_SCREEN -> runCatching {
+                startActivity(Intent("android.settings.MANAGE_APP_USE_FULL_SCREEN_INTENT", Uri.parse("package:$packageName")))
+            }.onFailure { openAppSettings() }
+            Calls.Fix.BACKGROUND -> Notify.askBackground(this)
+            Calls.Fix.AUTOSTART -> Notify.openAutostart(this)
+            null -> {}
+        }
+    }
+
+    private fun openNotificationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }.onFailure { openAppSettings() }
+    }
+
+    private fun openAppSettings() {
+        runCatching { startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))) }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

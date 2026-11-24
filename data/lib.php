@@ -1982,7 +1982,10 @@ function call_ring_send(string $id, array $c, string $fromName): array
     $subs = account_subs((string)$c['to'], 'calls');
     $sent = push_subs($subs, function (array $s) use ($fields, $title, $tag, $room, $id) {
         if (!empty($s['fcm']) && in_array('call', (array)($s['caps'] ?? []), true)) {   // the app draws its own ring screen
-            return ['title' => $title, 'body' => $room, 'tag' => $tag, 'data_only' => true, 'data' => ['type' => 'call'] + $fields];
+            // FCM refuses the data key "from" (reserved: 400 "Invalid data payload key"): the name rides as "caller"
+            $data = ['type' => 'call', 'caller' => $fields['from']] + $fields;
+            unset($data['from']);
+            return ['title' => $title, 'body' => $room, 'tag' => $tag, 'data_only' => true, 'data' => $data];
         }
         // a browser (sw.js), or an older app: a note like a join note, which opens the call
         return ['type' => 'call', 'title' => $title, 'body' => $room, 'tag' => $tag, 'url' => '/#call=' . $id] + $fields;

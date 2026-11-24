@@ -729,7 +729,10 @@
 
   function renderAccount() {
     const inn = !!login;
-    $('acctBtn').textContent = inn ? (loginName || 'Logged in') : 'Individual login';   // renderPill() refines it
+    // 2.18.3 (2026-11-24): the name in a span of its own, so a long one is cut with "…" and the number of contact
+    // requests after it stays in view (renderContactsBadge)
+    if (inn) $('acctBtn').replaceChildren(el('span', 'acct-name', loginName || 'Logged in'));
+    else $('acctBtn').textContent = 'Individual login';   // renderPill() refines it
     $('joinTitle').textContent = inn ? 'Individual login' : 'General login';   // the two ways in (owner, 2026-11-09)
     $('acctBtn').classList.toggle('in', inn);
     $('acctBtn').setAttribute('aria-expanded', 'false');
@@ -764,6 +767,7 @@
     $('accName').value = loginName || '';
     for (const id of ['accPw', 'accNew', 'accNew2']) $(id).value = '';
     msg('accountMsg', '');
+    renderCallsRow();   // "Calls ring here" is in this card (2026-11-24)
     setTimeout(() => $('accPw').focus(), 0);
   }
   function showLogin(name, note) {
@@ -2307,12 +2311,11 @@
   const callsOn = () => store.get('voice.calls') !== '0';   // on unless switched off on this device
 
   // Its own card, under the join card and under the room, so it can be set
-  // from outside the room too (owner, 2026-11-09). Two rows since 2026-11-24: join notes, and for an
-  // account "Calls ring here".
+  // from outside the room too (owner, 2026-11-09). "Calls ring here" is not in it: it is under "Name and
+  // password" (owner 2026-11-24: «I said the switch should be only on the page where account is modified»).
   function placeNotify() {
     $('notifyRow').hidden = !notifyAllowed;
-    $('callsRow').hidden = !login;
-    $('notifyCard').hidden = !((notifyAllowed || !!login) && (!$('join').hidden || !$('room').hidden));
+    $('notifyCard').hidden = !(notifyAllowed && (!$('join').hidden || !$('room').hidden));
   }
   /** A join on this device in the last 30 days: notify.php needs that proof to subscribe. */
   function freshGrant() {
@@ -2432,7 +2435,10 @@
       return;
     }
     btn.disabled = false;
-    info.textContent = on ? 'On for this device, even when the room is closed.' : 'Off for this device.';
+    // no status line under the switch (owner 2026-11-24: «Also remove the disclaimer below "tell me when someone
+    // joins"», as in the Windows app since 2026-11-09); only why it can't be switched on, above, or an error
+    info.textContent = '';
+    info.hidden = true;
   }
 
   $('notifyBtn').addEventListener('click', async () => {
@@ -2451,6 +2457,7 @@
       if (turnOn !== pushHas('j')) throw new Error('not changed');
     } catch (_) {
       $('nInfo').textContent = "Couldn't change this right now. Please try again.";
+      $('nInfo').hidden = false;
       btn.disabled = false;
       return;
     }
@@ -2461,9 +2468,11 @@
 
   // "Calls ring here" (CALLS.md): per device, on unless switched off here. While the page is open, calls ring
   // through the join stream (below); with notifications allowed, also when it is closed (the subscription).
+  // The switch is under "Name and password" for an individual login; the owner's is on the owner page
+  // (switch.php, owner.js), which sets the same voice.calls here.
   function renderCallsRow() {
-    $('callsRow').hidden = !login;
-    if (!login) return;
+    $('callsBox').hidden = !login || login === 'owner';
+    if (!login || login === 'owner') return;
     const on = callsOn();
     $('callsBtn').setAttribute('aria-checked', String(on));
     let text;
@@ -2501,6 +2510,14 @@
     await pushSync();
     renderNotify();
   });
+  // The owner switches "Calls ring here" on the owner page (owner.js), maybe in another tab while this page is
+  // open: this page follows (its rings and its stream; owner.js keeps the push subscription in line itself).
+  window.addEventListener('storage', (e) => {
+    if (e.key !== 'voice.calls') return;
+    if (!callsOn()) for (const id of [...rings.keys()]) ringGone(id, '');
+    streamSync();
+    renderCallsRow();
+  });
 
   // ------------------------------------------------------------ contacts (CALLS.md, 2026-11-24)
   // Your address book: the accounts you are connected with (both accepted), requests to you, and your own
@@ -2529,10 +2546,20 @@
     if (!$('callPick').hidden) renderCallPick();
     return true;
   }
-  function renderContactsBadge() {   // requests waiting for you: a dot on your name, the number in the menu
+  // Requests waiting for you: their number on your name, and in the menu. Owner, 2026-11-24: «also make a info number
+  // showing on account name if there is a contact request» (until then a dot); "9+" above 9, as in the apps.
+  function renderContactsBadge() {
     const n = login ? contacts.incoming.length : 0;
+    const b = $('acctBtn');
     $('contactsBtn').textContent = n ? `Contacts (${n} new)` : 'Contacts';
-    $('acctBtn').classList.toggle('news', n > 0);
+    b.classList.toggle('news', n > 0);
+    if (n > 0) {
+      b.dataset.n = n > 9 ? '9+' : String(n);
+      b.setAttribute('aria-label', `${loginName || 'Logged in'}, ${n} contact request${n === 1 ? '' : 's'}`);
+    } else {
+      delete b.dataset.n;
+      b.removeAttribute('aria-label');
+    }
   }
   function cRow(name, note, buttons) {
     const li = el('li');
@@ -2750,7 +2777,12 @@
   }
   function renderCallOut() {
     const now = Date.now();
-    for (const [k, c] of outCalls) if (!liveCall(c) && c.end && now - c.end > 60000) outCalls.delete(k);   // over a minute ago: gone
+    // a line only while it rings and once that person joined (owner 2026-11-24: «The account called is only visible
+    // while calling and if joined, not after call didnt come trhough»): declined, no answer, hung up, over, already
+    // here or not a contact: gone at once; "Joined" a minute later
+    for (const [k, c] of outCalls) {
+      if (!liveCall(c) && (c.state !== 'answered' || (c.end && now - c.end > 60000))) outCalls.delete(k);
+    }
     const list = [...outCalls.values()];
     $('callOut').hidden = !list.length;
     $('callOut').replaceChildren(...list.map((c) => {
@@ -3015,7 +3047,7 @@
   // The ring sound (sounds/ring.wav, the same in all apps). Outside a room it loops as long as a call rings.
   // In a room the microphone would carry it to the others: there it sounds once every 7 s, like a call
   // waiting, through the page's AudioContext, and the microphone sends silence while it plays (sfxGate).
-  const RING_URL = 'ring.wav?v=1';
+  const RING_URL = 'ring.wav?v=2';   // v=2 (2026-11-24): the Chopin ring (CALLS.md), so cached browsers fetch it
   let ringEl = null;
   let ringBuf = null;
   let ringBufLoading = false;
