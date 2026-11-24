@@ -788,7 +788,9 @@ section > .redit { margin-top: 6px; }
 .ring-ico.missed { width: 30px; height: 30px; padding: 7px; background: color-mix(in srgb, var(--warn) 22%, var(--surface-2)); fill: var(--warn); animation: none; }
 .ring-x { flex: none; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 1.3rem; line-height: 1; }
 .ring-x:hover { color: var(--ink); background: var(--surface-2); }
-.notify-card .callsrow { margin-top: 16px; }
-.notify-card #notifyRow[hidden] + .callsrow { margin-top: 0; }
+/* "Calls ring here" under "Name and password" (room page) and in "Your owner account" (owner page), 2026-11-24 */
+.callsbox { margin: 18px 0 6px; padding-top: 14px; border-top: 1px solid var(--line); }
+.callshead { margin: 0; font-family: var(--font-mono); font-size: var(--step--1); color: var(--muted); letter-spacing: .06em; }
+.callsbox .callsrow { margin-top: 6px; }
 .callsrow .linkbtn.copylink { margin: -4px 0 0; }
 @media (prefers-reduced-motion: reduce) { .ring, .ring-ico { animation: none; } }

@@ -762,6 +762,7 @@
     $('accName').value = loginName || '';
     for (const id of ['accPw', 'accNew', 'accNew2']) $(id).value = '';
     msg('accountMsg', '');
+    renderCallsRow();   // "Calls ring here" is in this card (2026-11-24)
     setTimeout(() => $('accPw').focus(), 0);
   }
   function showLogin(name, note) {
@@ -2142,12 +2143,11 @@
   const callsOn = () => store.get('voice.calls') !== '0';   // on unless switched off on this device
 
   // Its own card, under the join card and under the room, so it can be set
-  // from outside the room too (owner, 2026-11-09). Two rows since 2026-11-24: join notes, and for an
-  // account "Calls ring here".
+  // from outside the room too (owner, 2026-11-09). "Calls ring here" is not in it: it is under "Name and
+  // password" (owner 2026-11-24: «I said the switch should be only on the page where account is modified»).
   function placeNotify() {
     $('notifyRow').hidden = !notifyAllowed;
-    $('callsRow').hidden = !login;
-    $('notifyCard').hidden = !((notifyAllowed || !!login) && (!$('join').hidden || !$('room').hidden));
+    $('notifyCard').hidden = !(notifyAllowed && (!$('join').hidden || !$('room').hidden));
   }
   /** A join on this device in the last 30 days: notify.php needs that proof to subscribe. */
   function freshGrant() {
@@ -2267,7 +2267,10 @@
       return;
     }
     btn.disabled = false;
-    info.textContent = on ? 'On for this device, even when the room is closed.' : 'Off for this device.';
+    // no status line under the switch (owner 2026-11-24: «Also remove the disclaimer below "tell me when someone
+    // joins"», as in the Windows app since 2026-11-09); only why it can't be switched on, above, or an error
+    info.textContent = '';
+    info.hidden = true;
   }
 
   $('notifyBtn').addEventListener('click', async () => {
@@ -2286,6 +2289,7 @@
       if (turnOn !== pushHas('j')) throw new Error('not changed');
     } catch (_) {
       $('nInfo').textContent = "Couldn't change this right now. Please try again.";
+      $('nInfo').hidden = false;
       btn.disabled = false;
       return;
     }
@@ -2296,9 +2300,11 @@
 
   // "Calls ring here" (CALLS.md): per device, on unless switched off here. While the page is open, calls ring
   // through the join stream (below); with notifications allowed, also when it is closed (the subscription).
+  // The switch is under "Name and password" for an individual login; the owner's is on the owner page
+  // (switch.php, owner.js), which sets the same voice.calls here.
   function renderCallsRow() {
-    $('callsRow').hidden = !login;
-    if (!login) return;
+    $('callsBox').hidden = !login || login === 'owner';
+    if (!login || login === 'owner') return;
     const on = callsOn();
     $('callsBtn').setAttribute('aria-checked', String(on));
     let text;
@@ -2335,6 +2341,14 @@
     try { await Notification.requestPermission(); } catch (_) { /* stays as it is */ }
     await pushSync();
     renderNotify();
+  });
+  // The owner switches "Calls ring here" on the owner page (owner.js), maybe in another tab while this page is
+  // open: this page follows (its rings and its stream; owner.js keeps the push subscription in line itself).
+  window.addEventListener('storage', (e) => {
+    if (e.key !== 'voice.calls') return;
+    if (!callsOn()) for (const id of [...rings.keys()]) ringGone(id, '');
+    streamSync();
+    renderCallsRow();
   });
 
   // ------------------------------------------------------------ contacts (CALLS.md, 2026-11-24)
@@ -2585,7 +2599,12 @@
   }
   function renderCallOut() {
     const now = Date.now();
-    for (const [k, c] of outCalls) if (!liveCall(c) && c.end && now - c.end > 60000) outCalls.delete(k);   // over a minute ago: gone
+    // a line only while it rings and once that person joined (owner 2026-11-24: «The account called is only visible
+    // while calling and if joined, not after call didnt come trhough»): declined, no answer, hung up, over, already
+    // here or not a contact: gone at once; "Joined" a minute later
+    for (const [k, c] of outCalls) {
+      if (!liveCall(c) && (c.state !== 'answered' || (c.end && now - c.end > 60000))) outCalls.delete(k);
+    }
     const list = [...outCalls.values()];
     $('callOut').hidden = !list.length;
     $('callOut').replaceChildren(...list.map((c) => {
