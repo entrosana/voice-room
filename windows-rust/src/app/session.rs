@@ -44,6 +44,7 @@ const MIC_NOT_FOUND: &str = "No microphone found. Plug one in (or switch it on i
 const MIC_FAILED: &str = "The microphone could not start. Click Enable microphone to try again.";
 const MIC_BACK: &str = "That microphone didn't work, so you're still on the one before.";
 const MIC_LOST: &str = "That microphone didn't work. Choose another one.";
+const OUT_BACK: &str = "That loudspeaker didn't work, so you're still on the one before.";
 const LEFT: &str = "You left the room.";
 const REMOVED: &str = "You were removed from the room.";
 const LOST: &str = "Connection lost.";
@@ -139,6 +140,10 @@ pub struct State {
     /// Microphones as (id, name), and the chosen one's id (None = the system's default).
     pub mics: Vec<(String, String)>,
     pub mic: Option<String>,
+    /// Loudspeakers the same way: (id, name), and the chosen one's id (None = the system's own). The list
+    /// is filled while in a room.
+    pub outs: Vec<(String, String)>,
+    pub out: Option<String>,
     /// The red line in the room: whose audio can't be decrypted, microphone trouble.
     pub room_msg: String,
     /// The same line in its quiet colour: what the site answered to a mute or a removal, a copied link.
@@ -224,6 +229,8 @@ pub enum Cmd {
     Leave,
     Mute(bool),
     Mic(Option<String>),
+    /// Another loudspeaker (None: the system's own).
+    Out(Option<String>),
     /// "Enable microphone": in a room without a microphone, look for one again.
     MicRetry,
     NoiseSuppression(Ns),
@@ -273,10 +280,13 @@ pub struct Config {
     pub test_tone: bool,
     /// Pictures of the microphone list on a machine without microphones: made-up names (with the test tone only).
     pub fake_mics: Vec<String>,
+    /// The same for the loudspeaker list.
+    pub fake_outs: Vec<String>,
     /// Bench tests (with the test tone only): the first so many tries find no microphone, as on a computer
     /// where one is plugged in after joining.
     pub test_no_mic: u32,
     pub mic: Option<String>,
+    pub out: Option<String>,
     pub noise_suppression: Ns,
     pub volume: u32,
     pub bitrate: u64,
@@ -374,6 +384,7 @@ pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
     let kept = kept(&cfg.data_dir);
     let state: Shared = Arc::new(Mutex::new(State {
         mic: cfg.mic.clone(),
+        out: cfg.out.clone(),
         remember: kept.login.is_some(),
         login: kept.login,
         notify: kept.notify,
@@ -545,6 +556,7 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
                 Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
+                Some(Cmd::Out(id)) => set(&st, |s| s.out = id),
                 Some(Cmd::NoiseSuppression(ns)) => prefs.noise_suppression = ns,
                 Some(Cmd::Volume(v)) => {
                     prefs.volume = v;
@@ -1246,6 +1258,58 @@ fn choose_mic(audio: &PlatformAudio, st: &Shared) -> bool {
     true
 }
 
+/// The loudspeakers as they are now, for the list in Options. One that was chosen and is gone (unplugged)
+/// hands over to the system's own, as on the page.
+fn relist_outs(audio: &PlatformAudio, st: &Shared) {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    let outs: Vec<(String, String)> = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect();
+    let (changed, gone) = st.lock().map(|s| (s.outs != outs, s.out.as_ref().is_some_and(|id| !outs.iter().any(|o| &o.0 == id)))).unwrap_or((false, false));
+    if changed {
+        log::info!("loudspeakers now: {}", outs.iter().map(|o| o.1.as_str()).collect::<Vec<_>>().join(" | "));
+        set(st, |s| s.outs = outs);
+    }
+    if gone {
+        match devices.iter().find(|d| d.index == 0).map(|d| audio.switch_playout_device(&d.id)) {
+            Some(Ok(())) => log::info!("the chosen loudspeaker is gone: the system's own takes over"),
+            other => log::warn!("the chosen loudspeaker is gone, and the system's own did not take over: {other:?}"),
+        }
+        set(st, |s| s.out = None);
+    }
+}
+
+/// The loudspeaker a room plays through: the chosen one if it is there, else the system's own. Before
+/// anything is played.
+fn choose_out(audio: &PlatformAudio, st: &Shared) {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    log::info!("loudspeakers: {}", devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" | "));
+    set(st, |s| s.outs = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect());
+    let chosen = st.lock().ok().and_then(|s| s.out.clone());
+    if let Some(id) = chosen {
+        match devices.iter().find(|d| d.id.as_str() == id) {
+            Some(d) => match audio.set_playout_device(&d.id) {
+                Ok(()) => log::info!("playing through the chosen loudspeaker, {}", d.name),
+                Err(e) => log::warn!("loudspeaker {}: {e:?}", d.name),
+            },
+            None => set(st, |s| s.out = None), // it is gone: the system's own
+        }
+    }
+}
+
+/// Another loudspeaker while the others are being played. When the new one does not work, the one
+/// before is taken again, and the page's sentence says so.
+fn switch_out(audio: &PlatformAudio, to: Option<&str>, before: Option<&str>) -> Result<(), &'static str> {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    let find = |id: Option<&str>| devices.iter().find(|d| Some(d.id.as_str()) == id || (id.is_none() && d.index == 0));
+    match find(to).map(|d| audio.switch_playout_device(&d.id)) {
+        Some(Ok(())) => return Ok(()),
+        other => log::warn!("loudspeaker switch: {other:?}"),
+    }
+    if let Some(Err(e)) = find(before).map(|d| audio.switch_playout_device(&d.id)) {
+        log::warn!("and back to the one before: {e:?}");
+    }
+    Err(OUT_BACK)
+}
+
 /// Another microphone while it is being sent. The engine closes the old one before it opens the new one,
 /// so when the new one does not work the old one is opened again, as the page does: its two sentences
 /// say which of the two you are left with.
@@ -1679,6 +1743,12 @@ async fn in_room(
     // The sound devices come before the join. Without a microphone the room is joined all the same, as on
     // the page: you hear the others, and "Enable microphone" looks for one again.
     let mut audio = if cfg.test_tone { None } else { open_audio(prefs) };
+    if let Some(a) = &audio {
+        choose_out(a, st);
+    } else if !cfg.fake_outs.is_empty() {
+        let outs = cfg.fake_outs.iter().enumerate().map(|(i, n)| (format!("made-up-{i}"), n.clone())).collect();
+        set(st, |s| s.outs = outs);
+    }
     let asker = who(st, &name);
     let prep = match engine::prepare(site, &info, &asker, &password, &cfg.device).await {
         Ok(p) => p,
@@ -1706,6 +1776,15 @@ async fn in_room(
         }
     };
     log::info!("joined \"{}\"{}", j.room_name, if j.e2ee { " (end-to-end encrypted)" } else { "" });
+    // The chosen loudspeaker once more, now that the sound engine is up: connecting sets the engine's
+    // playing up afresh, on the system's own loudspeaker (seen on the bench: the choice made before the
+    // join was logged as taken, and the sound came out of the default one).
+    if let Some(a) = &audio {
+        let chosen = st.lock().ok().and_then(|s| s.out.clone());
+        if chosen.is_some() && switch_out(a, chosen.as_deref(), None).is_err() {
+            set(st, |s| s.out = None);
+        }
+    }
     // "I am in", as the page says it: the site then tells those who asked to be told when someone joins
     if !j.grant.is_empty() {
         let (site, grant) = (site.clone(), j.grant.clone());
@@ -1902,6 +1981,20 @@ async fn in_room(
                     // not sent yet: the choice is kept for "Enable microphone" (or it is the test tone)
                     _ => set(st, |s| s.mic = id),
                 },
+                Some(Cmd::Out(id)) => match &audio {
+                    Some(a) => {
+                        let before = st.lock().ok().and_then(|s| s.out.clone());
+                        match switch_out(a, id.as_deref(), before.as_deref()) {
+                            Ok(()) => set(st, |s| {
+                                s.out = id;
+                                s.room_msg.clear();
+                            }),
+                            Err(why) => set(st, |s| s.room_msg = why.to_string()),
+                        }
+                    }
+                    // the test tone's room has no sound device: the choice is only kept
+                    None => set(st, |s| s.out = id),
+                },
                 Some(Cmd::Bitrate(b)) => {
                     prefs.bitrate = b;
                     send_at(st, b, weak);
@@ -1953,6 +2046,7 @@ async fn in_room(
                 if mics_tick % 3 == 0 {
                     if let Some(a) = &audio {
                         relist_mics(a, st);
+                        relist_outs(a, st);
                     }
                 }
             }

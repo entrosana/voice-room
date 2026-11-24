@@ -7,6 +7,8 @@
 #   sound.sh start              the server, with the output only (no microphone yet)
 #   sound.sh mic NAME file.wav  a microphone of that name, fed from the file (48 kHz mono) in a loop
 #   sound.sh unmic NAME         that microphone is unplugged
+#   sound.sh out NAME           a second loudspeaker of that name (it goes nowhere either); unout NAME unplugs it
+#   sound.sh playing            who plays into which loudspeaker
 #   sound.sh stop               the server ends
 #   sound.sh env                prints PULSE_SERVER=... for the program that is to use it
 # Needs pulseaudio and pulseaudio-utils.
@@ -43,6 +45,14 @@ case ${1:-} in
     for m in $(tac "$D/$name.modules" 2>/dev/null); do pactl unload-module "$m"; done
     rm -f "$D/$name.modules" "$D/$name.feeder"
     ;;
+  out)
+    pactl load-module module-null-sink sink_name="$2" rate=48000 channels=2 "sink_properties=device.description=$2" > "$D/$2.sink"
+    pactl set-default-sink out
+    ;;
+  unout)
+    pactl unload-module "$(cat "$D/$2.sink" 2>/dev/null)"; rm -f "$D/$2.sink"
+    ;;
+  playing) pactl list short sink-inputs; pactl list short sinks ;;
   stop)
     pkill -f "paplay --device=" 2>/dev/null
     if ours; then   # and wait until it is gone: a start right after must not take it for a real one

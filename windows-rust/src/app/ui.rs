@@ -1345,7 +1345,7 @@ impl App {
 
     /// .opts: your options, folded above the people.
     fn options(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
-        let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic";
+        let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic" || self.hooks.open == "out";
         // its two lines, 0.5em of the card's text above and below, the border (3.25rem at least)
         let h = (16.0 * 1.3 + 1.0 + s.small * 1.3 + s.body + 2.0).max(52.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -1412,6 +1412,23 @@ impl App {
                         self.settings.mic = Some(id.clone());
                         self.settings.save();
                         self.send(Cmd::Mic(Some(id)));
+                    }
+                }
+                // your loudspeaker: where you hear the others (the page's #outRow: only with two or more to
+                // choose from). Its first entry is the system's own choice, which follows the system.
+                if st.outs.len() >= 2 {
+                    ui.add_space(14.0);
+                    let g = theme::para(ui, "Your loudspeaker", theme::mono(s.small), p.ink2, 0.04 * s.small, f32::INFINITY, 1.6);
+                    let r = widgets::text(ui, g);
+                    boxes::mark(".qlabel", r.rect);
+                    ui.add_space(8.0);
+                    let names: Vec<String> = std::iter::once("Default".to_string()).chain(st.outs.iter().map(|o| o.1.clone())).collect();
+                    let chosen = st.out.as_ref().and_then(|id| st.outs.iter().position(|o| &o.0 == id)).map_or(0, |i| i + 1);
+                    if let Some(i) = widgets::picker(ui, p, s, "out", &names, chosen, self.hooks.open == "out") {
+                        let id = i.checked_sub(1).map(|i| st.outs[i].0.clone());
+                        self.settings.out = id.clone();
+                        self.settings.save();
+                        self.send(Cmd::Out(id));
                     }
                 }
                 // your mic quality

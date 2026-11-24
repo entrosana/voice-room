@@ -13,6 +13,7 @@
 //!   VOICEROOM_NO_TRAY=1                    no icon in the notification area
 //!   VOICEROOM_MULTI=1                      a second copy may run beside the first
 //!   VOICEROOM_FAKE_MICS="Name one|Name two"  made-up microphones for a picture (with the test tone)
+//!   VOICEROOM_FAKE_OUTS="Name one|Name two"  made-up loudspeakers, the same way
 //!   VOICEROOM_TEST_NO_MIC=1                the first so many tries find no microphone (with the test tone)
 //!   VOICEROOM_LIGHT=1|0                    the page's lighter or darker look, whatever the system says
 //!   VOICEROOM_RING_TEST=1                  draws only five rings with fixed bars (compared with test/calib.html)
@@ -188,8 +189,10 @@ fn main() {
         device: settings.device.clone(),
         test_tone: env("VOICEROOM_TEST_TONE").as_deref() == Some("1"),
         fake_mics: env("VOICEROOM_FAKE_MICS").map(|v| v.split('|').map(str::to_string).collect()).unwrap_or_default(),
+        fake_outs: env("VOICEROOM_FAKE_OUTS").map(|v| v.split('|').map(str::to_string).collect()).unwrap_or_default(),
         test_no_mic: env("VOICEROOM_TEST_NO_MIC").and_then(|v| v.parse().ok()).unwrap_or(0),
         mic: settings.mic.clone(),
+        out: settings.out.clone(),
         noise_suppression: session::Ns::from_index(settings.ns),
         volume: settings.volume,
         bitrate: BITRATES[settings.quality.min(2)],

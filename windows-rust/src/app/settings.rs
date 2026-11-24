@@ -11,6 +11,8 @@ pub struct Settings {
     pub name: String,
     pub room: String,
     pub mic: Option<String>,
+    /// The loudspeaker chosen in Options (None: the system's own).
+    pub out: Option<String>,
     /// 0 Off, 1 Standard, 2 Strong.
     pub ns: usize,
     /// How loud the others are: 0 to 100 in steps of 5; 50 is the sound as it arrives.
@@ -49,6 +51,7 @@ impl Settings {
             name: text("name"),
             room: if text("room").is_empty() { "main".to_string() } else { text("room") },
             mic: v.get("mic").and_then(Value::as_str).map(str::to_string),
+            out: v.get("out").and_then(Value::as_str).map(str::to_string),
             // before 0.4.0 this was on or off ("noise_suppression")
             ns: v.get("ns").and_then(Value::as_u64).map(|n| n.min(2) as usize).unwrap_or(if v.get("noise_suppression").and_then(Value::as_bool) == Some(false) { 0 } else { 1 }),
             volume: v.get("volume").and_then(Value::as_u64).map(|n| (n.min(100) as u32) / 5 * 5).unwrap_or(50),
@@ -69,7 +72,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(dir);
         }
         let v = json!({
-            "device": self.device, "name": self.name, "room": self.room, "mic": self.mic,
+            "device": self.device, "name": self.name, "room": self.room, "mic": self.mic, "out": self.out,
             "ns": self.ns, "volume": self.volume, "quality": self.quality, "options_open": self.options_open, "hinted": self.hinted,
         });
         if let Err(e) = std::fs::write(path, serde_json::to_string_pretty(&v).unwrap_or_default()) {
