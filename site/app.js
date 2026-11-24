@@ -727,7 +727,10 @@
 
   function renderAccount() {
     const inn = !!login;
-    $('acctBtn').textContent = inn ? (loginName || 'Logged in') : 'Individual login';   // renderPill() refines it
+    // 2.18.3 (2026-11-24): the name in a span of its own, so a long one is cut with "…" and the number of contact
+    // requests after it stays in view (renderContactsBadge)
+    if (inn) $('acctBtn').replaceChildren(el('span', 'acct-name', loginName || 'Logged in'));
+    else $('acctBtn').textContent = 'Individual login';   // renderPill() refines it
     $('joinTitle').textContent = inn ? 'Individual login' : 'General login';   // the two ways in (owner, 2026-11-09)
     $('acctBtn').classList.toggle('in', inn);
     $('acctBtn').setAttribute('aria-expanded', 'false');
@@ -2378,10 +2381,20 @@
     if (!$('callPick').hidden) renderCallPick();
     return true;
   }
-  function renderContactsBadge() {   // requests waiting for you: a dot on your name, the number in the menu
+  // Requests waiting for you: their number on your name, and in the menu. Owner, 2026-11-24: «also make a info number
+  // showing on account name if there is a contact request» (until then a dot); "9+" above 9, as in the apps.
+  function renderContactsBadge() {
     const n = login ? contacts.incoming.length : 0;
+    const b = $('acctBtn');
     $('contactsBtn').textContent = n ? `Contacts (${n} new)` : 'Contacts';
-    $('acctBtn').classList.toggle('news', n > 0);
+    b.classList.toggle('news', n > 0);
+    if (n > 0) {
+      b.dataset.n = n > 9 ? '9+' : String(n);
+      b.setAttribute('aria-label', `${loginName || 'Logged in'}, ${n} contact request${n === 1 ? '' : 's'}`);
+    } else {
+      delete b.dataset.n;
+      b.removeAttribute('aria-label');
+    }
   }
   function cRow(name, note, buttons) {
     const li = el('li');
@@ -2869,7 +2882,7 @@
   // The ring sound (sounds/ring.wav, the same in all apps). Outside a room it loops as long as a call rings.
   // In a room the microphone would carry it to the others: there it sounds once every 7 s, like a call
   // waiting, through the page's AudioContext, and the microphone sends silence while it plays (sfxGate).
-  const RING_URL = 'ring.wav?v=1';
+  const RING_URL = 'ring.wav?v=2';   // v=2 (2026-11-24): the Chopin ring (CALLS.md), so cached browsers fetch it
   let ringEl = null;
   let ringBuf = null;
   let ringBufLoading = false;

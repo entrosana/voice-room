@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """The ring for calls (CALLS.md), one file for all apps: sounds/ring.wav.
 
+SUPERSEDED 2026-11-24: ring.wav is now Chopin's Waltz Op. 64 No. 2 on the join pop, made by
+~/sygnif/media/audio/ring-classical/render.py (pops() → Chopin_64-2_pop_as_written; CALLS.md). Running this script
+would overwrite it with the old marimba below.
+
 44.1 kHz, 16-bit, mono, one 2.4 s phrase that the apps loop while a call rings (30 s at most): a soft
 marimba-like arpeggio, A5 C#6 E6, then A5 C#6 E6 A6. Each note is a sine with a quieter 4th partial (a
 marimba bar's strongest overtone), a 3 ms attack and an exponential decay; peak -3 dBFS; the phrase ends
