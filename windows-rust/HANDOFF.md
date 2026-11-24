@@ -39,6 +39,16 @@
 > e14's to change; `PARITY.md` line 6 is open in this one card until then. (This file said for an hour that
 > the difference would go away once `main` was pushed. It was pushed, and the difference is the placement.)
 >
+> **The owner dashboard's reserve block is empty since the server's rename, in every published version**
+> (seen on the bench against `main` at c88b7af, not changed here; it is `native-rust`'s). `main` renamed the
+> own media server from `metanet` to `infomaniak` (9f8c740, live 2026-11-24 23:28): the dashboard's data now
+> carries its figures as `usage.infomaniak`. The app still reads `usage.get("metanet")` (`ui/dash.rs`, "Usage
+> this month"), so that block shows the title "Metanet", "Server" and "Participant-minutes" without values,
+> and the old note "Hosting S, unlimited traffic, already paid. Audio over TCP.". The "Media server" card is
+> right (it takes names from the data). `rusttest.js` and `test/calls.js` pass all the same: neither looks at
+> that block. To close it: read `infomaniak` and fall back to `metanet`, the title and note as the owner page
+> has them now (`site/switch.php`).
+>
 > **Seen in the merge, not changed** (it is 0.6.1's, and e14's to decide): the ring in a room keeps the
 > microphone silent only if it was open when the ring began. A microphone opened while the ring sounds is live
 > at once: by the Mute button since 0.6.1, and by M or the space bar with this branch. `unmute()` switches the
