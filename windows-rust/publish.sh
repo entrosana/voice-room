@@ -5,7 +5,7 @@
 # this script is what makes the link appear. The EXE goes first, so the file never points at an EXE that is
 # not there yet. To take the app off the page again: remove download/windows-native.json on the server.
 #
-# This is a deploy to the live site: only on the owner's word, and only from e14 (it needs `ssh metanet`).
+# This is a deploy to the live site: only on the owner's word, and only from e14 (it needs `ssh voicehost`, the Infomaniak VPS since 2026-11-24).
 # Never from a cloud session. It publishes what `./build.sh windows` left in dist/ and builds nothing
 # itself: build, run the checks under Wine and let the owner test the EXE on his PC first (HANDOFF.md).
 #   ./publish.sh            publish dist/VoiceRoomNative.exe as the version in Cargo.toml
@@ -28,9 +28,9 @@ if [ "${1:-}" = --dry ]; then
   echo "would publish Voice Room native for Windows $V, sha256 $SHA, $SIZE bytes, with:"; cat "$J"
   exit 0
 fi
-rsync -t --chmod=F644 --partial-dir=.rsync-partial "$EXE" metanet:voice.entrosana.com/download/VoiceRoomNative.exe
-rsync -t --chmod=F644 "$J" metanet:voice.entrosana.com/download/windows-native.json
-ssh metanet 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null' || true
+rsync -t --chmod=F640 --partial-dir=.rsync-partial "$EXE" voicehost:voice.entrosana.com/download/VoiceRoomNative.exe
+rsync -t --chmod=F640 "$J" voicehost:voice.entrosana.com/download/windows-native.json
+ssh voicehost 'rmdir voice.entrosana.com/download/.rsync-partial 2>/dev/null' || true
 LIVE=$(curl -s https://voice.entrosana.com/download/VoiceRoomNative.exe | sha256sum | cut -d' ' -f1)
 if [ "$LIVE" = "$SHA" ] && curl -s https://voice.entrosana.com/download/windows-native.json | grep -q "$SHA"; then
   echo "published Voice Room native for Windows $V, sha256 $SHA, $SIZE bytes"

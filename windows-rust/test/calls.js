@@ -176,6 +176,32 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
     ben.kill();
     await anna.leave();
 
+    // in a room the ring sounds once every 7 s (call waiting, as the page and Android), never as the loop, and the
+    // microphone sends silence while it plays (0.6.1)
+    ben = app('ben-in-room', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_AUTOJOIN: 'Games|Ben|gamespw' });
+    apps.push(ben);
+    check('Ben\'s app is in Games', await ben.waitLog(/joined "Games"/, 30000));
+    await ben.waitLog(/join stream open/);
+    anna = await present('anna', lounge);
+    c = await ringUntil('anna', lounge, ids.ben);
+    const ringsHeard = () => (ben.text().match(/plop: Ring/g) || []).length;
+    check('in a room: the ring sounds once at once, not as the loop', !!c && await waitFor(() => ringsHeard() >= 1, 6000) && !/ring: on/.test(ben.text()),
+      ben.text().split('\n').filter((l) => /ring|plop/.test(l)).slice(-4).join(' | '));
+    check('...with the microphone silent while it plays', /the ring once, the microphone silent while it sounds/.test(ben.text()));
+    check('...and again about 7 s later', await waitFor(() => ringsHeard() >= 2, 12000));
+    if (c) await as('anna', { call: 'cancel', id: c.id });
+    await ben.waitLog(/a call ended: cancelled/, 8000);
+    const heard = ringsHeard();
+    await sleep(9000);
+    check('hung up: the ring stops', ringsHeard() === heard, `${heard} then ${ringsHeard()}`);
+    ben.kill();
+    await anna.leave();
+
+    // the switch "Calls ring on this computer" sits where the account is changed: "Name and password" (0.6.1)
+    ben = app('ben-account', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_OPEN: 'account', VOICEROOM_SHOT: path.join(OUT, 'account.png'), VOICEROOM_SHOT_AT: '8' });
+    apps.push(ben);
+    check('picture: the switch in "Name and password"', (await ben.done()) && png('account.png'));
+
     // 4 the app places a call from Lounge: Ben's stream gets it; the picture while it rings
     const benGrant = (await as('ben', { listen: true, device: 'benbench01' })).j.grant;
     let bs = stream(benGrant);
@@ -203,6 +229,22 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
     bs.close();
     await sleep(1500);
 
+    // 5b Ben declines: Anna's line for him goes at once (owner: «The account called is only visible while calling and
+    // if joined, not after call didnt come trhough»; 0.6.2)
+    bs = stream(benGrant);
+    await waitFor(() => bs.events.status === 200, 5000);
+    annaApp = app('anna-declined', { VOICEROOM_LOGIN: 'Anna|annapw', VOICEROOM_AUTOJOIN: 'Lounge|Anna|', VOICEROOM_AUTOCALL: 'Ben',
+      VOICEROOM_SHOT: path.join(OUT, 'declined.png'), VOICEROOM_SHOT_AT: '18' });
+    apps.push(annaApp);
+    const seen = [ring, ring2].filter(Boolean).map((r) => r.data.call);
+    const ring3 = await waitFor(() => bs.events.find((e) => e.type === 'call' && e.data.from === 'Anna' && !seen.includes(e.data.call)), 30000);
+    const dec = ring3 && (await as('ben', { call: 'decline', id: ring3.data.call }));
+    check('Ben declines the app\'s call', !!dec && dec.j.state === 'declined', JSON.stringify(dec && dec.j));
+    check('the app sees it declined, and its line goes', await annaApp.waitLog(/a call you placed: ringing -> declined/, 8000));
+    check('picture: no line after the decline', (await annaApp.done()) && png('declined.png'));
+    bs.close();
+    await sleep(1500);
+
     // the owner (owner 2026-11-24: «Owner sees all also»): he calls Cara, who never accepted him; his address book
     // holds every account
     const cs = stream((await as('cara', { listen: true, device: 'carabench1' })).j.grant);
@@ -216,6 +258,9 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
     const bossBook = app('boss-contacts', { VOICEROOM_LOGIN: 'Boss|ownerpass', VOICEROOM_OPEN: 'contacts', VOICEROOM_SHOT: path.join(OUT, 'owner-contacts.png'), VOICEROOM_SHOT_AT: '9' });
     apps.push(bossBook);
     check('picture: the owner\'s address book', (await bossBook.done()) && png('owner-contacts.png'));
+    const bossDash = app('boss-dash', { VOICEROOM_LOGIN: 'Boss|ownerpass', VOICEROOM_OPEN: 'owner', VOICEROOM_SHOT: path.join(OUT, 'owner-dash.png'), VOICEROOM_SHOT_AT: '10' });
+    apps.push(bossDash);
+    check('picture: the owner\'s switch on top of his dashboard', (await bossDash.done()) && png('owner-dash.png'));
 
     // 6 the address book; 7 the call picker in a room
     ben = app('ben-contacts', { VOICEROOM_LOGIN: 'Ben|benpw', VOICEROOM_OPEN: 'contacts', VOICEROOM_SHOT: path.join(OUT, 'contacts.png'), VOICEROOM_SHOT_AT: '9' });

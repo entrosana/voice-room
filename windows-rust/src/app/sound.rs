@@ -20,10 +20,14 @@ pub enum Plop {
     /// "<name> Joined", while you are outside the room.
     #[cfg_attr(not(windows), allow(dead_code))]
     Notify,
+    /// A call rings for you while you are in a room: the ring once (session.rs plays it every 7 s there).
+    Ring,
 }
 
 /// How long a plop sounds (both files: 0.119 s).
 pub const LENGTH: Duration = Duration::from_millis(119);
+/// How long the ring sounds once (assets/ring.wav: 2.4 s).
+pub const RING_LENGTH: Duration = Duration::from_millis(2400);
 
 /// The ring of a call sounds now (Windows' player plays one sound at a time: a plop would end it).
 static RINGING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -41,8 +45,8 @@ pub fn play(which: Plop, gain: f32) {
 }
 
 /// The ring of a call (CALLS.md; sounds/ring.wav, made by sounds/make_ring.py), looped while it rings, or
-/// stopped. Outside a room only: in a room it would reach the others through the microphone, so the room
-/// plays one plop instead (session.rs).
+/// stopped. Outside a room only: in a room the loop would reach the others through the microphone, so the
+/// room plays it once every 7 s instead, with the microphone silent meanwhile (session.rs, Plop::Ring).
 pub fn ring(on: bool) {
     let was = RINGING.swap(on, std::sync::atomic::Ordering::Relaxed);
     if was != on {
@@ -101,14 +105,18 @@ mod os {
 
     pub fn play(which: Plop, gain: f32) {
         // one copy per sound and loudness, kept for the program's life: Windows plays it after this returns
-        static MADE: Mutex<Option<HashMap<(bool, u8), &'static [u8]>>> = Mutex::new(None);
-        let file = if which == Plop::Leave { LEAVE } else { JOIN };
+        static MADE: Mutex<Option<HashMap<(u8, u8), &'static [u8]>>> = Mutex::new(None);
+        let (file, kind) = match which {
+            Plop::Leave => (LEAVE, 1u8),
+            Plop::Ring => (RING, 2u8),
+            Plop::Join | Plop::Notify => (JOIN, 0u8),
+        };
         let step = (gain.clamp(0.0, 1.0) * 100.0).round() as u8;
         let sound: &'static [u8] = if step >= 100 {
             file
         } else {
             let Ok(mut made) = MADE.lock() else { return };
-            *made.get_or_insert_with(HashMap::new).entry((which == Plop::Leave, step)).or_insert_with(|| Box::leak(quieter(file, step as f32 / 100.0).into_boxed_slice()))
+            *made.get_or_insert_with(HashMap::new).entry((kind, step)).or_insert_with(|| Box::leak(quieter(file, step as f32 / 100.0).into_boxed_slice()))
         };
         // from memory, without waiting for its end, and nothing at all if it cannot be played
         unsafe { PlaySoundW(sound.as_ptr() as _, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT) };

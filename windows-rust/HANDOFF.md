@@ -19,6 +19,22 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.2 (2026-11-24, PUBLISHED 21:08 on the Infomaniak VPS on the owner's «Yes, publish» (he had told the owner
+>   seat «ja publizieren»); EXE sha256 2647705daa5a9282…b40e2, 41483264 bytes; zip
+>   Bridge/from-sygnif/voiceroom-0.6.2-windows-x64.zip; gate: unit 32+32, rusttest 28, leak clean, calls 33 + 10
+>   with this EXE under Wine).** The caller's line for a callee shows only
+>   while it rings and once joined ("Joined" for a minute: `session::keep_placed`, `JOINED_SHOWN`); declined, no
+>   answer, hung up, here, not a contact: gone at once; no "Done" button (owner, via Bird: «The account called is
+>   only visible while calling and if joined, not after call didnt come trhough»). Same rule as page/Android 2.18.1.
+> - **0.6.1 (2026-11-24, PUBLISHED ~17:05 on the owner's «Yes do Windows app» and «Make sure all version see
+>   this»; EXE sha256 0edc93f7bb196fbb…a27e4, 41500160 bytes; zip Bridge/from-sygnif/voiceroom-0.6.1-windows-x64.zip;
+>   gate: unit 31+31, rusttest 28, leak clean, calls 30 + 10 with this EXE under Wine).** He first called the
+>   in-room chime «not a ring», then, told it is the receiver in a room, «Ok no then is ok leave it»: it stays. in a room a call rings once every 7 s ("call
+>   waiting": `session::RING_EVERY`, `Sfx::ring`, half level following the volume, the microphone gated for the
+>   ring's 2.4 s + 0.4 s; gates never cut short), as the page and Android do; 0.6.0 played one plop. "Calls ring on
+>   this computer" moved to where the account is changed (owner: «Locate it where indi accounts have their
+>   settings of profile management», «I said the switch should be only on the page where account is modified»):
+>   "Name and password" for a login, the top of the owner dashboard (`App::calls_switch`). test/calls.js 30.
 > - **0.6.0 (2026-11-24, PUBLISHED 16:15 on the owner's «Yes», EXE sha256 23589ffd0ab62c19…c4ab5794, 41497088
 >   bytes; zip in Nextcloud Bridge/from-sygnif/voiceroom-0.6.0-windows-x64.zip): contacts and calls.** Gate: unit 31
 >   Linux + 31 under Wine, rusttest 28, leak test clean, test/calls.js 23 (Linux release) and 10 (this EXE under
@@ -37,7 +53,9 @@
 >   with the calls code and its own plain-http wss-front.mjs), `cargo test` 31. Not tried: Windows' own balloon
 >   and PlaySound loop (Linux builds play nothing), a real laptop.
 > Checks for each: unit tests on Linux and under Wine, `rusttest.js` 28/28 and `leakscan.js` with the EXE
-> under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word.
+> under Wine. Build and publish from e14 only (`publish.sh`), each publish on his word. Since 2026-11-24 ~20:30
+> the site runs on the Infomaniak VPS (200.234.71.24): `publish.sh` uploads over `ssh voicehost` (the user
+> voiceroom, home /srv/voice), no longer to Metanet.
 
 A Voice Room client without any browser engine: LiveKit's Rust SDK with WebRTC compiled in, a window drawn
 with egui, one Windows EXE cross-built on e14. It looks like the web app (voice.entrosana.com) and is meant
@@ -50,7 +68,8 @@ glue code: `VENDOR.md`. The site's side (the owner dashboard's data; the app's l
 You have this branch: the code, the tests, the bench scripts, the docs, and the owner's findings quoted below.
 You do **not** have what lives on e14, the owner's Linux machine: its toolchain (`~/rust-toolchain`), its docker
 bench and the recorded speech `reactivity.js` used, Wine with the sound driver off, Nextcloud (where the owner's
-packages and his PC's log are), the live server (Metanet, `ssh metanet`) and the password vault.
+packages and his PC's log are), the live server (since 2026-11-24 the Infomaniak VPS, `ssh voicehost`; before
+that Metanet) and the password vault.
 
 - Set up the tools with `tools/setup-toolchain.sh` (Linux build and tests) or `tools/setup-toolchain.sh windows`
   (Windows cross build: its first run downloads Microsoft's C runtime and SDK, i.e. accepts Microsoft's licence:

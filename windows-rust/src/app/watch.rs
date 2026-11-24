@@ -126,15 +126,12 @@ fn on_call(r: &Reach, call: api::Incoming) {
             return; // the same ring once more (a reconnect), or this device is picking up another one
         }
         s.ring = Some(session::Ringing { call: call.clone(), ..Default::default() });
-        if in_room {
-            s.ring_cue += 1;
-        }
         fresh = true;
     });
     if !fresh {
         return;
     }
-    log::info!("a call rings, {} s left{}", call.until - unix_now(), if in_room { " (in a room: one plop, no ring)" } else { "" });
+    log::info!("a call rings, {} s left{}", call.until - unix_now(), if in_room { " (in a room: the ring once every 7 s, not the loop)" } else { "" });
     if !in_room {
         sound::ring(true);
     }

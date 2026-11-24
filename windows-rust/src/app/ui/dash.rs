@@ -293,6 +293,11 @@ impl App {
         }
         let mut post: Option<Post> = None;
 
+        // ---- calls to the owner on this computer: here, where the owner's account is changed (owner 2026-11-24:
+        // «I said the switch should be only on the page where account is modified»), not under the join card
+        widgets::card(ui, p, sz, |ui| self.calls_switch(ui, p, sz, st));
+        ui.add_space(16.0);
+
         // ---- in the rooms now
         widgets::card(ui, p, sz, |ui| {
             h2_badge(ui, p, "In the rooms now", s(&d, "backend_label"));
