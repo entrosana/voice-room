@@ -56,6 +56,7 @@ mod sound;
 mod theme;
 mod tray;
 mod ui;
+mod update;
 mod watch;
 mod widgets;
 
@@ -148,11 +149,22 @@ const LIVE_EVENTS: &str = "https://voice.entrosana.com:50443/events";
 fn main() {
     // "Start with Windows" starts the app with --tray: straight into the notification area
     let start_hidden = std::env::args().skip(1).any(|a| a == "--tray");
+    // after an update (update.rs): the version this one replaces ends first, so its single-app mark is gone
+    let updated = update::updated_from();
+    if let Some(pid) = updated {
+        update::wait_for(pid);
+    }
     // one app: a second start brings the first one's window up (not at login) and ends
     if env("VOICEROOM_MULTI").is_none() && tray::already_running(!start_hidden) {
         return;
     }
     start_log();
+    if let Some(pid) = updated {
+        log::info!("update: started as {} after process {pid} ended", ui::VERSION);
+    }
+    if let Some(gone) = update::remove_leftover() {
+        log::info!("update: the old version's file {}", if gone { "is removed" } else { "is still held by Windows; it goes at a later start" });
+    }
     std::panic::set_hook(Box::new(|info| tell(&format!("Voice Room native stopped unexpectedly.\n{info}"))));
     let settings = settings::Settings::load();
     let pair = |v: String| {
@@ -174,6 +186,7 @@ fn main() {
         ground_test: env("VOICEROOM_GROUND_TEST").is_some(),
         auto_answer: env("VOICEROOM_AUTOANSWER").as_deref() == Some("1"),
         auto_call: env("VOICEROOM_AUTOCALL").map(|v| v.split('|').map(str::to_string).filter(|n| !n.is_empty()).collect()).unwrap_or_default(),
+        auto_update: env("VOICEROOM_AUTOUPDATE").as_deref() == Some("1"),
     };
     let site = env("VOICEROOM_SITE").unwrap_or_else(|| LIVE_SITE.to_string());
     let tray = tray::Tray::start(env("VOICEROOM_NO_TRAY").is_none());
@@ -190,6 +203,8 @@ fn main() {
         bitrate: BITRATES[settings.quality.min(2)],
         data_dir: settings::data_dir(),
         tray: tray.clone(),
+        // the update's version file and EXE (the bench: VOICEROOM_UPDATE_BASE, a server of its own)
+        update_base: env("VOICEROOM_UPDATE_BASE").unwrap_or_else(|| format!("{site}/download/")),
     };
     log::info!("start: site {}, renderer OpenGL{}", cfg.site, if start_hidden { ", into the notification area" } else { "" });
 

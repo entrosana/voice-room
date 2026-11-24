@@ -198,6 +198,13 @@ pub struct State {
     pub placed: Vec<api::Placed>,
     pub placed_msg: String,
     pub placed_err: bool,
+    /// The newer, signed version on offer (0.6.6, update.rs); looked for outside a room only.
+    pub update: Option<crate::update::Offer>,
+    /// What the update notice says ("… is available.", "Downloading…", what went wrong); empty: no notice.
+    pub update_msg: String,
+    pub update_err: bool,
+    /// Downloading and checking, then starting the new version: no second click meanwhile.
+    pub update_busy: bool,
 }
 
 /// A call ringing for you, and what this device is doing with it.
@@ -309,6 +316,11 @@ pub enum Cmd {
     /// The call that rings for you: answer it (with an encrypted room's password, or ""), or say no.
     Answer(String),
     Decline,
+    /// Look for a newer version now (the icon's menu), and say so when there is none.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    UpdateCheck,
+    /// Take the version on offer: download, check, put it in place, start it, end this one (outside a room).
+    Update,
 }
 
 pub struct Config {
@@ -330,6 +342,8 @@ pub struct Config {
     pub tray: Tray,
     /// The site's join stream (None: only the join list is looked at).
     pub events_url: Option<String>,
+    /// Where the version file and the EXE of an update are (".../download/"; the bench sets its own).
+    pub update_base: String,
 }
 
 /// What outlasts the app besides the window's own settings: the login (when "Remember me" is ticked)
@@ -571,11 +585,19 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
     ctx.request_repaint();
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.tick().await;
+    // the update (0.6.6): looked for with the first round, then every six hours; never in a room, because this
+    // loop does not run while in one
+    let mut looked: Option<std::time::Instant> = None;
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => break,
                 Some(Cmd::Refresh) => refresh(&site, &st, &mut want).await,
+                Some(Cmd::UpdateCheck) => {
+                    looked = Some(std::time::Instant::now());
+                    update_check(&cfg, &st, true).await;
+                }
+                Some(Cmd::Update) => update_run(&cfg, &st).await,
                 // into a room by the join card or by answering a call; a call answered while in a room leaves
                 // that room for the caller's
                 Some(Cmd::Join { room, name, password }) => {
@@ -640,12 +662,130 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                 if st.lock().map(|s| s.book_stale && s.login.is_some()).unwrap_or(false) {
                     load_book(&site, &st).await;
                 }
+                if looked.map_or(true, |t| t.elapsed() >= crate::update::EVERY) {
+                    looked = Some(std::time::Instant::now());
+                    update_check(&cfg, &st, false).await;
+                }
             }
         }
         // logged in or out, or a day went by: the join stream's proof for this account's calls
         heard_as.again(&cfg, &site, &st, &watch).await;
         keep(&cfg, &site, &st, &watch);
         ctx.request_repaint();
+    }
+}
+
+/// Looks for a newer, signed version (update.rs). `asked`: from the icon's menu, so it also says when there is
+/// none or the look failed; the automatic look only ever shows an offer.
+async fn update_check(cfg: &Config, st: &Shared, asked: bool) {
+    if st.lock().map(|s| s.update_busy).unwrap_or(true) {
+        return;
+    }
+    if asked {
+        set(st, |s| {
+            s.update_msg = "Checking for updates…".to_string();
+            s.update_err = false;
+        });
+    }
+    let said = match crate::update::check(&cfg.update_base).await {
+        Ok(Some(o)) => {
+            log::info!("update: Voice Room native {} is available (signed, {} bytes)", o.version, o.size);
+            set(st, |s| {
+                s.update_msg = format!("Voice Room native {} is available.", o.version);
+                s.update_err = false;
+                s.update = Some(o);
+            });
+            None
+        }
+        Ok(None) => {
+            log::info!("update: nothing newer than {}", crate::ui::VERSION);
+            let msg = format!("Voice Room native {} is the latest version.", crate::ui::VERSION);
+            set(st, |s| {
+                s.update = None;
+                s.update_err = false;
+                s.update_msg = if asked { msg.clone() } else { String::new() };
+            });
+            asked.then_some(msg)
+        }
+        Err(e) => {
+            // an offer found before stays (a look that fails is no reason to take it back)
+            log::info!("update: not taken ({e:#})");
+            let msg = "Couldn't check for updates.".to_string();
+            if asked {
+                set(st, |s| {
+                    s.update_msg = msg.clone();
+                    s.update_err = true;
+                });
+            }
+            asked.then_some(msg)
+        }
+    };
+    // an answer to the menu's question goes again after a while (as on Android)
+    if let Some(msg) = said {
+        let st = st.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(6)).await;
+            set(&st, |s| {
+                if s.update_msg == msg && s.update.is_none() {
+                    s.update_msg.clear();
+                    s.update_err = false;
+                }
+            });
+        });
+    }
+}
+
+/// Takes the version on offer: downloads it beside the EXE, checks size and SHA-256, puts it in place and starts
+/// it, then this app ends (update.rs). Only outside a room: the room's loop leaves this command alone.
+async fn update_run(cfg: &Config, st: &Shared) {
+    let Some(o) = st.lock().ok().and_then(|s| if s.update_busy { None } else { s.update.clone() }) else { return };
+    set(st, |s| {
+        s.update_busy = true;
+        s.update_err = false;
+        s.update_msg = format!("Downloading Voice Room native {}…", o.version);
+    });
+    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let res: anyhow::Result<bool> = async {
+        let dir = dir.ok_or_else(|| anyhow::anyhow!("where this app lies is unknown"))?;
+        let new = crate::update::download(&cfg.update_base, &o, &dir).await?;
+        log::info!("update: {} downloaded and checked ({} bytes, SHA-256 {}…)", o.version, o.size, &o.sha256[..16]);
+        if cfg!(windows) {
+            crate::update::swap_and_start(&new)?;
+            Ok(true)
+        } else {
+            // the Linux build (the bench) stops here: only the Windows app replaces itself
+            let _ = std::fs::remove_file(&new);
+            Ok(false)
+        }
+    }
+    .await;
+    match res {
+        Ok(true) => {
+            log::info!("update: Voice Room native {} is started, this one ends", o.version);
+            cfg.tray.end();
+        }
+        Ok(false) => {
+            log::info!("update: checked; replacing itself is the Windows app's part");
+            set(st, |s| {
+                s.update_busy = false;
+                s.update_msg = format!("Voice Room native {} was downloaded and checked; only the Windows app replaces itself.", o.version);
+            });
+        }
+        Err(e) => {
+            let why = format!("{e:#}");
+            log::info!("update: not done ({why})");
+            set(st, |s| {
+                s.update_busy = false;
+                s.update_err = true;
+                s.update_msg = if why.contains("can't be written") {
+                    format!("This folder can't be written to, so the app can't update itself here: get Voice Room native {} from the page.", o.version)
+                } else if why.contains("not the signed one") || why.contains("larger than the signed") {
+                    "The download was not the signed file, so nothing was changed.".to_string()
+                } else {
+                    "The update could not be downloaded, so nothing was changed.".to_string()
+                };
+            });
+        }
     }
 }
 

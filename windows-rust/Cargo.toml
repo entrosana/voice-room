@@ -1,6 +1,6 @@
 [package]
 name = "voiceroom"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2021"
 description = "Voice Room: native client prototype (no browser engine)"
 publish = false
@@ -31,6 +31,8 @@ futures-util = "0.3"
 pbkdf2 = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
+# the update's signature (Ed25519, 0.6.6): the crate rustls already brings in, at the same version
+ring = "0.17"
 base64 = "0.22"
 getrandom = "0.2"
 # a password typed at the console is not shown
@@ -47,6 +49,11 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 nnnoiseless = { version = "0.5", default-features = false }
 # the window as the system knows it (Windows: to hide it into the notification area and bring it back)
 raw-window-handle = "0.6"
+
+[features]
+# The updater trusts the bench's test key instead of the release key (test/update.js). Never in a
+# published build: publish.sh refuses an EXE that carries the bench key.
+bench-update-key = []
 
 # Windows only: the icon in the notification area, its notifications and menu, one running app,
 # "Start with Windows". The same crate the window library already brings in.

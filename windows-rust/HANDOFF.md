@@ -19,6 +19,33 @@
 >   the room it means is chosen, a dead one says so. The chosen room is kept asked for (`Cmd::KeepRoom`), so an
 >   unlisted or private room stays in the list, also after a restart. Not covered: a link given to a second
 >   start while the app already runs (the first window just comes up).
+> - **0.6.6 (2026-11-25, PUBLISHED 00:11 on the owner's «Yes, publish»; EXE sha256 7458907209d1f715…5f2314,
+>   41688064 bytes; zip Bridge/from-sygnif/voiceroom-0.6.6-windows-x64.zip; gate (second run, with the window
+>   fix): unit 38+38, rusttest 28, leak clean, calls 37 + 10, update bench 24/24, dry publish signed; the live
+>   windows-native.json's "sig" verified against `update::KEY`; Bird's security section is live with it;
+>   uncommitted): the app updates itself** (the owner «ok it
+>   should», «task rust with 0.6.5», later moved to 0.6.6; ~/vr-native-050/UPDATES.md "Windows: what changes").
+>   `src/app/update.rs`: windows-native.json carries "sig", an Ed25519 signature over a fixed text (`payload`:
+>   version, exe, size, sha256); the app takes an offer only if the signature holds for the key built in
+>   (`update::KEY`; private half in pass `sygnif/voiceroom/WINDOWS_UPDATE_KEY`, made 2026-11-24 on his «Yes, create
+>   it», used only by publish.sh), the version is newer and the download has the signed size and SHA-256. Looks at
+>   the start (first 10 s round) and every 6 h in the session's outer loop, so never in a room. Notice in the join
+>   card ("Voice Room native X is available." + Update, `Hooks::auto_update` for the bench) and the icon's menu
+>   ("Update to …", "Check for updates"). The swap: download to VoiceRoomNative.exe.new beside the EXE, rename the
+>   running EXE to .old, put the new one in place, start it with `--updated <pid>`, `Tray::end`; the new one
+>   waits for the old pid (`update::wait_for`), then removes .old (`remove_leftover`, also at every start). No
+>   admin rights; an unwritable folder changes nothing and says so. publish.sh signs (key through a pipe only),
+>   verifies the signature and refuses an EXE carrying the bench key or not carrying the pass key. Bench:
+>   `test/update.js` with the feature `bench-update-key` (test key, no secret): forged, older/same, raised version,
+>   wrong file, never in a room, the notice, the Linux take, one real self-update under Wine. First bench run
+>   (as 0.6.5) 24/24; the first 0.6.6 gate (without the window fix) all green incl. update 24/24 and a dry
+>   publish signed with the pass key. Users install 0.6.6 by hand once; 0.6.5 and older have no updater.
+>   Also in 0.6.6: the window opens inside the work area (the owner, 0.6.5: «why is the app apearing cut off»; via
+>   Bird): it opened 880 points tall centred on the whole screen and was only shrunk, so on 1920x1080 at 150 %
+>   (720 points) its top stayed above the screen. Now `ui::work_area` (Windows' SPI_GETWORKAREA in points, else
+>   the monitor) fits the height (94 % - 40, at most 880) and moves the window into it (OuterPosition, top never
+>   above the work area). Checked on a 1280x720 virtual screen: Linux 470x637 at y 22, the EXE under Wine its
+>   content at y 52 (title bar room above), bottom 689.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10

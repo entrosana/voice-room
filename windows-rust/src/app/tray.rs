@@ -129,6 +129,14 @@ impl Tray {
         os::remove(&self.0);
     }
 
+    /// The app ends for an update (update.rs, 0.6.6): the new version is already started and waits for this one.
+    pub fn end(&self) {
+        self.remove();
+        log::info!("the app ends: the update takes its place");
+        log::logger().flush();
+        std::process::exit(0);
+    }
+
     fn job(&self, job: Job) {
         if !self.0.added.load(Ordering::Relaxed) {
             return;
@@ -412,6 +420,19 @@ mod os {
         item(2, &label, if notify { MF_CHECKED } else { 0 });
         item(3, "Start with Windows", if autostart() { MF_CHECKED } else { 0 });
         item(7, "Show a test notification", 0);
+        // the update (0.6.6): only outside a room
+        let (idle, offer) = inner
+            .link
+            .get()
+            .and_then(|l| l.state.lock().ok().map(|s| (s.phase == Phase::Idle, s.update.as_ref().map(|o| o.version.clone()))))
+            .unwrap_or((false, None));
+        if idle {
+            AppendMenuW(m, MF_SEPARATOR, 0, null());
+            if let Some(v) = &offer {
+                item(8, &format!("Update to Voice Room native {v}"), 0);
+            }
+            item(9, "Check for updates", 0);
+        }
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         item(4, "Quit Voice Room", 0);
         let mut pt = POINT { x: 0, y: 0 };
@@ -430,6 +451,12 @@ mod os {
             }
             3 => set_autostart(!autostart()),
             4 => quit(inner),
+            8 | 9 => {
+                if let Some(l) = inner.link.get() {
+                    let _ = l.tx.send(if cmd == 8 { Cmd::Update } else { Cmd::UpdateCheck });
+                }
+                show(inner);
+            }
             7 => {
                 // does Windows show this app's notifications at all? (Do Not Disturb, app turned off)
                 balloon(inner, "Test Joined", " ", NIIF_NOSOUND);
