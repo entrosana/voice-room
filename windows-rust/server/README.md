@@ -1,7 +1,7 @@
 # server/: what the native app needs on the site
 
 Three changes. The first two are kept as scripts that put them into a copy of the site (a second run changes
-nothing), the third as a patch for `main`.
+nothing); the third is a branch of its own on top of `main`.
 `site/` itself is shared with other work and is what gets deployed, so a change goes into it only when the
 owner has said to deploy it.
 
@@ -9,7 +9,7 @@ owner has said to deploy it.
 |---|---|---|---|
 | 1 | `owner-app-data.py` | the owner dashboard as data, for the app's own dashboard | live since 2026-11-23 |
 | 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); from 0.5.6 `publish.sh` signs the version file |
-| 3 | `page-speaker-keys.patch` | the page's loudspeaker list and its keys M and space bar | **not live**: written 2026-11-24, tested on the bench only |
+| 3 | the branch `web-speaker-keys` (pull request 4 against `main`) | the page's loudspeaker list and its keys M and space bar | **not live**: written 2026-11-24, tested on the bench only |
 
 ## 1. The owner dashboard as data (`owner-app-data.py`)
 
@@ -211,16 +211,15 @@ On the log: the app's own lines were searched for passwords, tokens, cookies and
 warning of its that was found prints it. The sound engine's errors and LiveKit's warnings go into the log as
 they come.
 
-## 3. The page's loudspeaker list and keys (`page-speaker-keys.patch`)
+## 3. The page's loudspeaker list and keys (the branch `web-speaker-keys`)
 
 What 0.5.6 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choice … keyboard shortcuts push to
 talk»): "Your loudspeaker" in Options under the microphone, and in the room M to mute and unmute and the
 space bar to talk while held. Four commits on top of `main` (2276e13): `site/index.php`, `site/app.js`,
-`bench/keysout.js` (34 checks; `bench/optstest.js` passes unchanged), `README.md`. They are the cloud
-session's branch `web-speaker-keys`; this file is the same four commits as a patch, kept here so they are
-not lost with the session:
-
-    git checkout -b web-speaker-keys main && git am ../<worktree>/windows-rust/server/page-speaker-keys.patch
+`bench/keysout.js` (34 checks; `bench/optstest.js` passes unchanged), `README.md`. They are the branch
+`web-speaker-keys` on GitHub, pushed on the owner's word (2026-11-24), with the draft pull request
+https://github.com/entrosana/voice-room/pull/4 against `main`. (Until that word they were kept in this
+folder as a patch; that file is gone again, the branch is the one place.)
 
 **State: not live, not deployed, and tested in Chromium on the bench only.** Not tested: Firefox and Safari
 (the list hides itself where a browser does not name its loudspeakers; the space bar on a clicked button is

@@ -31,7 +31,8 @@
 >      "Update", the restart. Log: every line that begins `updates:`.
 >    - Lost packets: one line at each join, `lost packets: …`. On the Metanet server it must say `nothing
 >      added`; `Opus carries a second copy…` only in an encrypted room while the site runs on LiveKit Cloud.
-> 5. **The page's share** is the branch `web-speaker-keys` (from `main`): the loudspeaker list and the keys M
+> 5. **The page's share** is the branch `web-speaker-keys` (from `main`; on GitHub since 2026-11-24 on the
+>    owner's word, draft pull request 4 against `main`): the loudspeaker list and the keys M
 >    and space bar in `site/index.php` and `site/app.js`, with `bench/keysout.js` (34 checks). Not live.
 >    Until it is, the app has a loudspeaker row and keys the live page does not have.
 >

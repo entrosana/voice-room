@@ -394,7 +394,8 @@ updates for native, keyboard shortcuts push to talk. Only this nothing else». W
 everything below is proven on the bench only. Nothing of it has run on Windows, and the parts that exist
 only on Windows (the icon's menu entries, the keys for every window, the updater's swap of a running EXE)
 are type-checked against the Windows bindings (`test/wincheck.sh`) and no more. The page's share of the
-loudspeaker choice and the keys is on the branch `web-speaker-keys` (from `main`), not live.
+loudspeaker choice and the keys is on the branch `web-speaker-keys` (from `main`; draft pull request 4), not
+live.
 
 **Loudspeaker choice.** "Your loudspeaker" in Options, under the microphone, when there are two or more to
 choose from: "Default" (the system's own, and it follows the system) and each device by name. The choice is
