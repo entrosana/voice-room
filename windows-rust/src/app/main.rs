@@ -61,7 +61,6 @@ mod sound;
 mod theme;
 mod tray;
 mod ui;
-mod update;
 mod watch;
 mod widgets;
 
@@ -154,19 +153,11 @@ const LIVE_EVENTS: &str = "https://voice.entrosana.com:50443/events";
 fn main() {
     // "Start with Windows" starts the app with --tray: straight into the notification area
     let start_hidden = std::env::args().skip(1).any(|a| a == "--tray");
-    // started by the version before, which has just put this one in its place (update.rs): it still holds
-    // the one-app lock and the icon, so wait until it has ended
-    if let Some(pid) = std::env::args().skip(1).find_map(|a| a.strip_prefix("--after=").and_then(|p| p.parse::<u32>().ok())) {
-        update::wait_for(pid);
-    }
     // one app: a second start brings the first one's window up (not at login) and ends
     if env("VOICEROOM_MULTI").is_none() && tray::already_running(!start_hidden) {
         return;
     }
     start_log();
-    if let Ok(exe) = update::program() {
-        update::tidy(&exe); // the version before, or a download that was broken off
-    }
     std::panic::set_hook(Box::new(|info| tell(&format!("Voice Room native stopped unexpectedly.\n{info}"))));
     let settings = settings::Settings::load();
     let pair = |v: String| {

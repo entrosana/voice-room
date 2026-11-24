@@ -429,11 +429,6 @@ impl eframe::App for App {
         if let Some(nav) = nav {
             self.go(nav);
         }
-        if st.quit && !self.quitting {
-            // a newer version is in this program's place and started (update.rs): end for real
-            self.quitting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
         if st.my_room_rev != self.priv_rev {
             // the private room was read or changed: its name into the field, the passwords out of theirs
             self.priv_rev = st.my_room_rev;
@@ -516,10 +511,7 @@ impl eframe::App for App {
                         } else {
                             match self.card {
                                 Card::Owner => self.owner_view(ui, &p, &s, &st),
-                                Card::Join => {
-                                    self.update_card(ui, &p, &s, &st);
-                                    self.join_card(ui, &p, &s, &st)
-                                }
+                                Card::Join => self.join_card(ui, &p, &s, &st),
                                 Card::Login => self.login_card(ui, &p, &s, &st),
                                 Card::Setup => self.setup_card(ui, &p, &s, &st),
                                 Card::Account => self.account_card(ui, &p, &s, &st),
@@ -1180,37 +1172,6 @@ impl App {
     }
 
     /// "Tell me when someone joins": its own card, the same setting as the icon's menu item.
-    /// A newer version: the notice above the join card, with the Android app's words. Nothing is loaded
-    /// before the click on Update; what is loaded is checked before it replaces anything (update.rs).
-    fn update_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
-        use crate::update::{self, View};
-        let (text, button) = match &st.update {
-            View::Nothing => return,
-            View::Available { version } => (update::available(version), Some("Update")),
-            View::Downloading { version, percent } => (format!("Voice Room {version} is downloading: {percent} %"), None),
-            View::Restarting { version } => (format!("Restarting with Voice Room {version}\u{2026}"), None),
-            View::Failed { text, .. } => (text.clone(), Some("Try again")),
-        };
-        widgets::card_named(ui, p, s, ".update-card", |ui| {
-            let full = ui.available_width();
-            let pill = button.map(|b| widgets::small_ctl_width(ui, s, b) + 12.0).unwrap_or(0.0);
-            let words = theme::para(ui, &text, theme::sans(s.body), p.ink2, 0.0, (full - pill).max(80.0), 1.5);
-            let high = widgets::text_height(&words).max((s.small * 2.5 + 2.0).round());
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2((full - pill).max(80.0), high), Sense::hover());
-                boxes::mark(".update-card .text", r);
-                widgets::paint_text(ui.painter(), pos2(r.min.x, r.center().y - widgets::text_height(&words) / 2.0), words);
-                if let Some(label) = button {
-                    ui.add_space(12.0);
-                    if widgets::small_ctl(ui, p, s, label, false).clicked() {
-                        self.send(Cmd::Update);
-                    }
-                }
-            });
-        });
-        ui.add_space(16.0);
-    }
-
     fn notify_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         ui.add_space(16.0);
         widgets::card_named(ui, p, s, ".notify-card", |ui| {

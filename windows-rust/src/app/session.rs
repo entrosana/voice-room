@@ -26,7 +26,7 @@ use livekit::{
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::{api, audio, engine, keys, levels, mic_keys, sound, tray::Tray, update, watch};
+use crate::{api, audio, engine, keys, levels, mic_keys, sound, tray::Tray, watch};
 
 // the page's own texts (site/app.js, object T)
 const CHECKING: &str = "Checking…";
@@ -190,10 +190,6 @@ pub struct State {
     /// A room link was opened (pasted, or given at start): the room it means, for the window to choose.
     /// The number counts up with each, so the window takes each one once.
     pub link_pick: (u64, String),
-    /// A newer version, as the join screen shows it (update.rs).
-    pub update: update::View,
-    /// The app is to end now: a newer version has been put in its place and started.
-    pub quit: bool,
     /// The microphone's keys for every window, as chosen in the icon's menu (mic_keys.rs).
     pub sys_keys: mic_keys::SysKeys,
     /// "Calls ring on this computer" (CALLS.md): on unless switched off, kept in account.json.
@@ -315,11 +311,6 @@ pub enum Cmd {
     OpenLink(String),
     /// The password chosen with a personal link.
     Setup { key: String, name: String, password: String, remember: bool },
-    /// Look for a newer version now (the icon's menu). What comes of it goes under the Join button.
-    #[cfg_attr(not(windows), allow(dead_code))]
-    CheckUpdate,
-    /// "Update": fetch the version on offer, check it, put it in this program's place and start it.
-    Update,
     /// The address book: read it.
     BookLoad,
     /// One change to it: "add" (a name), "accept", "decline", "remove" (an account id), "cancel" (a request id).
@@ -603,20 +594,16 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
     let mut heard_as = Listened::default();
     heard_as.again(&cfg, &site, &st, &watch).await;
     ctx.request_repaint();
-    let mut updates = Updater::new(&cfg);
     let mut tick = tokio::time::interval(Duration::from_secs(10));
     tick.tick().await;
     loop {
         tokio::select! {
             cmd = rx.recv() => match cmd {
                 None => break,
-                Some(Cmd::CheckUpdate) => updates.look(&st, true).await,
-                Some(Cmd::Update) => updates.start(&st, &ctx),
                 Some(Cmd::Refresh) => refresh(&site, &st, &mut want).await,
                 // into a room by the join card or by answering a call; a call answered while in a room leaves
                 // that room for the caller's
                 Some(Cmd::Join { room, name, password }) => {
-                    updates.drop_download(&st); // never in a room: a download under way is let go
                     let mut via = Via::Join { room, name, password };
                     while let Some(pw) = in_room(&cfg, &site, via, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await {
                         via = Via::Answer(pw);
@@ -624,7 +611,6 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     refresh(&site, &st, &mut want).await;
                 }
                 Some(Cmd::Answer(pw)) => {
-                    updates.drop_download(&st);
                     let mut via = Via::Answer(pw);
                     while let Some(pw) = in_room(&cfg, &site, via, &mut prefs, &mut rx, &st, &sound, &levels, &watch, &ctx).await {
                         via = Via::Answer(pw);
@@ -677,205 +663,16 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
             },
             _ = tick.tick() => {
                 refresh(&site, &st, &mut want).await;
-                if updates.due() {
-                    updates.look(&st, false).await;
-                }
                 // a contact request came in through the join stream: the address book as it is now
                 if st.lock().map(|s| s.book_stale && s.login.is_some()).unwrap_or(false) {
                     load_book(&site, &st).await;
                 }
             }
-            done = Updater::finished(&mut updates.job) => updates.finish(done, &st),
         }
         // logged in or out, or a day went by: the join stream's proof for this account's calls
         heard_as.again(&cfg, &site, &st, &watch).await;
         keep(&cfg, &site, &st, &watch);
         ctx.request_repaint();
-    }
-}
-
-/// Updates from inside the app, outside a room only. The rules and the checks are update.rs's; this is
-/// the part that talks to the site and to the window.
-struct Updater {
-    site: String,
-    key: Option<[u8; 32]>,
-    /// For the version file (small, an answer or none within seconds) and for the EXE (large).
-    quick: reqwest::Client,
-    slow: reqwest::Client,
-    next: std::time::Instant,
-    offer: Option<update::Release>,
-    /// The download under way: it ends with the program's file and the checked download beside it.
-    job: Option<tokio::task::JoinHandle<Result<(PathBuf, PathBuf), String>>>,
-    tray: Tray,
-}
-
-impl Updater {
-    fn new(cfg: &Config) -> Self {
-        let agent = concat!("VoiceRoom-Native/", env!("CARGO_PKG_VERSION"));
-        let key = update::key();
-        if key.is_none() {
-            log::info!("updates: no key is built into this program, so it takes none (the newest version is on the room page)");
-        }
-        Updater {
-            site: cfg.site.trim_end_matches('/').to_string(),
-            key,
-            quick: reqwest::Client::builder().user_agent(agent).timeout(Duration::from_secs(10)).build().unwrap_or_default(),
-            slow: reqwest::Client::builder().user_agent(agent).connect_timeout(Duration::from_secs(10)).build().unwrap_or_default(),
-            next: std::time::Instant::now() + update::FIRST,
-            offer: None,
-            job: None,
-            tray: cfg.tray.clone(),
-        }
-    }
-
-    /// Time for the app's own look? (At start, then every six hours; this is only asked outside a room.)
-    fn due(&self) -> bool {
-        self.key.is_some() && std::time::Instant::now() >= self.next
-    }
-
-    /// Asks the site which version is current. `asked`: the icon's menu asked, so the answer is said
-    /// either way; the app's own look only speaks up when there is something newer.
-    async fn look(&mut self, st: &Shared, asked: bool) {
-        self.next = std::time::Instant::now() + update::EVERY;
-        let say = |text: &str, err: bool| {
-            if asked {
-                set(st, |s| {
-                    s.join_msg = text.to_string();
-                    s.join_err = err;
-                });
-                self.tray.word(text); // the window may be in the notification area
-            }
-        };
-        let Some(key) = self.key else { return say(update::NO_KEY, false) };
-        if self.job.is_some() {
-            return;
-        }
-        let url = format!("{}/{}", self.site, update::FILE);
-        let body = match self.quick.get(&url).header("Cache-Control", "no-cache").send().await {
-            Ok(r) if r.status().is_success() => r.text().await.ok(),
-            Ok(r) => {
-                log::info!("updates: the site has no version file for this app ({})", r.status().as_u16());
-                None
-            }
-            Err(e) => {
-                log::info!("updates: the site did not answer ({e})");
-                None
-            }
-        };
-        let Some(body) = body else { return say(update::NO_LOOK, true) };
-        let own = env!("CARGO_PKG_VERSION");
-        match update::read(&body, &key) {
-            Ok(r) if update::newer(&r.version, own) => {
-                log::info!("updates: {} is available (this is {own})", r.version);
-                let version = r.version.clone();
-                self.offer = Some(r);
-                set(st, |s| {
-                    if !matches!(s.update, update::View::Available { .. }) && asked {
-                        s.join_msg.clear();
-                    }
-                    s.update = update::View::Available { version: version.clone() };
-                });
-                if asked {
-                    self.tray.word(&update::available(&version));
-                }
-            }
-            Ok(r) => {
-                log::info!("updates: the site offers {}, this is {own}: nothing newer", r.version);
-                self.offer = None;
-                set(st, |s| s.update = update::View::Nothing);
-                say(&update::latest(own), false);
-            }
-            Err(update::Refused::Signature) => {
-                log::warn!("updates: the version file on the site is not signed with the key built into this program: ignored");
-                say(update::NOT_SIGNED, true);
-            }
-            Err(update::Refused::Shape(why)) => {
-                log::warn!("updates: what the site answered is no version file ({why}): ignored");
-                say(update::NO_LOOK, true);
-            }
-        }
-    }
-
-    /// "Update": the download starts; the window sees how far it is.
-    fn start(&mut self, st: &Shared, ctx: &egui::Context) {
-        let (Some(release), None) = (self.offer.clone(), &self.job) else { return };
-        let version = release.version.clone();
-        log::info!("updates: fetching {version}");
-        set(st, |s| s.update = update::View::Downloading { version: version.clone(), percent: 0 });
-        let (client, st, ctx) = (self.slow.clone(), st.clone(), ctx.clone());
-        let url = format!("{}/download/{}?v={}", self.site, update::EXE, release.version);
-        self.job = Some(tokio::spawn(async move {
-            let exe = update::program()?;
-            let fresh = update::fresh_path(&exe);
-            update::fetch(&client, &url, &fresh, &release, |percent| {
-                set(&st, |s| s.update = update::View::Downloading { version: version.clone(), percent });
-                ctx.request_repaint();
-            })
-            .await?;
-            Ok((exe, fresh))
-        }));
-    }
-
-    /// The download under way, for the loop to wait on (never ready while there is none).
-    async fn finished(job: &mut Option<tokio::task::JoinHandle<Result<(PathBuf, PathBuf), String>>>) -> Result<(PathBuf, PathBuf), String> {
-        match job {
-            Some(j) => {
-                let done = j.await;
-                *job = None;
-                done.unwrap_or_else(|_| Err("The download stopped. Nothing was changed.".to_string()))
-            }
-            None => std::future::pending().await,
-        }
-    }
-
-    /// The download has ended: checked and in place beside the program, or not.
-    fn finish(&mut self, done: Result<(PathBuf, PathBuf), String>, st: &Shared) {
-        let version = self.offer.as_ref().map(|r| r.version.clone()).unwrap_or_default();
-        let failed = |text: String| {
-            log::warn!("updates: {text}");
-            set(st, |s| s.update = update::View::Failed { version: version.clone(), text });
-        };
-        let (exe, fresh) = match done {
-            Ok(files) => files,
-            Err(text) => return failed(text),
-        };
-        if let Err(e) = update::swap(&exe, &fresh) {
-            let _ = std::fs::remove_file(&fresh);
-            return failed(format!("Couldn't put the new version in this app's place ({e}). Download it from the room page instead."));
-        }
-        log::info!("updates: {version} is in place ({}), the version before is kept as {} until the new one has started", exe.display(), update::old_path(&exe).display());
-        match std::process::Command::new(&exe).arg(format!("--after={}", std::process::id())).spawn() {
-            Ok(_) => {
-                log::info!("updates: {version} is started, this one ends");
-                set(st, |s| {
-                    s.update = update::View::Restarting { version: version.clone() };
-                    s.quit = true;
-                });
-                // the window ends the app (it saves its settings on the way); should it be out of reach, end here
-                let tray = self.tray.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(Duration::from_secs(4));
-                    tray.remove();
-                    std::process::exit(0);
-                });
-            }
-            Err(e) => failed(format!("The new version is in place, but it did not start ({e}). Quit Voice Room and start it again.")),
-        }
-    }
-
-    /// A room is being joined: a download under way is dropped, the offer stays.
-    fn drop_download(&mut self, st: &Shared) {
-        if let Some(job) = self.job.take() {
-            job.abort();
-            if let Ok(exe) = update::program() {
-                let _ = std::fs::remove_file(update::fresh_path(&exe));
-            }
-            log::info!("updates: the download was let go, a room is being joined");
-        }
-        if let Some(r) = &self.offer {
-            let version = r.version.clone();
-            set(st, |s| s.update = update::View::Available { version });
-        }
     }
 }
 

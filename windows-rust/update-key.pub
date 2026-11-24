@@ -1,7 +1,0 @@
-# The public half of the key that signs download/windows-native.json (src/app/update.rs, publish.sh).
-# One line of base64: the key's 32 bytes. Until that line is here, a build takes no update at all.
-#
-# The key is made once, on e14, by the owner's word; its private half lives in `pass` and nowhere else:
-#   openssl genpkey -algorithm ed25519 | pass insert -m voice-room/native-update-key
-#   pass show voice-room/native-update-key | openssl pkey -pubout -outform DER | tail -c 32 | base64 >> update-key.pub
-# Changing the line later cuts every installed app off from updates: they trust the key they were built with.

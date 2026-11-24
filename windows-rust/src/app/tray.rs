@@ -104,12 +104,6 @@ impl Tray {
         self.job(Job::Balloon { head: text.to_string(), text: " ".to_string(), plop, quiet: true });
     }
 
-    /// A word from the app itself (what "Check for updates" found), without a sound.
-    pub fn word(&self, text: &str) {
-        log::info!("notification: {text}");
-        self.job(Job::Balloon { head: text.to_string(), text: " ".to_string(), plop: false, quiet: true });
-    }
-
     /// A notification with a title line and a text, quiet (a call: the ring is its sound; a missed call).
     pub fn note(&self, head: &str, text: &str) {
         log::info!("notification: a call's");
@@ -563,15 +557,6 @@ mod os {
         if !keys.is_null() {
             AppendMenuW(m, MF_POPUP, keys as usize, wide("Microphone keys in every window").as_ptr());
         }
-        // updates (update.rs): look now, or, when a newer version is known, fetch it (the click is this one)
-        let newer = inner.link.get().and_then(|l| l.state.lock().ok().and_then(|s| match &s.update {
-            crate::update::View::Available { version } | crate::update::View::Failed { version, .. } => Some(version.clone()),
-            _ => None,
-        }));
-        match &newer {
-            Some(version) => item(8, &format!("Update to Voice Room {version}"), 0),
-            None => item(8, "Check for updates", 0),
-        }
         item(7, "Show a test notification", 0);
         AppendMenuW(m, MF_SEPARATOR, 0, null());
         item(4, "Quit Voice Room", 0);
@@ -602,14 +587,6 @@ mod os {
                 let talk = (c as usize).checked_sub(M_TALK + 1).and_then(|i| TALK.get(i));
                 log::info!("icon menu: the key to hold for talking in every window: {}", talk.map(|k| k.label).unwrap_or("none"));
                 send(inner, Cmd::SysKeys(SysKeys { talk, ..chosen }));
-            }
-            8 => {
-                if newer.is_some() {
-                    show(inner); // the window shows how far it is
-                }
-                if let Some(l) = inner.link.get() {
-                    let _ = l.tx.send(if newer.is_some() { Cmd::Update } else { Cmd::CheckUpdate });
-                }
             }
             7 => {
                 // does Windows show this app's notifications at all? (Do Not Disturb, app turned off)
