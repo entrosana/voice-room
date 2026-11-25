@@ -1058,7 +1058,9 @@
       // packet) comes from join.php: off on the Metanet SFU, where media runs
       // over TCP and is never lost, only delayed; on over UDP (LiveKit Cloud),
       // where a lost packet would otherwise be a gap. Not with encryption.
-      publishDefaults: { audioPreset: { maxBitrate: QUALITY[quality].high }, dtx: true, red: !!j.red && !e2ee },
+      // DTX (no packets in pauses) only when join.php says so: off by default since 2026-11-25, because
+      // it cut or weakened the start of words after a pause.
+      publishDefaults: { audioPreset: { maxBitrate: QUALITY[quality].high }, dtx: j.dtx === true, red: !!j.red && !e2ee },
     }, e2ee ? { e2ee } : {}));
     room = r;
     current = { id: j.room_id || 'main', name: j.room_name || '', e2ee: !!e2ee, private: /^x/.test(j.room_id || ''),

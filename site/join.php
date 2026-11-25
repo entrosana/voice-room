@@ -3,7 +3,7 @@
  * POST /join.php
  *   {"name": "...", "password": "...", "device": "..."}   room password (the public front door)
  *   {"login": "...", "device": "..."}                     personal login (a device login from below)
- *   200 {url, token, room, identity, name, person, red, grant, vapid, room_id, room_name, e2ee}
+ *   200 {url, token, room, identity, name, person, red, dtx, grant, vapid, room_id, room_name, e2ee}
  *                                            join token for one room, mic only
  *   Any join may name a room (since 2026-11-11): "room": "<id>" (none = the main room).
  *     main room: as above. An owner room with its own password: "password" = that one, for
@@ -271,6 +271,11 @@ $letIn = function (string $as, string $personId, string $loginHash, string $name
         'name' => $name,
         'person' => $personId !== '' ? $personId : null,
         'red' => !empty($cfg['red']),
+        // Opus DTX: off unless the media server's entry in backends.php says 'dtx' => true (audio plan 2026-11-25,
+        // Gianson «klarheit»). With DTX a microphone stops sending in pauses, and the start of the next word can
+        // come out cut or weak; without it a silent or muted microphone keeps sending small packets. The page,
+        // Android from 2.20 and the Windows app from 0.6.8 follow this (a missing field there = on, as before).
+        'dtx' => !empty($cfg['dtx']),
         // for notifications: proof of this join, and the key browsers subscribe with
         'grant' => grant_make($personId, $device, $identity, $roomId),
         'vapid' => vapid_public(),

@@ -2,6 +2,7 @@ package com.entrosana.voiceroom
 
 import android.content.Context
 import io.livekit.android.audio.AudioBufferCallback
+import io.livekit.android.audio.AudioProcessorInterface
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.LocalAudioTrack
 import kotlinx.coroutines.CoroutineScope
@@ -27,4 +28,8 @@ object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun whistle(who: String, hz: Float, on: Boolean) {}
+
+    /** No bench probe on the way to the loudspeaker. */
+    @Suppress("UNUSED_PARAMETER")
+    fun renderProbe(ctx: Context): AudioProcessorInterface? = null
 }

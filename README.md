@@ -351,7 +351,10 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
   `--force` overrides). Back: `voice-room switch infomaniak`. Link and password
   stay the same; the page and password check stay on the VPS.
 - On cloud: media over UDP with TURN on 443, RED on (join.php sends `red`),
-  12-person cap via the token's `roomConfig`. The Metanet SFU keeps running as
+  12-person cap via the token's `roomConfig`. Opus DTX follows join.php's `dtx`
+  (audio plan 2026-11-25): false unless the backend's entry in backends.php has
+  `'dtx' => true`; the page, Android from 2.20 and the Windows app from 0.6.8
+  follow it, older apps keep DTX on. The Metanet SFU keeps running as
   fallback until removed; the e14 cert timer only matters for that backend.
 
 ## Security page (since 2026-11-11)

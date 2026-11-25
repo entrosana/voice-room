@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.os.SystemClock
 import android.util.Log
 import io.livekit.android.audio.AudioBufferCallback
+import io.livekit.android.audio.AudioProcessorInterface
 import io.livekit.android.room.Room
 import io.livekit.android.room.track.AudioTrack
 import io.livekit.android.room.track.LocalAudioTrack
@@ -18,6 +19,7 @@ import livekit.org.webrtc.RTCStatsReport
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -109,6 +111,58 @@ object DebugHooks {
         Log.i(TAG, if (on) "whistle from $who at ${hz.toInt()} Hz" else "whistle from $who over")
     }
 
+    /** Bench switch for [renderProbe], read when a room is joined.
+     *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --ez render_probe true|false */
+    fun setRenderProbe(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("renderProbe", on).apply()
+
+    /**
+     * Bench (audio plan 2026-11-25): when the room's sound sets off for the loudspeaker. LiveKit's render
+     * pre-processor sees every 10 ms of the incoming, mixed sound just before WebRTC writes it into Android's
+     * AudioTrack; this one logs the wall-clock time of each click in it (the first sample above 0.12 after 250 ms
+     * below 0.03, the web bench's rule), for the bench to set against the sender's clicks. From there to the
+     * loudspeaker is the AudioTrack's own latency (dumpsys media.audio_flinger). It changes no sample.
+     */
+    fun renderProbe(ctx: Context): AudioProcessorInterface? {
+        if (!sp(ctx).getBoolean("renderProbe", false)) return null
+        Log.i(TAG, "render probe on")
+        return object : AudioProcessorInterface {
+            private var rate = 48000
+            private var quiet = 1e9
+
+            override fun isEnabled() = true
+
+            override fun getName() = "probe"
+
+            override fun initializeAudioProcessing(sampleRateHz: Int, numChannels: Int) {
+                rate = sampleRateHz
+            }
+
+            override fun resetAudioProcessing(newRate: Int) {
+                rate = newRate
+            }
+
+            override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+                val now = System.currentTimeMillis()
+                val f = buffer.duplicate().order(ByteOrder.nativeOrder()).also { it.clear() }.asFloatBuffer()
+                var at = -1
+                var pk = 0f
+                for (i in 0 until minOf(numFrames, f.remaining())) {
+                    val v = abs(f.get(i)) / 32768f
+                    if (v > 0.12f && at < 0) at = i
+                    if (v > pk) pk = v
+                }
+                if (at >= 0 && quiet > 0.25) {
+                    Log.i(TAG, "render onset %.1f".format(now + at * 1000.0 / rate))
+                    quiet = 0.0
+                } else if (pk < 0.03f) {
+                    quiet += numFrames.toDouble() / rate
+                } else {
+                    quiet = 0.0
+                }
+            }
+        }
+    }
+
     private fun fake(ctx: Context): AudioBufferCallback? {
         if (!sp(ctx).getBoolean("fakeVoice", false)) return null
         val sound = sp(ctx).getString("fakeSound", null) ?: "voice"
@@ -172,12 +226,15 @@ object DebugHooks {
             val rep = runCatching { mine.getRTCStats() }.getOrNull() ?: continue
             val out = first(rep, "outbound-rtp") ?: continue
             val src = first(rep, "media-source")
-            val now = doubleArrayOf(num(out, "bytesSent"), SystemClock.elapsedRealtime() / 1000.0)
+            val now = doubleArrayOf(num(out, "bytesSent"), SystemClock.elapsedRealtime() / 1000.0, num(out, "headerBytesSent"), num(out, "packetsSent"))
             val was = last.put("\u0000me", now) ?: continue
+            val secs = (now[1] - was[1]).coerceAtLeast(0.001)
+            // audio plan 2026-11-25: with RTP headers and packets per second too, for DTX on and off
             Log.i(
                 TAG,
-                "out: %.1f kbit/s, microphone level %.3f".format(
-                    (now[0] - was[0]) * 8 / (now[1] - was[1]).coerceAtLeast(0.001) / 1000, src?.let { num(it, "audioLevel") } ?: -1.0,
+                "out: %.1f kbit/s (%.1f with RTP headers, %.1f packets/s), microphone level %.3f".format(
+                    (now[0] - was[0]) * 8 / secs / 1000, (now[0] - was[0] + now[2] - was[2]) * 8 / secs / 1000, (now[3] - was[3]) / secs,
+                    src?.let { num(it, "audioLevel") } ?: -1.0,
                 ),
             )
         }
