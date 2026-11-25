@@ -1616,6 +1616,7 @@ struct MicNeeds<'a> {
     st: &'a Shared,
     sound: &'a Arc<Sound>,
     stop: &'a Arc<AtomicBool>,
+    dtx: bool,
     red: bool,
     e2ee: bool,
 }
@@ -1649,7 +1650,7 @@ async fn start_mic(
         }
         LocalAudioTrack::create_audio_track("microphone", a.rtc_source())
     };
-    let options = engine::publish_options(needs.red, needs.e2ee, prefs.bitrate);
+    let options = engine::publish_options(needs.dtx, needs.red, needs.e2ee, prefs.bitrate);
     if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
         log::warn!("publish: {e}");
         return Err(MIC_FAILED);
@@ -2115,7 +2116,12 @@ async fn in_room(
             return fail(CONNECT_FAIL.to_string());
         }
     };
-    log::info!("joined \"{}\"{}", j.room_name, if j.e2ee { " (end-to-end encrypted)" } else { "" });
+    log::info!(
+        "joined \"{}\"{}, DTX {}",
+        j.room_name,
+        if j.e2ee { " (end-to-end encrypted)" } else { "" },
+        if j.dtx { "on" } else { "off" }
+    );
     // "I am in", as the page says it: the site then tells those who asked to be told when someone joins
     if !j.grant.is_empty() {
         let (site, grant) = (site.clone(), j.grant.clone());
@@ -2138,7 +2144,7 @@ async fn in_room(
     keep(cfg, site, st, watch);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let needs = MicNeeds { cfg, st, sound, stop: &stop, red: j.red, e2ee: j.e2ee };
+    let needs = MicNeeds { cfg, st, sound, stop: &stop, dtx: j.dtx, red: j.red, e2ee: j.e2ee };
     let mut mic_tries = 0;
     // None: no microphone is sent (none found, or it would not start)
     let mut track = match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {

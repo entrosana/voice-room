@@ -23,7 +23,7 @@
 >   41688064 bytes; zip Bridge/from-sygnif/voiceroom-0.6.6-windows-x64.zip; gate (second run, with the window
 >   fix): unit 38+38, rusttest 28, leak clean, calls 37 + 10, update bench 24/24, dry publish signed; the live
 >   windows-native.json's "sig" verified against `update::KEY`; Bird's security section is live with it;
->   uncommitted): the app updates itself** (the owner «ok it
+>   committed and pushed as 318e49e): the app updates itself** (the owner «ok it
 >   should», «task rust with 0.6.5», later moved to 0.6.6; ~/vr-native-050/UPDATES.md "Windows: what changes").
 >   `src/app/update.rs`: windows-native.json carries "sig", an Ed25519 signature over a fixed text (`payload`:
 >   version, exe, size, sha256); the app takes an offer only if the signature holds for the key built in
@@ -46,7 +46,7 @@
 >   the monitor) fits the height (94 % - 40, at most 880) and moves the window into it (OuterPosition, top never
 >   above the work area). Checked on a 1280x720 virtual screen: Linux 470x637 at y 22, the EXE under Wine its
 >   content at y 52 (title bar room above), bottom 689.
-> - **0.6.7 (2026-11-25, LIVE since 08:44 CET, uncommitted; EXE sha256 260c05c80c273676…c29945, 41665024 bytes; gate
+> - **0.6.7 (2026-11-25, PUBLISHED 08:44 CET (0.6.8 since 10:24), committed and pushed with 0.6.8; EXE sha256 260c05c80c273676…c29945, 41665024 bytes; gate
 >   (scratchpad gate067.sh, 01:16-01:26): unit 38+38, rusttest 28, leak clean, calls 45 (37 + 8 for Remove) + 18
 >   with this EXE under Wine (10 + 8), update bench 24/24, dry publish signed): the owner's Remove asks in a dialog.**
 >   The owner: «remove button for owner account doesnt work for users. owner has to be able to kick out users».
@@ -64,6 +64,29 @@
 >   `kick:cancel`): the dialog, Escape keeps him in, Remove puts him out (site status 200, reason 4), his row goes;
 >   also in the Wine run of the published EXE. Not changed: a removed person can join again at once (2026-11-18:
 >   Simsn was back 7 s after "OWNER removed"); the site's reply says "To keep them out, revoke them under People".
+> - **0.6.8 (2026-11-25, PUBLISHED 10:24 on the owner's «publish 0.6.8» (DTX off decided ~09:50 via the seat); the
+>   live windows-native.json's "sig" verified against `update::KEY`, the live EXE is the gate build; zip
+>   Bridge/from-sygnif/voiceroom-0.6.8-windows-x64.zip; committed and pushed on the owner's «commit and push 0.6.7 and
+>   0.6.8», right after 0.6.7's own commit; EXE sha256
+>   2633efe9f638648c…c94659, 41679872 bytes; gate (scratchpad gate068.sh, 09:25-09:41): unit 40+40, rusttest 28,
+>   DTX 4 cases, leak clean, calls 45 + 18, update bench 24/24, dry publish signed): DTX as join.php says.**
+>   Asked by the owner seat (audio plan ~/voice-room/AUDIO-PLAN-2026-11-25.md step 1; report
+>   ~/voice-room/AUDIO-REPORT-rust.md). `Join::dtx` = join.php's "dtx" when it is a JSON true/false, else on (a site
+>   without the field: as up to 0.6.7); `engine::publish_options(dtx, red, e2ee, bitrate)`; the app logs
+>   `joined "<room>", DTX on|off`. The SDK sends it as AddTrackRequest.disableDtx; the media server then writes
+>   `usedtx=1` into its answer or not. Bird's join.php (09:11, uncommitted): `'dtx' => !empty($cfg['dtx'])`, so off
+>   unless backends.php says true. The console tool's JSON now has "dtx", sent.header_bytes and sent.codec (the
+>   Opus line the answer settled on); `test/quiet.sh` sends 60 s of digital silence (`--mic tone:0`). Bench, 60 s,
+>   RED on: DTX on 295 packets (4.9/s), 1.25 kbit/s payload, 2.04 kbit/s with RTP headers; DTX off 2998 packets
+>   (50/s), 45.96 kbit/s, 53.96 kbit/s; 0.6.7 unchanged by the field. Found on the bench's LiveKit 1.13.6: in 6 of
+>   21 runs it missed the track while writing the answer and copied the offer's Opus line (`stereo=1`, no usedtx),
+>   so DTX was off whatever the app asked (0.6.7 too); its log then lacks "found track by SDP cid". The gate
+>   repeats such runs (scratchpad dtx/srv.py reads the server's log). Not checked on LiveKit Cloud or the VPS.
+>   Found right after this publish (the owner's 0.6.6: "The download was not the signed file, so nothing was
+>   changed."): `update_run` takes the offer from the last check, so a version published since then (here 0.6.8
+>   over an offered 0.6.7) is larger or differs, and every Update fails until the next check (the icon menu's
+>   "Check for updates", a restart, or the 6-hour look). The app refuses rightly; nothing breaks. Fix for the next
+>   version: fetch the version file again right before downloading and take that offer.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10

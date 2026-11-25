@@ -86,6 +86,9 @@ pub struct Join {
     pub name: String,
     /// The server allows RED (a backup copy of the previous packet).
     pub red: bool,
+    /// Opus DTX: no packets while the microphone is silent. As join.php says (0.6.8, audio plan 2026-11-25 step 1:
+    /// the site says false, so word starts after a pause are not cut); a site without the field keeps it on, as up to 0.6.7.
+    pub dtx: bool,
     /// The proof of this join: with it the app may ask who joins (the notifications).
     pub grant: String,
 }
@@ -203,6 +206,7 @@ fn join_from(v: &Value) -> Result<Join> {
         identity: s(v, "identity"),
         name: s(v, "name"),
         red: b(v, "red"),
+        dtx: v.get("dtx").and_then(Value::as_bool).unwrap_or(true),
         grant: s(v, "grant"),
     };
     if j.url.is_empty() || j.token.is_empty() {
@@ -521,5 +525,26 @@ impl Site {
     /// One event of the join stream, from its "data:" line.
     pub fn joined_from(data: &str) -> Option<Joined> {
         serde_json::from_str::<Value>(data).ok().filter(Value::is_object).map(|v| joined(&v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reply(extra: Value) -> Value {
+        let mut v = json!({"url": "wss://media.example", "token": "t", "room_id": "main", "room_name": "Main room", "red": true});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    }
+
+    #[test]
+    fn dtx_as_the_site_says_and_on_without_the_field() {
+        assert!(join_from(&reply(json!({}))).unwrap().dtx, "a site without the field: on, as up to 0.6.7");
+        assert!(!join_from(&reply(json!({"dtx": false}))).unwrap().dtx);
+        assert!(join_from(&reply(json!({"dtx": true}))).unwrap().dtx);
+        assert!(join_from(&reply(json!({"dtx": null}))).unwrap().dtx, "not a yes or no: as without the field");
+        assert!(join_from(&reply(json!({"dtx": "false"}))).unwrap().dtx, "not a yes or no: as without the field");
+        assert!(join_from(&reply(json!({}))).unwrap().red, "red is still read");
     }
 }
