@@ -4,7 +4,7 @@
 // A small server stands in for voice.entrosana.com/download/ (windows-native.json and the EXE). The apps under test
 // are built with --features bench-update-key: they trust the bench's test key (KEY: a PEM made on e14 for the bench,
 // no secret), never the release key. Nothing here reaches the live site.
-//   BIN_LINUX  the Linux app: what is taken and what not, never in a room, the notice
+//   BIN_LINUX  the Linux app: what is taken and what not, a stale offer (0.6.9), never in a room, the notice
 //   EXE_WIN    the Windows EXE: one real update under Wine (it replaces itself and starts again)
 //   SITE       the calls bench (rooms and logins for "never in a room")
 'use strict';
@@ -32,13 +32,23 @@ const waitFor = async (fn, ms) => { const t = Date.now(); while (Date.now() - t 
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// what the server hands out; downloads of the EXE are counted, and after the first one it can offer something else
-const served = { json: null, exe: Buffer.alloc(0), exeGets: 0, afterFirstExe: null };
+// what the server hands out; downloads of the EXE are counted, and after the first one it can offer something else;
+// looks at the version file are counted too, and after the n-th one it can publish another version (switchAfterJson:
+// {n, json, exe}), as a publish between the app's look and its download does
+const served = { json: null, exe: Buffer.alloc(0), exeGets: 0, afterFirstExe: null, jsonGets: 0, switchAfterJson: null };
 const server = http.createServer((req, res) => {
   const u = req.url.split('?')[0];
   if (u === '/download/windows-native.json' && served.json) {
+    served.jsonGets++;
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-cache' });
-    return res.end(JSON.stringify(served.json));
+    res.end(JSON.stringify(served.json));
+    const s = served.switchAfterJson;
+    if (s && served.jsonGets >= s.n) {
+      served.json = s.json;
+      served.exe = s.exe;
+      served.switchAfterJson = null;
+    }
+    return;
   }
   if (u === '/download/VoiceRoomNative.exe') {
     served.exeGets++;
@@ -116,7 +126,7 @@ const lines = (a) => a.text().split('\n').filter((l) => /update:|the app ends/.t
     a.kill();
 
     // 3 an old file's signature under a version raised by hand
-    served.json = versionFile('0.6.9', bufA, { over: { version: '0.6.4', size: bufA.length, sha256: sha(bufA) } });
+    served.json = versionFile(NEWER, bufA, { over: { version: '0.6.4', size: bufA.length, sha256: sha(bufA) } });
     a = app('raised');
     check('an old signature under a raised version: not taken', await a.waitLog(/update: not taken \(the signature does not hold/), lines(a));
     check('  and no notice', !/is available/.test(a.text()));
@@ -130,6 +140,34 @@ const lines = (a) => a.text().split('\n').filter((l) => /update:|the app ends/.t
     check('the wrong file: downloaded and refused', await a.waitLog(/update: not done \(.*not the signed one/), lines(a));
     check('  nothing is left beside the app', !fs.existsSync(path.join(a.dir, 'VoiceRoomNative.exe.new')));
     a.kill();
+
+    // 4b the offer went stale: another version is published after the app's look (the owner's 0.6.6 was offered
+    // 0.6.7, then 0.6.8 went up: "The download was not the signed file" at every try, up to 0.6.8). From 0.6.9 the
+    // app looks again before downloading and takes that offer.
+    const NEWER2 = `${OURS}.2`;
+    served.json = versionFile(NEWER, bufA);
+    served.exe = bufA;
+    served.jsonGets = 0;
+    served.switchAfterJson = { n: 1, json: versionFile(NEWER2, bufB), exe: bufB };
+    a = app('stale-offer', { VOICEROOM_AUTOUPDATE: '1' });
+    check(`stale offer: the first look offers ${NEWER}`, await a.waitLog(new RegExp(`update: Voice Room native ${esc(NEWER)} is available`)), lines(a));
+    check(`  before downloading it looks again and takes ${NEWER2}`, await a.waitLog(new RegExp(`update: the offer changed since the last look: ${esc(NEWER)} → ${esc(NEWER2)}`)), lines(a));
+    check(`  ${NEWER2} is downloaded and checked`, await a.waitLog(new RegExp(`update: ${esc(NEWER2)} downloaded and checked`)), lines(a));
+    check('  no "not the signed file" on the way', !/not done/.test(a.text()), lines(a));
+    a.kill();
+
+    // 4c another version is published right after that second look (during the download): the file is not the
+    // offered one, the app looks once more and takes that offer once
+    served.json = versionFile(NEWER, bufA);
+    served.exe = bufA;
+    served.jsonGets = 0;
+    served.switchAfterJson = { n: 2, json: versionFile(NEWER2, bufB), exe: bufB };
+    a = app('published-meanwhile', { VOICEROOM_AUTOUPDATE: '1' });
+    check('published meanwhile: the file is not the offered one, it looks once more', await a.waitLog(/update: the download was not the offered file .*looking once more/), lines(a));
+    check(`  the offer changed meanwhile to ${NEWER2}`, await a.waitLog(new RegExp(`update: the offer changed meanwhile: ${esc(NEWER)} → ${esc(NEWER2)}`)), lines(a));
+    check(`  ${NEWER2} is downloaded and checked`, await a.waitLog(new RegExp(`update: ${esc(NEWER2)} downloaded and checked`)), lines(a));
+    a.kill();
+    served.switchAfterJson = null;
 
     // 5 never in a room: in Lounge from the start, a valid offer waiting (the first look would come after 10 s)
     served.json = versionFile(NEWER, bufA);

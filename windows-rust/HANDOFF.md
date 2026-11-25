@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-25 (four of the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.6)
+# Voice Room native (Rust): handoff, 2026-11-25 (four of the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.9)
 
 > **Newest (cloud session, 2026-11-25): four of the five, stand-in number 0.7.0**, on the session's branch
 > `sygnif-agent/loving-cannon-jp5qxu` with draft pull request 3 against `native-rust`. The owner, asked what
@@ -14,31 +14,38 @@
 > and another signed text. One app cannot have two, and the one that is out there with its key counts: this
 > branch's was taken out (10d4f98; what it was is in the history up to 9bc17eb and in `RESULT.md`). In e14's,
 > read in the code and not changed: while the new version downloads, the app's outer loop waits for it
-> (`update_run` is awaited where the commands are taken), so Join, Answer and Decline clicked meanwhile are
-> acted on only when the download has ended, and on Windows a download that succeeds ends the app. Its test
+> (`update_run` is awaited where the commands are taken; still so in 0.6.9, which looks again before it
+> downloads), so Join, Answer and Decline clicked meanwhile are acted on only when the download has ended,
+> and on Windows a download that succeeds ends the app. Its test
 > `test/update.js` was not run here: it signs with the bench's test key, whose private half is on e14 and not
-> in the repository. Its unit tests run (they are among the 42 below).
+> in the repository. Its unit tests run (they are among the 45 below).
 >
-> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.6,
-> seven versions in a little over a day (the entries below); all are merged in here (`native-rust` at
-> 318e49e). This branch called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own
-> under that number within hours. One number is one build (the owner's rule), and a number one step ahead does
-> not stay free. So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in:
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.9,
+> ten versions in two days (the entries below); all are merged in here (`native-rust` at 0016701). This
+> branch called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that
+> number within hours. One number is one build (the owner's rule), and a number one step ahead does not stay
+> free. So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in:
 > **whoever builds and publishes this on e14 gives it its number.** Every later release on `native-rust`
 > conflicts here in the version line of `Cargo.toml` and `Cargo.lock` (keep this branch's while it is the
-> higher one) and is merged in again. Up to 0.6.5 that line was the only conflict. 0.6.6 collided with this
-> branch's updater in seven files; with that taken out first, what was left was the version line and the
-> icon's menu, which now has both the keys' entries and e14's two for updates.
+> higher one) and is merged in again. Beyond that line, so far: 0.6.6 collided with this branch's updater in
+> seven files (taken out first, above); 0.6.8 changed how the microphone is published in the very place where
+> this branch adds Opus's second copy (`engine::publish_options`, `start_mic`, the console tool): both stay,
+> DTX as e14 has it and `loss_floor` called beside it.
 >
-> **After the merge of 0.6.6**, in the cloud session: it builds, `cargo test` 42 + 7, the Windows
-> type-check, **`test/calls.js` 37 of 37** with the Linux release build, and the bench tests of the four
-> again (`keysrun.sh`, `blockedrun.sh`, `outrun.sh`, `micrun.sh`, `whistlerun.sh` all pass; `ownring.sh`
-> largest difference 0.006; `rusttest.js` 28 of 28), against the page of `main` at c88b7af with the page's
-> share merged in. For `calls.js` the bench's media server runs on the machine's own address
-> (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the address also goes into `NO_PROXY`):
-> the test's browser has no microphone and then never reaches 127.0.0.1. Both need the virtual display
-> (`source test/drive.sh; xvfb`). Still e14's before this is published: the same tests with the EXE under
-> Wine, as for 0.6.6.
+> **After the merge of 0.6.9**, in the cloud session: it builds, `cargo test` 45 + 9, the Windows
+> type-check, **`test/calls.js` 45 of 45** (with e14's new part that clicks through the Remove dialog) with
+> the Linux release build, and the bench tests of the four again (`keysrun.sh`, `blockedrun.sh`,
+> `outrun.sh`, `micrun.sh`, `whistlerun.sh` all pass; `ownring.sh` largest difference 0.007; `rusttest.js`
+> 28 of 28), against the page of `main` at c88b7af with the page's share merged in. For `calls.js` the
+> bench's media server runs on the machine's own address (`LK_NODE_IP=<address> test/bench/setup.sh`; where
+> a proxy is set, the address also goes into `NO_PROXY`): the test's browser has no microphone and then
+> never reaches 127.0.0.1. Both need the virtual display (`source test/drive.sh; xvfb`). Still e14's before
+> this is published: the same tests with the EXE under Wine, as for 0.6.9. The measurements of the second
+> copy (`RESULT.md`) were made while the app always sent with DTX; since 0.6.8 the site says whether, and
+> says no. For what was measured, a talker's packets, that changes nothing: with DTX off packets also flow
+> in silence, each with its copy, at the same bitrate. (`keysrun.sh` failed one step in two of three
+> runs here, by its own doing: it gave the keyboard to another window before that window was on the screen, and X
+> refused. It waits for the window now; five runs of five pass.)
 >
 > **`test/layout.sh` fails in one card, and not through this branch: the app and the page put the calls
 > switch in different places.** In "Name and password" the app (since 0.6.1) has "Calls ring on this computer"
@@ -69,8 +76,8 @@
 >    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
 >    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
 >    to the cloud session or is fixed there; nothing else in the build changed.
-> 2. **The checks as for 0.6.6** (unit tests, `rusttest.js`, `leakscan.js`, `test/calls.js` and
->    `test/update.js`, with the EXE under Wine where 0.6.6 had them).
+> 2. **The checks as for 0.6.9** (unit tests, `rusttest.js`, the DTX runs, `leakscan.js`, `test/calls.js`
+>    and `test/update.js`, with the EXE under Wine where 0.6.9 had them).
 > 3. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
@@ -218,6 +225,21 @@
 >   over an offered 0.6.7) is larger or differs, and every Update fails until the next check (the icon menu's
 >   "Check for updates", a restart, or the 6-hour look). The app refuses rightly; nothing breaks. Fix for the next
 >   version: fetch the version file again right before downloading and take that offer.
+> - **0.6.9 (2026-11-25, PUBLISHED 11:17 on the owner's «publish» (after «Yes, fix in 0.6.9» and «also make it so i
+>   can update now via app on rust»); the live windows-native.json's "sig" verified against `update::KEY`, the live
+>   EXE is the gate build; zip Bridge/from-sygnif/voiceroom-0.6.9-windows-x64.zip; committed and pushed on the
+>   owner's «commit and push 0.6.9»; EXE sha256
+>   b7ef43b6061bb196…68bd2, 41694208 bytes; gate (scratchpad gate069.sh, after 511 s waiting for the load,
+>   10:54-11:16): unit 41+41, rusttest 28, DTX 4 cases (the bench server's race met in 4 of 6 runs), leak clean,
+>   calls 45 + 18, update bench 31/31, dry publish signed): Update looks again right before downloading.**
+>   `session::update_run` first calls `fresh_offer` (update::check: a changed offer replaces the shown one; nothing
+>   newer any more says "… is the latest version." and downloads nothing; a failed look keeps the old offer), then
+>   downloads. A file that is still not the offered one (`update::NotTheOffer`, a typed error instead of matching
+>   words) makes it look once more and try a changed offer once. test/update.js 4b (published after the look: the new
+>   offer is taken, no "not the signed file") and 4c (published during the download: it looks once more and takes
+>   it); part 3 now raises to NEWER, not a fixed "0.6.9". The owner's 0.6.6 meanwhile reached 0.6.8 at 10:42 through
+>   the menu's "Check for updates" (nginx). Apps from 0.6.6 to 0.6.8 keep the old way, so their offer can go stale at
+>   a publish; the README tells them to use "Check for updates" then.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10

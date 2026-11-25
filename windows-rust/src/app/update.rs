@@ -91,6 +91,19 @@ pub fn read_offer(v: &serde_json::Value, key: &[u8]) -> Result<Offer> {
     Ok(o)
 }
 
+/// The download was not the file the offer names (another size or SHA-256): a version published since the look
+/// (the owner's 0.6.6 after 0.6.8 went up), or a broken file. `session::update_run` then looks once more.
+#[derive(Debug)]
+pub struct NotTheOffer(pub String);
+
+impl std::fmt::Display for NotTheOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotTheOffer {}
+
 fn client(timeout: Option<Duration>) -> Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
@@ -146,7 +159,7 @@ pub async fn download(base: &str, o: &Offer, dir: &Path) -> Result<PathBuf> {
             let Some(c) = chunk else { break };
             n += c.len() as u64;
             if n > o.size {
-                bail!("the file is larger than the signed size");
+                return Err(NotTheOffer("the file is larger than the signed size".into()).into());
             }
             sha.update(&c);
             f.write_all(&c)?;
@@ -154,7 +167,7 @@ pub async fn download(base: &str, o: &Offer, dir: &Path) -> Result<PathBuf> {
         f.sync_all()?;
         let got = hex(&sha.finalize());
         if n != o.size || got != o.sha256 {
-            bail!("the file is not the signed one ({n} bytes, SHA-256 {got})");
+            return Err(NotTheOffer(format!("the file is not the signed one ({n} bytes, SHA-256 {got})")).into());
         }
         Ok(())
     }

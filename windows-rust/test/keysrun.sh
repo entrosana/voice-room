@@ -70,8 +70,13 @@ ok "4 the space bar's release then changes nothing" '[ "$(n "")" -eq "$before" ]
 
 xdotool keydown space; is "open (a key is held to talk)" > /dev/null
 xterm -geometry 20x3+10+10 -e sleep 30 & XT=$!
-for _ in $(seq 1 40); do X2=$(xdotool search --class xterm 2>/dev/null | head -1); [ -n "$X2" ] && break; sleep 0.1; done
-xdotool windowfocus "$X2"
+# the other window gets the keyboard once it is on the screen: found earlier than that, X refuses to give it
+# the keyboard (BadMatch), and the step failed without the app having been asked anything
+for _ in $(seq 1 60); do
+  X2=$(xdotool search --onlyvisible --class xterm 2>/dev/null | head -1)
+  [ -n "$X2" ] && xdotool windowfocus "$X2" 2>/dev/null && break
+  sleep 0.1
+done
 ok "5 the window loses the keyboard while the space bar is held: muted again" 'is "muted (the key held to talk is up)"'
 xdotool keyup space; kill $XT 2>/dev/null; sleep 0.3
 xdotool windowfocus "$WID"; sleep 0.3
