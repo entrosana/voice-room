@@ -735,30 +735,54 @@ async fn update_check(cfg: &Config, st: &Shared, asked: bool) {
     }
 }
 
-/// Takes the version on offer: downloads it beside the EXE, checks size and SHA-256, puts it in place and starts
-/// it, then this app ends (update.rs). Only outside a room: the room's loop leaves this command alone.
+/// Takes the version on offer: looks again first, downloads it beside the EXE, checks size and SHA-256, puts it in
+/// place and starts it, then this app ends (update.rs). Only outside a room: the room's loop leaves this command
+/// alone. Up to 0.6.8 it took the offer of the last look as it was: a version published since then has another file,
+/// and every Update said "The download was not the signed file" until the next look (the owner's 0.6.6 after 0.6.8
+/// went up, five tries). A file that is still not the offered one (published during the download) makes it look once
+/// more and try that offer once.
 async fn update_run(cfg: &Config, st: &Shared) {
-    let Some(o) = st.lock().ok().and_then(|s| if s.update_busy { None } else { s.update.clone() }) else { return };
+    let Some(last) = st.lock().ok().and_then(|s| if s.update_busy { None } else { s.update.clone() }) else { return };
     set(st, |s| {
         s.update_busy = true;
         s.update_err = false;
-        s.update_msg = format!("Downloading Voice Room native {}…", o.version);
+        s.update_msg = "Checking for updates…".to_string();
     });
+    let Some(mut o) = fresh_offer(cfg, st, &last).await else { return };
     let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-    let res: anyhow::Result<bool> = async {
-        let dir = dir.ok_or_else(|| anyhow::anyhow!("where this app lies is unknown"))?;
-        let new = crate::update::download(&cfg.update_base, &o, &dir).await?;
-        log::info!("update: {} downloaded and checked ({} bytes, SHA-256 {}…)", o.version, o.size, &o.sha256[..16]);
-        if cfg!(windows) {
-            crate::update::swap_and_start(&new)?;
-            Ok(true)
-        } else {
-            // the Linux build (the bench) stops here: only the Windows app replaces itself
-            let _ = std::fs::remove_file(&new);
-            Ok(false)
+    let mut looked_again = false;
+    let res: anyhow::Result<bool> = loop {
+        set(st, |s| s.update_msg = format!("Downloading Voice Room native {}…", o.version));
+        let tried: anyhow::Result<bool> = async {
+            let dir = dir.clone().ok_or_else(|| anyhow::anyhow!("where this app lies is unknown"))?;
+            let new = crate::update::download(&cfg.update_base, &o, &dir).await?;
+            log::info!("update: {} downloaded and checked ({} bytes, SHA-256 {}…)", o.version, o.size, &o.sha256[..16]);
+            if cfg!(windows) {
+                crate::update::swap_and_start(&new)?;
+                Ok(true)
+            } else {
+                // the Linux build (the bench) stops here: only the Windows app replaces itself
+                let _ = std::fs::remove_file(&new);
+                Ok(false)
+            }
         }
-    }
-    .await;
+        .await;
+        match tried {
+            Err(e) if !looked_again && not_the_offer(&e) => {
+                looked_again = true;
+                log::info!("update: the download was not the offered file ({e:#}); looking once more");
+                match crate::update::check(&cfg.update_base).await {
+                    Ok(Some(n)) if n != o => {
+                        log::info!("update: the offer changed meanwhile: {} → {}", o.version, n.version);
+                        set(st, |s| s.update = Some(n.clone()));
+                        o = n;
+                    }
+                    _ => break Err(e),
+                }
+            }
+            other => break other,
+        }
+    };
     match res {
         Ok(true) => {
             log::info!("update: Voice Room native {} is started, this one ends", o.version);
@@ -773,13 +797,14 @@ async fn update_run(cfg: &Config, st: &Shared) {
         }
         Err(e) => {
             let why = format!("{e:#}");
+            let mismatch = not_the_offer(&e);
             log::info!("update: not done ({why})");
             set(st, |s| {
                 s.update_busy = false;
                 s.update_err = true;
                 s.update_msg = if why.contains("can't be written") {
                     format!("This folder can't be written to, so the app can't update itself here: get Voice Room native {} from the page.", o.version)
-                } else if why.contains("not the signed one") || why.contains("larger than the signed") {
+                } else if mismatch {
                     "The download was not the signed file, so nothing was changed.".to_string()
                 } else {
                     "The update could not be downloaded, so nothing was changed.".to_string()
@@ -787,6 +812,39 @@ async fn update_run(cfg: &Config, st: &Shared) {
             });
         }
     }
+}
+
+/// The offer as the version file says right now. None when it offers nothing newer any more (the state says so,
+/// and the offer is gone); the offer of the last look when this look fails (a failed look is no reason to drop it).
+async fn fresh_offer(cfg: &Config, st: &Shared, last: &crate::update::Offer) -> Option<crate::update::Offer> {
+    match crate::update::check(&cfg.update_base).await {
+        Ok(Some(o)) => {
+            if o != *last {
+                log::info!("update: the offer changed since the last look: {} → {}", last.version, o.version);
+                set(st, |s| s.update = Some(o.clone()));
+            }
+            Some(o)
+        }
+        Ok(None) => {
+            log::info!("update: nothing newer than {} any more", crate::ui::VERSION);
+            set(st, |s| {
+                s.update = None;
+                s.update_busy = false;
+                s.update_err = false;
+                s.update_msg = format!("Voice Room native {} is the latest version.", crate::ui::VERSION);
+            });
+            None
+        }
+        Err(e) => {
+            log::info!("update: could not look again ({e:#}); taking the offer of the last look");
+            Some(last.clone())
+        }
+    }
+}
+
+/// The download was not the file the offer names (update::NotTheOffer), as opposed to a network or folder trouble.
+fn not_the_offer(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<crate::update::NotTheOffer>())
 }
 
 /// The join stream brings an account's calls only with a join proof of that account (join.php "listen"):
@@ -2501,5 +2559,15 @@ mod tests {
         assert_eq!(room_token("games", SITE), None);
         assert_eq!(room_token("https://voice.entrosana.com/#", SITE), None);
         assert_eq!(room_token("https://voice.entrosana.com/#ga mes", SITE), None);
+    }
+
+    #[test]
+    fn only_a_file_that_is_not_the_offer_makes_it_look_again() {
+        use crate::update::NotTheOffer;
+        let e: anyhow::Error = NotTheOffer("the file is larger than the signed size".into()).into();
+        assert!(super::not_the_offer(&e));
+        assert!(super::not_the_offer(&e.context("the update")), "also under a context");
+        assert!(!super::not_the_offer(&anyhow::anyhow!("the download stalled")));
+        assert!(!super::not_the_offer(&anyhow::anyhow!("the file is not the signed one (as a plain text)")), "by its type, not its words");
     }
 }

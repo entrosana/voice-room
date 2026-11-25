@@ -87,6 +87,21 @@
 >   over an offered 0.6.7) is larger or differs, and every Update fails until the next check (the icon menu's
 >   "Check for updates", a restart, or the 6-hour look). The app refuses rightly; nothing breaks. Fix for the next
 >   version: fetch the version file again right before downloading and take that offer.
+> - **0.6.9 (2026-11-25, PUBLISHED 11:17 on the owner's «publish» (after «Yes, fix in 0.6.9» and «also make it so i
+>   can update now via app on rust»); the live windows-native.json's "sig" verified against `update::KEY`, the live
+>   EXE is the gate build; zip Bridge/from-sygnif/voiceroom-0.6.9-windows-x64.zip; committed and pushed on the
+>   owner's «commit and push 0.6.9»; EXE sha256
+>   b7ef43b6061bb196…68bd2, 41694208 bytes; gate (scratchpad gate069.sh, after 511 s waiting for the load,
+>   10:54-11:16): unit 41+41, rusttest 28, DTX 4 cases (the bench server's race met in 4 of 6 runs), leak clean,
+>   calls 45 + 18, update bench 31/31, dry publish signed): Update looks again right before downloading.**
+>   `session::update_run` first calls `fresh_offer` (update::check: a changed offer replaces the shown one; nothing
+>   newer any more says "… is the latest version." and downloads nothing; a failed look keeps the old offer), then
+>   downloads. A file that is still not the offered one (`update::NotTheOffer`, a typed error instead of matching
+>   words) makes it look once more and try a changed offer once. test/update.js 4b (published after the look: the new
+>   offer is taken, no "not the signed file") and 4c (published during the download: it looks once more and takes
+>   it); part 3 now raises to NEWER, not a fixed "0.6.9". The owner's 0.6.6 meanwhile reached 0.6.8 at 10:42 through
+>   the menu's "Check for updates" (nginx). Apps from 0.6.6 to 0.6.8 keep the old way, so their offer can go stale at
+>   a publish; the README tells them to use "Check for updates" then.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10
