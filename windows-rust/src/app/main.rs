@@ -27,6 +27,7 @@
 //!   VOICEROOM_FRAME_LOG=1                  logs once a second how many frames were drawn, how long they took,
 //!                                          and how many of them showed a new look at the rings
 //!   VOICEROOM_BOXES=file                   with VOICEROOM_SHOT: where the window puts its parts (test/layout.sh)
+//!   VOICEROOM_BOXES_EVERY=1                with VOICEROOM_BOXES: written after every frame, so a test can click by them
 //!   VOICEROOM_SENT_LOG=1                   logs once a second the bitrate the microphone really went out at
 //!   VOICEROOM_WHISTLE_LOG=1                logs every whistle that begins (test/whistlerun.sh)
 //!   VOICEROOM_TEST_BUNCH=n                 the rings get the microphone's sound n pieces at a time, as from a

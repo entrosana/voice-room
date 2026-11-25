@@ -46,6 +46,24 @@
 >   the monitor) fits the height (94 % - 40, at most 880) and moves the window into it (OuterPosition, top never
 >   above the work area). Checked on a 1280x720 virtual screen: Linux 470x637 at y 22, the EXE under Wine its
 >   content at y 52 (title bar room above), bottom 689.
+> - **0.6.7 (2026-11-25, LIVE since 08:44 CET, uncommitted; EXE sha256 260c05c80c273676…c29945, 41665024 bytes; gate
+>   (scratchpad gate067.sh, 01:16-01:26): unit 38+38, rusttest 28, leak clean, calls 45 (37 + 8 for Remove) + 18
+>   with this EXE under Wine (10 + 8), update bench 24/24, dry publish signed): the owner's Remove asks in a dialog.**
+>   The owner: «remove button for owner account doesnt work for users. owner has to be able to kick out users».
+>   Found: on the VPS no removal ever arrived (nginx: his 0.6.6 sent six owner.php POSTs at 00:40:24-48, all
+>   mute/unmute, all 200; joins.log has no "OWNER removed" since 2026-11-18). On the bench the same path works
+>   every way it was tried (Linux and the EXE under Wine; an owner room and the main room; joined or by answering
+>   a call; the user talking and unmuting): Remove, then the question's Remove, and the site removes them
+>   (status 200) and their client gets LiveKit's reason 4. So the step that failed on his laptop is the second
+>   one: 0.6.6 and older asked in a small line under the list ("Remove X from the room?" + two pills, the
+>   first also labelled Remove), which he did not answer. Now `App::kick_dialog`: egui's Modal, a card over the
+>   dimmed window that takes every click until answered (Escape or a click beside it cancels), as the page asks
+>   in the browser's dialog and Android in an AlertDialog. The birds fly under the dimming while it is open
+>   (`Birds::draw(.., under)`). Bench part 9 in test/calls.js clicks for real (xdotool on the window, where the
+>   app says its buttons are: `VOICEROOM_BOXES_EVERY=1`, marks `kick:pill:<identity>`, `kick:confirm`,
+>   `kick:cancel`): the dialog, Escape keeps him in, Remove puts him out (site status 200, reason 4), his row goes;
+>   also in the Wine run of the published EXE. Not changed: a removed person can join again at once (2026-11-18:
+>   Simsn was back 7 s after "OWNER removed"); the site's reply says "To keep them out, revoke them under People".
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10

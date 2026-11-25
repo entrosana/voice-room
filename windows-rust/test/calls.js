@@ -1,5 +1,6 @@
 // Calls on the bench (CALLS.md), the native app's side: a ring answered, the ring card, a call placed from a
-// room (ringing, then answered), the address book, the call picker. Never the live site.
+// room (ringing, then answered), the address book, the call picker; and the owner removing someone from a room
+// (part 9, by real clicks: xdotool and ImageMagick's import). Never the live site.
 //   Needs: a site bench that has the calls code (main's bench/, after setup.sh and fixture.py: BENCH=its folder,
 //   SITE=its address), Xvfb on :97 (`source test/drive.sh; xvfb`), Playwright (NODE_PATH), the Linux build (BIN).
 //   It starts its own wss-front.mjs (FRONT_JS, plain http on FRONT_PORT) against the bench's voice-data.
@@ -84,9 +85,37 @@ async function present(who, roomId) {
   const page = await (await browser.newContext()).newPage();
   await page.setContent('<!doctype html><title>bench</title>');
   await page.addScriptTag({ url: SITE + 'livekit-client.umd.js' });
-  await page.evaluate(async ({ url, token }) => { window.vr = new LivekitClient.Room(); await window.vr.connect(url, token); }, { url: j.url, token: j.token });
-  return { leave: () => page.evaluate(() => window.vr.disconnect()).catch(() => {}) };
+  const identity = await page.evaluate(async ({ url, token }) => {
+    window.vr = new LivekitClient.Room();
+    window.vr.on('disconnected', (reason) => { window.gone = reason; }); // why LiveKit put this client out
+    await window.vr.connect(url, token);
+    return window.vr.localParticipant.identity;
+  }, { url: j.url, token: j.token });
+  return {
+    identity,
+    leave: () => page.evaluate(() => window.vr.disconnect()).catch(() => {}),
+    gone: () => page.evaluate(() => (window.gone === undefined ? null : window.gone)).catch(() => null),
+  };
 }
+
+// the app's window on the virtual display, and clicks into it where the app says its buttons are
+// (VOICEROOM_BOXES with VOICEROOM_BOXES_EVERY: the last frame's boxes, in the window's own points)
+const X = (args) => execFileSync('xdotool', args, { env: { ...process.env, DISPLAY: ':97' }, encoding: 'utf8' }).trim();
+function windowAt() {
+  let ids = [];
+  try { ids = X(['search', '--onlyvisible', '--name', '^Voice Room [0-9]']).split('\n').filter(Boolean); } catch { return null; }
+  if (!ids.length) return null;
+  const id = ids[ids.length - 1];
+  const g = Object.fromEntries(X(['getwindowgeometry', '--shell', id]).split('\n').map((l) => l.split('=')));
+  return { id, x: Number(g.X), y: Number(g.Y) };
+}
+const boxesOf = (file) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; } };
+const boxAt = (file, name, ms) => waitFor(() => boxesOf(file).find((b) => b.name === name), ms);
+const clickAt = (w, b) => {
+  X(['mousemove', String(Math.round(w.x + b.x + b.w / 2)), String(Math.round(w.y + b.y + b.h / 2))]);
+  X(['click', '1']);
+};
+const picture = (w, name) => { try { execFileSync('import', ['-window', w.id, path.join(OUT, name)], { env: { ...process.env, DISPLAY: ':97' } }); } catch { /* checked by png() */ } };
 
 // a stream the way the app reads it (plain http on the bench), for Ben's side of a call the app places
 function stream(grant) {
@@ -123,6 +152,7 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
   const apps = [];
   try {
     calls: {
+    if (process.env.CALLS_ONLY === 'kick') break calls; // only part 9
     check('the stream server started (plain http)', await waitFor(() => frontLog.includes('listening'), 8000), frontLog.trim());
     const ids = { anna: fx.Anna.split('.')[0], ben: fx.Ben.split('.')[0] };
     const lounge = room('Lounge');
@@ -288,6 +318,53 @@ const png = (name) => { const f = path.join(OUT, name); return fs.existsSync(f) 
     check(`Dan asks too: the number is 2 at once (${took} ms after his request)`, two && took < 5000, contactLines());
     check('picture: the number on the name', (await ben.done()) && png('badge.png'));
 
+    }
+
+    // 9 the owner removes someone (0.6.7, the owner 2026-11-25: «remove button for owner account doesnt work for
+    // users. owner has to be able to kick out users»: until 0.6.6 the app asked in a line under the list, which went
+    // unanswered, and nothing reached the site). By real clicks on the window: Remove on Ben's row asks in a dialog;
+    // Escape keeps him in; Remove in the dialog puts him out, and his client hears that it was removed. Also in the
+    // run of the published EXE under Wine (CALLS_ONLY=answer), as the owner uses the Windows app.
+    kick: {
+      for (const a of apps) a.kill();
+      await sleep(2000);
+      const benIn = await present('ben', room('Lounge'));
+      const PILL = 'kick:pill:' + benIn.identity; // his row's Remove (an app ended earlier may still be listed)
+      const bx = path.join(OUT, 'boss-kick.boxes.json');
+      fs.rmSync(bx, { force: true });
+      const bossK = app('boss-kick', { VOICEROOM_LOGIN: 'Boss|ownerpass', VOICEROOM_AUTOJOIN: 'Lounge|Boss|', VOICEROOM_BOXES: bx, VOICEROOM_BOXES_EVERY: '1' });
+      apps.push(bossK);
+      const pill = await boxAt(bx, PILL, 45000);
+      await sleep(800);
+      const w = windowAt();
+      check('the owner\'s app shows Remove on Ben\'s row', !!pill && !!w, bossK.text().split('\n').filter((l) => /joined|owner|could not/.test(l)).join(' | '));
+      if (!pill || !w) break kick;
+      clickAt(w, pill);
+      const ask = await boxAt(bx, 'kick:confirm', 8000);
+      await sleep(600);
+      check('Remove asks first, in a dialog over the window', !!ask);
+      picture(w, 'kick-dialog.png');
+      check('picture: the dialog', png('kick-dialog.png'));
+      try { X(['windowfocus', w.id]); } catch { /* a display without a window manager: the key goes where the pointer is */ }
+      X(['key', 'Escape']);
+      const closed = await waitFor(() => !boxesOf(bx).some((b) => b.name === 'kick:confirm'), 5000);
+      await sleep(1500);
+      const still = await benIn.gone();
+      const none = !/OWNER removed "Ben"/.test(joinsLog());
+      picture(w, 'kick-escaped.png');
+      check('Escape closes it and Ben stays in', !!closed && still === null && none, `closed=${!!closed} gone=${still} removed=${!none}`);
+      clickAt(w, (await boxAt(bx, PILL, 5000)) || pill);
+      const ask2 = await boxAt(bx, 'kick:confirm', 8000);
+      await sleep(600);
+      if (ask2) clickAt(w, boxesOf(bx).find((b) => b.name === 'kick:confirm') || ask2);
+      const removed = await waitFor(() => /OWNER removed "Ben" room=\S+ status=200/.test(joinsLog()), 10000);
+      check('Remove in the dialog: the site removes Ben', !!removed, joinsLog().split('\n').filter((l) => /OWNER/.test(l)).slice(-3).join(' | '));
+      const reason = await waitFor(() => benIn.gone(), 10000);
+      check('Ben\'s client is told it was removed (LiveKit reason 4)', reason === 4, String(reason));
+      check('the app logs it', await bossK.waitLog(/owner tools: removing someone from the room/, 3000));
+      const after = await waitFor(() => !boxesOf(bx).some((b) => b.name === PILL), 8000);
+      check('Ben\'s row is gone from the owner\'s list', !!after);
+      bossK.kill();
     }
     check('no app stopped unexpectedly', !apps.some((a) => /panicked|stopped unexpectedly/.test(a.text())));
   } catch (e) {

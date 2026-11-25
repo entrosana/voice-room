@@ -63,6 +63,18 @@ pub mod boxes {
         }
     }
 
+    /// Whether boxes are noted at all (VOICEROOM_BOXES): to skip building a name that nobody reads.
+    pub fn on() -> bool {
+        file().is_some()
+    }
+
+    /// VOICEROOM_BOXES_EVERY=1 as well: the boxes are written after every frame, not only with the picture,
+    /// so a test can find a button while the app runs and click it (test/calls.js, the owner's Remove).
+    pub fn every() -> bool {
+        static EVERY: OnceLock<bool> = OnceLock::new();
+        *EVERY.get_or_init(|| file().is_some() && std::env::var_os("VOICEROOM_BOXES_EVERY").is_some())
+    }
+
     pub fn mark(name: &str, rect: Rect) {
         if file().is_some() {
             if let Ok(mut l) = LIST.lock() {
@@ -943,6 +955,9 @@ pub fn person(ui: &mut Ui, p: &Pal, s: &Sz, row: &Row) -> (Option<RowClick>, Opt
         let size = vec2(g.size().x + 2.0 * 0.7 * 11.52 + 2.0, (11.52_f32 * 1.6 + 2.0 * 0.3 * 11.52 + 2.0).round());
         let r = Rect::from_min_size(pos2(*right - size.x, rect.center().y - size.y / 2.0), size);
         let resp = ui.interact(r, ui.id().with((row.id, label)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        if boxes::on() {
+            boxes::mark(&format!("{}:pill:{}", if what == RowClick::Kick { "kick" } else { "mute" }, row.id), r);
+        }
         ui.painter().rect_stroke(r, CornerRadius::same(255), Stroke::new(1.0_f32, if resp.hovered() { p.muted } else { p.control }), StrokeKind::Inside);
         ui.painter().galley(r.center() - g.size() / 2.0, g, color);
         if resp.clicked() {
