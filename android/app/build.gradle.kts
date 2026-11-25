@@ -24,6 +24,8 @@ android {
         buildConfigField("String", "SITE", "\"https://voice.entrosana.com\"")
         // Where on that site the updater looks (Updater.BASE): download/ is what is published. A test build can be
         // given a folder of its own (-Pupdates=download/onetap/), so that what lies there is offered to it alone.
+        // The site answers 404 for every address it has no rule for (deploy/vps/nginx/voice.conf): such a folder
+        // needs a rule of its own there for as long as the test runs (README.md, "One-tap test version").
         val updates = (project.findProperty("updates") as String?) ?: "download/"
         require(Regex("^([A-Za-z0-9_-]+/)+$").matches(updates)) { "-Pupdates: folders on the site, ending in /" }
         buildConfigField("String", "UPDATES", "\"$updates\"")

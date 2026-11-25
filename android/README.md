@@ -139,6 +139,16 @@ like v1 (the Trusted Web Activity), so v2 installs as an update; minSdk 26.
   release has to be above both once they are on a phone;
   `-Pupdates=download/onetap/` makes a build look in a folder of its own on the site, so that what lies
   there is offered to it alone. `publish.sh` refuses a build whose name has "test" or "onetap" in it.
+  The site hands out only the addresses it has a rule for, and under `download/` those are six file
+  names (`deploy/vps/nginx/voice.conf`; everything else is a 404, and the app then shows no update at
+  all). So an update test on the live site needs, besides the two files in that folder, a rule for them
+  on the server, for as long as the test runs and with the owner's OK like any change there:
+  `location ~ ^/download/onetap/(VoiceRoom\.apk|version\.json)$ { add_header Cache-Control "no-cache"; include snippets/voice-headers.conf; }`
+  beside the rule for `download/`, then `nginx -t` and a reload; taken out again with the folder.
+  A file replaced on the server by hand can still be handed out in its old form for 30 seconds
+  (`open_file_cache_valid`): a reload ends that, or wait half a minute before the next try.
+  The download is asked for as the published app's browser link asks for it (`?v=<version name>`,
+  `Updater.address`), so that a rule of the site that reads `?v=` sees one form from both.
 - Not in the app: the owner's Mute/Remove buttons (the owner dashboard does that).
 
 Build: `./build.sh` (release) · `./build.sh --debug-x86` (emulator).

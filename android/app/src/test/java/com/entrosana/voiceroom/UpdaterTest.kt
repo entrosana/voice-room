@@ -132,6 +132,13 @@ class UpdaterTest {
     }
 
     @Test
+    fun theDownloadIsAskedForAsThePublishedAppAsksForIt() {
+        // the published app's browser link: <updates folder>VoiceRoom.apk?v=<version name>, not the versionCode
+        assertEquals(Updater.BASE + "VoiceRoom.apk?v=2.18-onetap", Updater.address(remote()))
+        assertTrue(Updater.BASE, Updater.BASE.startsWith("http") && Updater.BASE.endsWith("/"))
+    }
+
+    @Test
     fun aRequestIsGoodForTenMinutes() {
         val a = Updater.Asked(20, "2.18-onetap", 1_000_000L, Updater.Stage.ASKED)
         assertTrue(a.fresh(1_000_000L))

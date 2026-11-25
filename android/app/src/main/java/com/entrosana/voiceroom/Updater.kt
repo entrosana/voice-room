@@ -99,6 +99,11 @@ object Updater {
      *  version.json, so whoever could change that file must not be able to put a message of their own there. */
     internal fun versionLike(name: String): Boolean = Regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$").matches(name)
 
+    /** The update's address: the one the published app's browser link has ([open]), ?v=<version name>, so that
+     *  no cache hands out the file of the version before, and so that a rule of the site that reads ?v= treats
+     *  this updater's request like the published app's. The name is a version ([versionLike]): nothing to encode. */
+    internal fun address(rem: Remote): String = BASE + rem.apk + "?v=" + rem.name
+
     // ------------------------------------------------------------ what can go wrong
 
     enum class Why { CONNECTION, SERVER, DAMAGED, STORAGE, CANCELLED, OTHER_KEY, OLDER, UNFIT, APP_CHECK, DEVELOPER, INVALID, UNKNOWN }
@@ -183,8 +188,7 @@ object Updater {
         out.delete()
         if (rem.size > 0 && ctx.cacheDir.usableSpace < 2 * rem.size + SPARE) throw noRoom(rem.size)
         val job = coroutineContext
-        // ?v= so that no cache hands out the file of the version before
-        val req = Request.Builder().url(BASE + rem.apk + "?v=" + rem.code)
+        val req = Request.Builder().url(address(rem))
             .header("User-Agent", "VoiceRoom-Android/" + BuildConfig.VERSION_NAME)
             .build()
         try {
@@ -260,7 +264,7 @@ object Updater {
     /** Where no such page exists: the new version's download in the browser, as 2.16 and 2.17 do it. */
     fun open(ctx: Context, rem: Remote): Boolean = runCatching {
         ctx.startActivity(
-            Intent(Intent.ACTION_VIEW, Uri.parse(BASE + rem.apk + "?v=" + Uri.encode(rem.name)))
+            Intent(Intent.ACTION_VIEW, Uri.parse(address(rem)))
                 .addCategory(Intent.CATEGORY_BROWSABLE)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
