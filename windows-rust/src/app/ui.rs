@@ -547,7 +547,7 @@ impl eframe::App for App {
             self.scrolled = page.state.offset.y;
         });
 
-        if self.birds.draw(ctx, &p, ctx.input(|i| i.time)) {
+        if self.birds.draw(ctx, &p, ctx.input(|i| i.time), self.kick_ask.is_some()) {
             ctx.request_repaint(); // birds in the air: every frame
         }
         // the rings and the header ring: their clock asks for a frame after each look that moved them
@@ -1564,6 +1564,44 @@ impl App {
         }
     }
 
+    /// The question before someone is removed, in a card over the dimmed window that takes every click until
+    /// it is answered. Some(true): Remove; Some(false): Cancel, Escape or a click beside the card; None: it waits.
+    fn kick_dialog(&self, ctx: &egui::Context, p: &Pal, s: &Sz, identity: &str, name: &str) -> Option<bool> {
+        let w = (ctx.screen_rect().width() - 2.0 * 24.0 - 2.0 * 22.0).clamp(200.0, 340.0);
+        let frame = egui::Frame::new()
+            .fill(p.surface)
+            .stroke(Stroke::new(1.0_f32, p.line))
+            .corner_radius(14)
+            .inner_margin(egui::Margin::same(22))
+            .shadow(Shadow { offset: [0, 10], blur: 30, spread: 0, color: Color32::from_black_alpha(110) });
+        let mut answer = None;
+        let shown = egui::Modal::new(egui::Id::new(("kick-ask", identity)))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(150))
+            .show(ctx, |ui| {
+                ui.set_width(w);
+                widgets::text(ui, theme::para(ui, &format!("Remove {name} from the room?"), theme::sans(s.body), p.ink, 0.0, w, 1.5));
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    let yes = widgets::small_ctl(ui, p, s, "Remove", true);
+                    boxes::mark("kick:confirm", yes.rect);
+                    if yes.clicked() {
+                        answer = Some(true);
+                    }
+                    ui.add_space(8.0);
+                    let no = widgets::small_ctl(ui, p, s, "Cancel", false);
+                    boxes::mark("kick:cancel", no.rect);
+                    if no.clicked() {
+                        answer = Some(false);
+                    }
+                });
+            });
+        if answer.is_none() && shown.should_close() {
+            answer = Some(false);
+        }
+        answer
+    }
+
     /// #room: who is here, your options, Mute and Leave; for a moderator the small buttons on each row.
     fn room_card(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
         widgets::card_named(ui, p, s, "#room", |ui| {
@@ -1646,22 +1684,21 @@ impl App {
                     RowClick::Kick => self.kick_ask = Some((person.identity.clone(), person.name.clone())),
                 }
             }
-            // what a browser asks in a dialog: "Remove <name> from the room?"
+            // "Remove <name> from the room?" in a dialog over the dimmed window, as the page (the browser's own) and
+            // the Android app ask it. Until 0.6.6 it was a line under the list, and on the owner's laptop it went
+            // unanswered: no removal ever reached the site (owner 2026-11-25: «remove button for owner account
+            // doesnt work for users. owner has to be able to kick out users»).
             if let Some((identity, name)) = self.kick_ask.clone() {
                 if st.people.iter().any(|x| x.identity == identity) {
-                    ui.add_space(12.0);
-                    widgets::text(ui, theme::para(ui, &format!("Remove {name} from the room?"), theme::sans(s.small), p.ink, 0.0, ui.available_width(), 1.6));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if widgets::small_ctl(ui, p, s, "Remove", true).clicked() {
-                            self.send(Cmd::Moderate { action: "kick", identity: identity.clone() });
+                    match self.kick_dialog(ui.ctx(), p, s, &identity, &name) {
+                        Some(true) => {
+                            log::info!("owner tools: removing someone from the room");
+                            self.send(Cmd::Moderate { action: "kick", identity });
                             self.kick_ask = None;
                         }
-                        ui.add_space(8.0);
-                        if widgets::small_ctl(ui, p, s, "Cancel", false).clicked() {
-                            self.kick_ask = None;
-                        }
-                    });
+                        Some(false) => self.kick_ask = None,
+                        None => {}
+                    }
                 } else {
                     self.kick_ask = None; // they left meanwhile
                 }
@@ -1851,6 +1888,9 @@ impl App {
 
     /// Bench screenshots: log in and join by itself, open a card, take a picture of the window, leave.
     fn test_aids(&mut self, ctx: &egui::Context, st: &State) {
+        if boxes::every() {
+            boxes::write();
+        }
         if let Some((user, password)) = self.hooks.auto_login.clone() {
             if !self.auto_logged && st.rooms_loaded {
                 self.auto_logged = true;

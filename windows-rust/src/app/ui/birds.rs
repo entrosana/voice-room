@@ -250,14 +250,16 @@ impl Birds {
         self.flock.push(bird);
     }
 
-    /// Draws the flock over everything else. Returns true while a bird is in the air.
-    pub fn draw(&mut self, ctx: &egui::Context, p: &Pal, now: f64) -> bool {
+    /// Draws the flock over everything else; while a dialog is open (`under`), under it and its dimming, as
+    /// birds on the page stay under the browser's own dialog. Returns true while a bird is in the air.
+    pub fn draw(&mut self, ctx: &egui::Context, p: &Pal, now: f64, under: bool) -> bool {
         self.flock.retain(|b| now < b.start + b.length);
         if self.flock.is_empty() {
             return false;
         }
         let shapes = self.shapes.get_or_insert_with(|| [picture(ctx, "bird-wing-far", WING_FAR), picture(ctx, "bird-wing", WING), picture(ctx, "bird-body", BODY)]);
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("flock")));
+        let order = if under { egui::Order::Middle } else { egui::Order::Foreground };
+        let painter = ctx.layer_painter(egui::LayerId::new(order, egui::Id::new("flock")));
         for b in &self.flock {
             if now < b.start {
                 continue; // it leaves a moment after the first

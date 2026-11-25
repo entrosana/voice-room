@@ -1695,6 +1695,7 @@ struct MicNeeds<'a> {
     st: &'a Shared,
     sound: &'a Arc<Sound>,
     stop: &'a Arc<AtomicBool>,
+    dtx: bool,
     red: bool,
     e2ee: bool,
 }
@@ -1728,7 +1729,7 @@ async fn start_mic(
         }
         LocalAudioTrack::create_audio_track("microphone", a.rtc_source())
     };
-    let options = engine::publish_options(needs.red, needs.e2ee, prefs.bitrate);
+    let options = engine::publish_options(needs.dtx, needs.red, needs.e2ee, prefs.bitrate);
     // lost packets: RED where the room has it; in an encrypted room on a server reached over UDP, Opus's own
     // second copy (engine.rs `loss_floor`); over TCP nothing is lost
     let floor = engine::loss_floor(needs.red, needs.e2ee);
@@ -2214,7 +2215,12 @@ async fn in_room(
             return fail(CONNECT_FAIL.to_string());
         }
     };
-    log::info!("joined \"{}\"{}", j.room_name, if j.e2ee { " (end-to-end encrypted)" } else { "" });
+    log::info!(
+        "joined \"{}\"{}, DTX {}",
+        j.room_name,
+        if j.e2ee { " (end-to-end encrypted)" } else { "" },
+        if j.dtx { "on" } else { "off" }
+    );
     // The chosen loudspeaker once more, now that the sound engine is up: connecting sets the engine's
     // playing up afresh, on the system's own loudspeaker (seen on the bench: the choice made before the
     // join was logged as taken, and the sound came out of the default one).
@@ -2246,7 +2252,7 @@ async fn in_room(
     keep(cfg, site, st, watch);
 
     let stop = Arc::new(AtomicBool::new(false));
-    let needs = MicNeeds { cfg, st, sound, stop: &stop, red: j.red, e2ee: j.e2ee };
+    let needs = MicNeeds { cfg, st, sound, stop: &stop, dtx: j.dtx, red: j.red, e2ee: j.e2ee };
     let mut mic_tries = 0;
     // None: no microphone is sent (none found, or it would not start)
     let mut track = match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {

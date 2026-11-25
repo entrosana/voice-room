@@ -678,7 +678,7 @@ async fn join(o: &Opts) -> Result<Value> {
         Mic::None => None,
     };
     if let Some(t) = &track {
-        let po = engine::publish_options(j.red, j.e2ee, o.bitrate);
+        let po = engine::publish_options(j.dtx, j.red, j.e2ee, o.bitrate);
         let floor = engine::loss_floor(j.red, j.e2ee);
         if floor > 0 {
             say!("lost packets: Opus carries a second copy of each packet in the next (told to expect at least {floor} % lost)");
@@ -757,15 +757,27 @@ async fn join(o: &Opts) -> Result<Value> {
     }
 
     // what went out, as WebRTC counts it
-    let (mut bytes, mut packets) = (0u64, 0u64);
+    let (mut bytes, mut packets, mut header_bytes) = (0u64, 0u64, 0u64);
+    // the codec the media server's answer settled on, with its fmtp line (usedtx=1 is DTX)
+    let mut codec = String::new();
     if let Some(t) = &track {
         if let Ok(stats) = t.get_stats().await {
+            let (mut codecs, mut used) = (HashMap::new(), Vec::new());
             for s in stats {
-                if let RtcStats::OutboundRtp(out) = s {
-                    bytes += out.sent.bytes_sent;
-                    packets += out.sent.packets_sent;
+                match s {
+                    RtcStats::OutboundRtp(out) => {
+                        bytes += out.sent.bytes_sent;
+                        packets += out.sent.packets_sent;
+                        header_bytes += out.outbound.header_bytes_sent;
+                        used.push(out.stream.codec_id);
+                    }
+                    RtcStats::Codec(c) => {
+                        codecs.insert(c.rtc.id, format!("{} {}", c.codec.mime_type, c.codec.sdp_fmtp_line));
+                    }
+                    _ => {}
                 }
             }
+            codec = used.iter().filter_map(|id| codecs.get(id).cloned()).collect::<Vec<_>>().join(", ");
         }
     }
     stop.store(true, Ordering::Relaxed);
@@ -804,9 +816,10 @@ async fn join(o: &Opts) -> Result<Value> {
         "identity": j.identity,
         "e2ee": j.e2ee,
         "red": j.red && !j.e2ee,
+        "dtx": j.dtx,
         "key_ms": derive_ms.map(|x| x as u64),
         "seconds": r1(started.elapsed().as_secs_f64()),
-        "sent": { "bytes": bytes, "packets": packets },
+        "sent": { "bytes": bytes, "packets": packets, "header_bytes": header_bytes, "codec": codec },
         // what the microphone's Opus encoder was last told to expect lost, in percent (null: left to WebRTC)
         "expected_loss": engine::expected_loss(),
         "heard": heard,

@@ -127,16 +127,17 @@ pub fn e2ee(key: String) -> E2eeOptions {
     E2eeOptions { encryption_type: EncryptionType::Gcm, key_provider: provider }
 }
 
-/// How the microphone is published: Opus with DTX at the given bitrate. RED (a backup copy of the
-/// previous packet) as join.php says, but never with encryption: the media server cannot read
-/// encrypted RED blocks; the page and the Android app leave it off there too.
+/// How the microphone is published: Opus at the given bitrate. DTX (no packets while silent) as join.php
+/// says (`Join::dtx`: on when the site does not say). RED (a backup copy of the previous packet) as join.php
+/// says, but never with encryption: the media server cannot read encrypted RED blocks; the page and the
+/// Android app leave it off there too.
 ///
 /// Where RED would be used but the room is encrypted, Opus protects itself instead (`loss_floor`):
 /// call that before publishing.
-pub fn publish_options(red_allowed: bool, encrypted: bool, bitrate: u64) -> TrackPublishOptions {
+pub fn publish_options(dtx: bool, red_allowed: bool, encrypted: bool, bitrate: u64) -> TrackPublishOptions {
     let mut po = TrackPublishOptions::default();
     po.source = TrackSource::Microphone;
-    po.dtx = true;
+    po.dtx = dtx;
     po.red = red_allowed && !encrypted;
     po.audio_encoding = Some(AudioEncoding { max_bitrate: bitrate });
     po
@@ -176,4 +177,21 @@ pub fn loss_floor(red_allowed: bool, encrypted: bool) -> i32 {
 pub fn expected_loss() -> Option<i32> {
     let p = unsafe { voiceroom_expected_loss() };
     (p >= 0).then_some(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn publish_options_take_dtx_and_red_as_told() {
+        let po = publish_options(false, true, false, 48_000);
+        assert!(!po.dtx, "the site said no DTX");
+        assert!(po.red);
+        assert_eq!(po.source, TrackSource::Microphone);
+        assert_eq!(po.audio_encoding.map(|a| a.max_bitrate), Some(48_000));
+        let po = publish_options(true, true, true, 32_000);
+        assert!(po.dtx);
+        assert!(!po.red, "never RED with encryption");
+    }
 }
