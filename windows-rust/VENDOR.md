@@ -19,12 +19,18 @@ What was added (search for "Voice Room" in the files):
 - `include/livekit/voiceroom_hooks.h`, `src/voiceroom_hooks.cpp` (new): plain C functions, at first three.
   `voiceroom_set_capture_hook`: called with the microphone's sound, 10 ms at a time, after WebRTC's echo
   cancellation, noise suppression and gain control and before encoding; the app may change it in place.
-  `voiceroom_set_render_hook`: called with what is about to be played (look only).
-  `voiceroom_set_playout_volume`: 0 to 10, applied to every remote audio track (`AudioSourceInterface::SetVolume`).
+  `voiceroom_set_render_hook`: called with what is about to be played (look only). Since 0.6.10
+  `voiceroom_set_playout_hook` instead: every channel of what is about to be played, and the app changes it
+  in place (the volume above 50 % and a limiter, `src/app/limiter.rs`). It is WebRTC's render
+  pre-processing, so the echo canceller takes what comes out as its reference, and WebRTC writes it back
+  into what plays.
+  `voiceroom_set_playout_volume`: applied to every remote audio track (`AudioSourceInterface::SetVolume`):
+  0 to 10 until 0.6.9, 0 to 1 since 0.6.10. Above 1 WebRTC multiplies each voice and saturates at full
+  scale before the mix (`AudioFrameOperations::ScaleWithSat`), which cut loud syllables flat.
 - `src/peer_connection_factory.cpp`: the audio processing is built with those two hooks
   (`SetCapturePostProcessing`, `SetRenderPreProcessing`).
 - `src/apm.cpp`: the stand-alone audio processing gets the capture hook too, so the filter can be tested
-  without a sound device.
+  without a sound device; since 0.6.10 the playout hook as well (`process_reverse_stream`).
 - `src/audio_track.cpp`: every audio track wrapper registers itself for the playout volume.
 - `build.rs`: the new .cpp file is compiled.
 - `src/adm_proxy.cpp` (since 0.5.0): the sound device's own echo canceller, gain control and noise filter are

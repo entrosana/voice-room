@@ -27,9 +27,11 @@ namespace livekit_ffi {
 
 AudioProcessingModule::AudioProcessingModule(
     const AudioProcessingConfig& config) {
-  // Voice Room: the same capture hook as in a call, so it can be tested without a sound device
+  // Voice Room: the same capture and playout hooks as in a call, so they can be tested without a sound
+  // device (process_stream and process_reverse_stream)
   apm_ = webrtc::BuiltinAudioProcessingBuilder()
              .SetCapturePostProcessing(voiceroom_capture_processing())
+             .SetRenderPreProcessing(voiceroom_playout_processing())
              .Build(webrtc::CreateEnvironment());
 
   apm_->ApplyConfig(config.ToWebrtcConfig());

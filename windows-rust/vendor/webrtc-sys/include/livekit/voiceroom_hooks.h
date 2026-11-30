@@ -4,8 +4,11 @@
 //  - capture hook: the microphone's sound after WebRTC's own echo cancellation, noise suppression and
 //    gain control, just before it is encoded and sent. The app may change it in place (the "Strong"
 //    noise filter) and may look at it (the ring around your own avatar).
-//  - render hook: what is about to be played, all voices mixed, with the volume applied. Look only.
-//  - playout volume: how loud everyone else is on this device, 0 to 10 (1 = as it arrives).
+//  - playout hook (since 0.6.10; until 0.6.9 a "render hook" that could only look): what is about to be
+//    played, all voices mixed, every channel. The app changes it in place: the volume above 50 % and a
+//    limiter. WebRTC's echo canceller takes what comes out as its reference, and that is what plays.
+//  - playout volume: how loud everyone else is on this device, 0 to 1 (1 = as it arrives). WebRTC's own
+//    volume for a voice saturates at full scale, so anything louder is the playout hook's job.
 //  - send bitrate: the most the microphone may be sent at, changed while it is being sent (what a web
 //    page does with RTCRtpSender.setParameters; LiveKit's Rust layer sets it only when publishing).
 //  - the microphone's processing as a browser has it: the gain control a browser uses (WebRTC's second
@@ -31,7 +34,11 @@ extern "C" {
 // samples: one channel, 10 ms, as float in the range of 16-bit numbers
 typedef void (*voiceroom_frame_hook)(float* samples, size_t frames, int sample_rate_hz);
 void voiceroom_set_capture_hook(voiceroom_frame_hook hook);
-void voiceroom_set_render_hook(voiceroom_frame_hook hook);
+// channels: num_channels pointers to frames samples each (10 ms), as float in the range of 16-bit numbers
+typedef void (*voiceroom_playout_hook)(float* const* channels, size_t num_channels, size_t frames,
+                                       int sample_rate_hz);
+void voiceroom_set_playout_hook(voiceroom_playout_hook hook);
+// 0 to 1 (more is taken as 1), for every remote audio track, now and from now on
 void voiceroom_set_playout_volume(double gain);
 // bits per second for every audio track being sent; returns how many senders took it (0: none is sent yet)
 int voiceroom_set_send_bitrate(int bits_per_second);
@@ -49,9 +56,10 @@ int voiceroom_capture_config(void);
 
 namespace livekit_ffi {
 
-// What WebRTC's audio processing calls: hands the first channel to the hook, if one is set.
+// What WebRTC's audio processing calls: the capture one hands the first channel to the capture hook,
+// the playout one (its render pre-processing) every channel to the playout hook, if one is set.
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_capture_processing();
-std::unique_ptr<webrtc::CustomProcessing> voiceroom_render_processing();
+std::unique_ptr<webrtc::CustomProcessing> voiceroom_playout_processing();
 
 // Builds WebRTC's audio processing with the two hooks in it and the browser's settings, and keeps hold
 // of it so that those settings can be changed and kept during a call.
