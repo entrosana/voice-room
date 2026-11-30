@@ -15,6 +15,11 @@
 //    one, which brings a quiet microphone up by itself; LiveKit's device track asks for the first one,
 //    which outside a browser adds a fixed 7 dB or so and no more), and WebRTC's own noise filter really
 //    on or off (LiveKit's switch for it only reaches a phone's built-in one).
+//  - expected loss: the least share of packets the Opus encoder is to expect lost. Above 0 it puts a
+//    second, smaller copy of each 20 ms into the packet after it, so one lost packet can be made up
+//    from the next. Left to itself, the encoder only does that when the media server tells it of loss
+//    on the way up; of loss on the way down to a listener it hears nothing. Meant for rooms where the
+//    other protection (RED) cannot be used: encrypted rooms on a media server reached over UDP.
 //
 // Plain C functions on purpose: the app declares them itself, nothing in LiveKit's Rust layer changes.
 #pragma once
@@ -25,6 +30,7 @@
 #include <string>
 
 #include "api/audio/audio_processing.h"
+#include "api/audio_codecs/audio_encoder_factory.h"
 #include "api/audio_options.h"
 #include "api/media_stream_interface.h"
 #include "api/peer_connection_interface.h"
@@ -52,6 +58,11 @@ int voiceroom_keep_capture_config(void);
 // bit 1 the other gain control (must be off), bit 2 the noise filter, bit 3 the echo canceller,
 // bit 4 the high-pass filter. -1: no sound engine yet.
 int voiceroom_capture_config(void);
+// The least loss the Opus encoder is to expect, in percent (0: as WebRTC has it; at most 20, more is
+// cut to that). For encoders made from now on: set it before the microphone is published.
+void voiceroom_set_min_expected_loss(int percent);
+// What the newest Opus encoder was last told to expect, in percent of packets. -1: none made yet.
+int voiceroom_expected_loss(void);
 }
 
 namespace livekit_ffi {
@@ -67,6 +78,11 @@ std::unique_ptr<webrtc::AudioProcessingBuilderInterface> voiceroom_apm_builder()
 // What a microphone track asks of WebRTC's voice engine: its echo canceller, its noise filter as chosen,
 // and not its gain control (the browser's one is switched on in the audio processing itself).
 webrtc::AudioOptions voiceroom_audio_options();
+
+// WebRTC's own audio encoders, with the Opus one never expecting less loss than
+// voiceroom_set_min_expected_loss says.
+webrtc::scoped_refptr<webrtc::AudioEncoderFactory> voiceroom_audio_encoder_factory(
+    webrtc::scoped_refptr<webrtc::AudioEncoderFactory> builtin);
 
 // Every audio track wrapper tells these when it comes and goes; remote ones get the playout volume.
 void voiceroom_track_added(webrtc::AudioTrackInterface* track, webrtc::Thread* signaling_thread);

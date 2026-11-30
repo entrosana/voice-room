@@ -1,7 +1,10 @@
 #!/bin/bash
 # Copy the current site + data code into the bench (copies, not symlinks: lib.php finds its data by __DIR__).
 set -euo pipefail
-B=$(cd "$(dirname "$0")" && pwd); V=$(cd "$B/../../.." && pwd)   # the repository: site/ and data/
+B=$(cd "$(dirname "$0")" && pwd)
+# the repository whose site/ and data/ the bench serves: this one, or SITE_REPO (this branch's own site/ is
+# native-rust's; a checkout of main, or of work on the page, is given that way)
+V=${SITE_REPO:-$(cd "$B/../../.." && pwd)}
 mkdir -p "$B/www/download" "$B/voice-data/state"
 cp "$V"/site/*.php "$V"/site/*.js "$V"/site/*.css "$V"/site/favicon.svg "$V"/site/inconsolata-latin.woff2 "$V"/site/manifest.webmanifest "$V"/site/icon-192.png "$B/www/"
 # the LiveKit browser SDK the site uses (voice-room: SDK_VER 2.22.2): e14 has it; elsewhere it is fetched once

@@ -4,6 +4,9 @@
 //! notification opens the window. The icon has a small window of its own, never shown, on a thread of
 //! its own: it gets the icon's clicks whatever the app's window is doing.
 //!
+//! The icon's thread also has the microphone's keys that work in every window (mic_keys.rs): chosen in
+//! the icon's menu, Windows' to hand over only while you are in a room.
+//!
 //! Only Windows has it. Elsewhere (the Linux build, for bench pictures) there is no icon: closing the
 //! window ends the app, and a notification is a line in the log.
 use std::sync::{
@@ -175,7 +178,7 @@ mod os {
         ptr::{null, null_mut},
         sync::{
             atomic::{AtomicIsize, AtomicU32, Ordering},
-            Arc, OnceLock,
+            Arc, Mutex, OnceLock,
         },
         time::{Duration, Instant},
     };
@@ -191,22 +194,27 @@ mod os {
             Threading::CreateMutexW,
         },
         UI::{
+            Input::KeyboardAndMouse::{GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT},
             Shell::{
                 Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_NOSOUND, NIIF_USER, NIM_ADD, NIM_DELETE,
                 NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW,
             },
             WindowsAndMessaging::{
                 AllowSetForegroundWindow, AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, FindWindowW,
-                GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, LoadImageW, PostMessageW, RegisterClassExW,
-                RegisterWindowMessageW, SetForegroundWindow, ShowWindow, ShowWindowAsync, TrackPopupMenu, TranslateMessage, IMAGE_ICON, MF_CHECKED,
-                MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN,
-                TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW, WS_POPUP,
+                GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowThreadProcessId, IsIconic, KillTimer, LoadImageW, PostMessageW, RegisterClassExW,
+                RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow, ShowWindowAsync, TrackPopupMenu, TranslateMessage, HMENU, IMAGE_ICON,
+                MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE,
+                SW_SHOW, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_APP, WM_CONTEXTMENU, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP,
+                WM_TIMER, WNDCLASSEXW, WS_POPUP,
             },
         },
     };
 
     use super::{Inner, Job};
-    use crate::session::{Cmd, Phase};
+    use crate::{
+        mic_keys::{Hold, SysKey, SysKeys, FLIP, TALK},
+        session::{Cmd, Phase},
+    };
 
     /// The icon's clicks; work handed over from other threads; another start of the app asking this one to show itself.
     const WM_TRAY: u32 = WM_APP + 1;
@@ -220,6 +228,27 @@ mod os {
     static REBORN: AtomicU32 = AtomicU32::new(0);
     static SMALL: AtomicIsize = AtomicIsize::new(0);
     static LARGE: AtomicIsize = AtomicIsize::new(0);
+
+    // ---- the microphone's keys in every window (mic_keys.rs)
+    /// The numbers Windows knows the two keys by, and the icon's two clocks: one looks whether the keys
+    /// are to be registered or given back (the room was joined or left, the menu's choice changed), one
+    /// runs while the talk key is down and looks for its release (Windows only tells of the press).
+    const HOT_FLIP: i32 = 1;
+    const HOT_TALK: i32 = 2;
+    const T_KEYS: usize = 1;
+    const T_HELD: usize = 2;
+    /// The menu's numbers for the keys: "No key", then the list's keys in their order.
+    const M_FLIP: usize = 20;
+    const M_TALK: usize = 30;
+
+    /// What Windows has registered for this app right now, the keys it refused (another program has
+    /// them; asked again only after a new choice or the next join), and whether the talk key is down.
+    struct Hot {
+        have: SysKeys,
+        refused: SysKeys,
+        held: bool,
+    }
+    static HOT: Mutex<Hot> = Mutex::new(Hot { have: SysKeys { flip: None, talk: None }, refused: SysKeys { flip: None, talk: None }, held: false });
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -273,6 +302,7 @@ mod os {
         }
         inner.icon.store(hwnd as isize, Ordering::Relaxed);
         add(&inner);
+        SetTimer(hwnd, T_KEYS, 400, None);
         let _ = ready.send(());
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
@@ -319,12 +349,121 @@ mod os {
                 show(inner);
                 0
             }
+            WM_HOTKEY => {
+                match wp as i32 {
+                    HOT_FLIP => send(inner, Cmd::MuteFlip),
+                    HOT_TALK => {
+                        // the press; its release is the clock's to find (T_HELD)
+                        let first = HOT.lock().map(|mut h| !std::mem::replace(&mut h.held, true)).unwrap_or(false);
+                        if first {
+                            send(inner, Cmd::Talk(Hold::System, true));
+                            SetTimer(hwnd, T_HELD, 25, None);
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
+            WM_TIMER => {
+                match wp {
+                    T_KEYS => sync_keys(inner, hwnd),
+                    T_HELD => {
+                        let key = HOT.lock().ok().and_then(|h| h.have.talk.filter(|_| h.held));
+                        // the highest bit says "down right now"
+                        if !key.is_some_and(|k| GetAsyncKeyState(k.vk as i32) < 0) {
+                            talk_up(inner, hwnd);
+                        }
+                    }
+                    _ => {}
+                }
+                0
+            }
             m if reborn != 0 && m == reborn => {
                 add(inner);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wp, lp),
         }
+    }
+
+    fn send(inner: &Inner, cmd: Cmd) {
+        if let Some(l) = inner.link.get() {
+            let _ = l.tx.send(cmd);
+        }
+    }
+
+    /// The talk key is up (or no longer this app's): the hold ends.
+    unsafe fn talk_up(inner: &Inner, hwnd: HWND) {
+        KillTimer(hwnd, T_HELD);
+        if HOT.lock().map(|mut h| std::mem::take(&mut h.held)).unwrap_or(false) {
+            send(inner, Cmd::Talk(Hold::System, false));
+        }
+    }
+
+    /// Registers the chosen keys with Windows while you are in a room and gives them back when you
+    /// leave: a registered key reaches no other program. A key Windows refuses (another program has it)
+    /// is said once, in a notification.
+    unsafe fn sync_keys(inner: &Inner, hwnd: HWND) {
+        let Some(l) = inner.link.get() else { return };
+        let Ok((chosen, in_room)) = l.state.lock().map(|s| (s.sys_keys, matches!(s.phase, Phase::Connected | Phase::Reconnecting))) else { return };
+        let want = if in_room { chosen } else { SysKeys::default() };
+        let mut refused: Option<&'static SysKey> = None;
+        let mut let_go = false;
+        {
+            let Ok(mut hot) = HOT.lock() else { return };
+            let hot = &mut *hot;
+            for (id, have, was_refused, want) in [(HOT_FLIP, &mut hot.have.flip, &mut hot.refused.flip, want.flip), (HOT_TALK, &mut hot.have.talk, &mut hot.refused.talk, want.talk)] {
+                if *was_refused != want {
+                    *was_refused = None; // another choice, or out of the room: ask again next time
+                }
+                if *have == want || (want.is_some() && *was_refused == want) {
+                    continue;
+                }
+                if have.take().is_some() {
+                    UnregisterHotKey(hwnd, id);
+                    let_go |= id == HOT_TALK;
+                }
+                let Some(key) = want else { continue };
+                if RegisterHotKey(hwnd, id, key.mods | MOD_NOREPEAT, key.vk) != 0 {
+                    *have = Some(key);
+                } else {
+                    *was_refused = Some(key);
+                    refused = Some(key);
+                }
+                log::info!("the key {} for every window: {}", key.label, if have.is_some() { "Windows registered it" } else { "Windows refused it" });
+            }
+        }
+        if let_go {
+            talk_up(inner, hwnd); // the talk key was taken back while it was down
+        }
+        if let Some(key) = refused {
+            balloon(inner, &format!("Voice Room did not get the key {}", key.label), "Another program is using it. Choose another key in this icon's menu.", NIIF_NOSOUND);
+        }
+    }
+
+    /// The menu's part for the keys: under "Mute and unmute" and "Hold to talk", "No key" and each
+    /// list's keys, the chosen one ticked.
+    unsafe fn keys_menu(chosen: SysKeys) -> HMENU {
+        let sub = CreatePopupMenu();
+        if sub.is_null() {
+            return sub;
+        }
+        let item = |id: usize, text: &str, flags: u32| {
+            AppendMenuW(sub, MF_STRING | flags, id, wide(text).as_ptr());
+        };
+        let tick = |on: bool| if on { MF_CHECKED } else { 0 };
+        item(0, "Mute and unmute", MF_GRAYED);
+        item(M_FLIP, "No key", tick(chosen.flip.is_none()));
+        for (i, k) in FLIP.iter().enumerate() {
+            item(M_FLIP + 1 + i, k.label, tick(chosen.flip == Some(k)));
+        }
+        AppendMenuW(sub, MF_SEPARATOR, 0, null());
+        item(0, "Hold to talk", MF_GRAYED);
+        item(M_TALK, "No key", tick(chosen.talk.is_none()));
+        for (i, k) in TALK.iter().enumerate() {
+            item(M_TALK + 1 + i, k.label, tick(chosen.talk == Some(k)));
+        }
+        sub
     }
 
     unsafe fn data(inner: &Inner) -> NOTIFYICONDATAW {
@@ -419,6 +558,13 @@ mod os {
         let label = if ready { "Notify me when someone joins".to_string() } else { "Notify me when someone joins (join the room once first)".to_string() };
         item(2, &label, if notify { MF_CHECKED } else { 0 });
         item(3, "Start with Windows", if autostart() { MF_CHECKED } else { 0 });
+        // the microphone's keys that work whatever window is in front (in the app's own window, M and the
+        // space bar always do)
+        let chosen = inner.link.get().and_then(|l| l.state.lock().ok().map(|s| s.sys_keys)).unwrap_or_default();
+        let keys = keys_menu(chosen);
+        if !keys.is_null() {
+            AppendMenuW(m, MF_POPUP, keys as usize, wide("Microphone keys in every window").as_ptr());
+        }
         item(7, "Show a test notification", 0);
         // the update (0.6.6): only outside a room
         let (idle, offer) = inner
@@ -451,6 +597,18 @@ mod os {
             }
             3 => set_autostart(!autostart()),
             4 => quit(inner),
+            // a key for every window, or "No key": the room's thread keeps the choice (account.json), and
+            // the icon's clock registers it with Windows once you are in a room
+            c if (M_FLIP..=M_FLIP + FLIP.len()).contains(&(c as usize)) => {
+                let flip = (c as usize).checked_sub(M_FLIP + 1).and_then(|i| FLIP.get(i));
+                log::info!("icon menu: the key to mute and unmute in every window: {}", flip.map(|k| k.label).unwrap_or("none"));
+                send(inner, Cmd::SysKeys(SysKeys { flip, ..chosen }));
+            }
+            c if (M_TALK..=M_TALK + TALK.len()).contains(&(c as usize)) => {
+                let talk = (c as usize).checked_sub(M_TALK + 1).and_then(|i| TALK.get(i));
+                log::info!("icon menu: the key to hold for talking in every window: {}", talk.map(|k| k.label).unwrap_or("none"));
+                send(inner, Cmd::SysKeys(SysKeys { talk, ..chosen }));
+            }
             8 | 9 => {
                 if let Some(l) = inner.link.get() {
                     let _ = l.tx.send(if cmd == 8 { Cmd::Update } else { Cmd::UpdateCheck });

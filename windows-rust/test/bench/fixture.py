@@ -6,7 +6,8 @@ B = os.path.dirname(os.path.abspath(__file__)); port = sys.argv[1] if len(sys.ar
 SITE = 'http://localhost:' + port; V = os.path.join(B, 'voice-data')
 # empty every room on the bench LiveKit first: test clients from an earlier run may still be listed
 subprocess.run(['php', '-r', 'require "lib.php"; $c = voice_cfg(); foreach (array_keys(rooms_now($c, true, false) ?? []) as $lk) { twirp($c, "DeleteRoom", ["room" => (string)$lk]); }'], cwd=V, check=False)
-for f in ['rooms.json', 'people.json', 'subs.json', 'state/ratelimit.json', 'state/joins.log', 'state/feed.json', 'state/rooms-now.json', 'state/private-muted.json']:
+for f in ['rooms.json', 'people.json', 'subs.json', 'contacts.json', 'state/ratelimit.json', 'state/joins.log', 'state/feed.json', 'state/rooms-now.json',
+          'state/private-muted.json', 'state/calls.json', 'state/ring.json']:
     try: os.remove(os.path.join(V, f))
     except FileNotFoundError: pass
 subprocess.run(['php', '-r', 'echo password_hash("mainpass", PASSWORD_BCRYPT), "\\n";'], stdout=open(os.path.join(V, 'password.hash'), 'w'), check=True)

@@ -88,7 +88,24 @@ What was added (search for "Voice Room" in the files):
   failing, means the old way (state for the app's log: `voiceroom_raw_mic_state`/`_detail`). On other
   systems it never opens.
 
-To move to a newer `webrtc-sys`: copy the new crate here and make the same nine changes
+- A floor under the loss the Opus encoder expects (since 0.7.0): `voiceroom_set_min_expected_loss` and
+  `voiceroom_expected_loss` in the hooks' two files, and one line in `src/peer_connection_factory.cpp`
+  (WebRTC's own audio encoder factory is wrapped: `voiceroom_audio_encoder_factory`).
+  Opus can put a second, smaller copy of each 20 ms into the packet after it, so a single lost packet can be
+  made up from the next (its in-band FEC; "useinbandfec=1" is negotiated anyway). WebRTC's encoder adds it
+  only while it is told of loss, and it is told only what the media server reports about the way *up* to it.
+  Loss on the way down to a listener never reaches the talker's encoder. In a room that is not encrypted, RED
+  covers that; in an encrypted one RED cannot be used. So the wrapped factory hands out, for Opus and only
+  while a floor above 0 is set, an encoder that passes everything on to WebRTC's own and answers every
+  report about loss with "at least the floor". The first thing the inner encoder hears is the floor itself,
+  so it protects from its first packet (its average starts at the first value it is given). With the floor
+  at 0, WebRTC's own encoder is handed out as it is. The app sets 10 % in an encrypted room on a media
+  server reached over UDP and 0 everywhere else (`src/engine.rs` `loss_floor`).
+  Measured on the bench (`test/lossrun.js`, a browser listening, the firewall dropping 10 % of the packets on
+  their way to it): 9.9 % of the sound made up before, 2.2 % after, at the same bitrate; RED in a plain
+  room: 0.9 % (`RESULT.md`, "0.7.0").
+
+To move to a newer `webrtc-sys`: copy the new crate here and make the same ten changes
 (`diff -ru <registry copy> vendor/webrtc-sys` shows them).
 
 ## vendor/epaint: egui's painter, with how it sets letters changed (since 0.5.0)

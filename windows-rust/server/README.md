@@ -1,13 +1,19 @@
 # server/: what the native app needs on the site
 
-Two changes. Each is kept as a script that puts it into a copy of the site; a second run changes nothing.
+Three changes. The first two are kept as scripts that put them into a copy of the site (a second run changes
+nothing); the third is a branch of its own on top of `main`.
 `site/` itself is shared with other work and is what gets deployed, so a change goes into it only when the
 owner has said to deploy it.
 
 | | Script | What | State |
 |---|---|---|---|
 | 1 | `owner-app-data.py` | the owner dashboard as data, for the app's own dashboard | live since 2026-11-23 |
-| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | **not live**: prepared 2026-11-23, tested on the bench only |
+| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | live since 2026-11-23, 18:10, published from e14 (`../HANDOFF.md`); since 0.6.6 `publish.sh` signs the version file (e14's updater) |
+| 3 | the branch `web-speaker-keys` (pull request 4 against `main`) | the page's loudspeaker list and its keys M and space bar | **not live**: written 2026-11-24, tested on the bench only |
+
+Since 2026-11-24, about 20:30, the site runs on a rented machine at Infomaniak (`ssh voicehost` on e14) and no
+longer on Metanet. What is written below about 2026-11-23 names the host of that day (`metanet`); the commands
+are a record of what was done, not ones to run again as they stand.
 
 ## 1. The owner dashboard as data (`owner-app-data.py`)
 
@@ -67,11 +73,12 @@ beside it». The page's line then reads:
 
 `../publish.sh` is the other half, the twin of `windows/publish.sh`: it uploads `dist/VoiceRoomNative.exe`, then
 writes `download/windows-native.json` from that very file (`{"version", "exe", "sha256", "size"}`, the fields
-the WebView2 app's `windows.json` has, so the updater planned in `../../UPDATES.md` can read it), and compares
-what the site hands out with what it uploaded. It builds nothing, and it refuses an EXE whose version details
+the WebView2 app's `windows.json` has, and since 0.6.6 `"sig"`, the signature the app's updater asks for: "The
+update key" below), and compares what the site hands out with what it uploaded. It builds nothing, and it refuses an EXE whose version details
 are not `Cargo.toml`'s version. `./publish.sh --dry` only prints what it would publish.
 
-**State: not live. Nothing of this is deployed, and there is no EXE yet** (e14 builds it: `../HANDOFF.md`).
+**State: live since 2026-11-23, 18:10** (the session on e14 applied the script to the live tree and published
+0.5.0 on the owner's «pub now»; `../HANDOFF.md`). What follows is how it was tested before that.
 
 Tested, in the cloud session, against copies of `main`'s files (f842140):
 
@@ -115,8 +122,20 @@ Tested, in the cloud session, against copies of `main`'s files (f842140):
    `https://voice.entrosana.com/download/VoiceRoomNative.exe` and `…/download/windows-native.json` answers 200
    with `Cache-Control: no-cache`; `…/download/voiceroom-cli.exe` answers 404.
 
-**To take the link off again:** remove `download/windows-native.json` on the server. The link is gone with the
-next page load; the EXE can stay or go.
+**To take the link off again:** remove `download/windows-native.json` on the server (apps that look for
+updates then find none and stay as they are).
+
+### The update key (since 0.6.6, e14's)
+
+Since 0.6.6 the app updates itself, with e14's own updater (`../src/app/update.rs`; `../HANDOFF.md`, the
+entry "0.6.6"): it takes a version only if `download/windows-native.json` carries a signature (`"sig"`) that
+holds for the key built into the app, and `publish.sh` makes that signature with the key's private half from
+the vault. The site alone can then not make an app run something. With the key lost, no installed app can be
+updated any more: it belongs in the vault's backup.
+
+(This section described another updater for a day: the cloud session had built one as well, with the key's
+public half in a file `update-key.pub` and no key made. It was taken out on 2026-11-25 when 0.6.6 came with
+e14's own; `../HANDOFF.md`, top.)
 
 ### What the owner should know before he says yes
 
@@ -124,8 +143,8 @@ next page load; the EXE can stay or go.
   line with its own "Voice Room for Windows 2.5.1 · Check for updates" (`windows/main.go`, the script it puts
   into the page). They see the link in a browser. Telling them inside the app takes a new version of that
   app. The Android app does not show that line at all.
-- **The native app has no updater yet** (`../../UPDATES.md`): until it has one, a newer version is fetched from
-  the page again and put in the old one's place.
+- **The native app updates itself since 0.6.6** (`../../UPDATES.md`, and "The update key" above). Versions
+  before that are replaced by hand: fetched from the page again and put in the old one's place.
 - **Not code-signed**, like the current app: SmartScreen asks at the first start (More info, Run anyway); a PC
   with Smart App Control switched on does not start it at all.
 - **Side by side:** the two apps have names of their own for the EXE, the folder under `%LOCALAPPDATA%`
@@ -184,3 +203,26 @@ On the log: the app's own lines were searched for passwords, tokens, cookies and
 (2026-11-23): none is written. LiveKit's library sends the join token as a header, not in the address, and no
 warning of its that was found prints it. The sound engine's errors and LiveKit's warnings go into the log as
 they come.
+
+## 3. The page's loudspeaker list and keys (the branch `web-speaker-keys`)
+
+What 0.7.0 has, the page gets too (the owner, 2026-11-24: «Do loudspeaker choice … keyboard shortcuts push to
+talk»): "Your loudspeaker" in Options under the microphone, and in the room M to mute and unmute and the
+space bar to talk while held: `site/index.php`, `site/app.js`, `bench/keysout.js` (39 checks;
+`bench/optstest.js` passes unchanged), `README.md`, with `main` up to 161ee08 (contacts and calls) merged in,
+and the Android app's keys beside them (`../HANDOFF.md`, top, point 4). They are the branch
+`web-speaker-keys` on GitHub, pushed on the owner's word (2026-11-24), with the draft pull request
+https://github.com/entrosana/voice-room/pull/4 against `main`. (Until that word they were kept in this
+folder as a patch; that file is gone again, the branch is the one place.)
+
+**State: not live, not deployed, and tested in Chromium on the bench only.** Not tested: Firefox and Safari
+(the list hides itself where a browser does not name its loudspeakers; the space bar on a clicked button is
+taken back by giving the keyboard to the page, which does not depend on how a browser presses buttons), a
+phone (no keyboard; the list follows the same rule), a real second loudspeaker (the bench's are Chromium's
+made-up ones: what is checked is each voice's `sinkId`, not sound).
+
+Going live is `site/index.php` and `site/app.js` by the single-file deploy, on the owner's word, from the tree
+whose files are the live ones. `index.php` is changed in two places only (the loudspeaker row after the
+microphone row; the Mute button's `title` and `aria-keyshortcuts`): if the live file has moved on from
+`main`, carry those two over by hand.
+

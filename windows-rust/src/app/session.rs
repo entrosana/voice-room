@@ -26,7 +26,7 @@ use livekit::{
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
-use crate::{api, audio, engine, keys, levels, sound, tray::Tray, watch};
+use crate::{api, audio, engine, keys, levels, mic_keys, sound, tray::Tray, watch};
 
 // the page's own texts (site/app.js, object T)
 const CHECKING: &str = "Checking…";
@@ -44,6 +44,7 @@ const MIC_NOT_FOUND: &str = "No microphone found. Plug one in (or switch it on i
 const MIC_FAILED: &str = "The microphone could not start. Click Enable microphone to try again.";
 const MIC_BACK: &str = "That microphone didn't work, so you're still on the one before.";
 const MIC_LOST: &str = "That microphone didn't work. Choose another one.";
+const OUT_BACK: &str = "That loudspeaker didn't work, so you're still on the one before.";
 const LEFT: &str = "You left the room.";
 const REMOVED: &str = "You were removed from the room.";
 const LOST: &str = "Connection lost.";
@@ -149,6 +150,10 @@ pub struct State {
     /// Microphones as (id, name), and the chosen one's id (None = the system's default).
     pub mics: Vec<(String, String)>,
     pub mic: Option<String>,
+    /// Loudspeakers the same way: (id, name), and the chosen one's id (None = the system's own). The list
+    /// is filled while in a room.
+    pub outs: Vec<(String, String)>,
+    pub out: Option<String>,
     /// The red line in the room: whose audio can't be decrypted, microphone trouble.
     pub room_msg: String,
     /// The same line in its quiet colour: what the site answered to a mute or a removal, a copied link.
@@ -185,6 +190,8 @@ pub struct State {
     /// A room link was opened (pasted, or given at start): the room it means, for the window to choose.
     /// The number counts up with each, so the window takes each one once.
     pub link_pick: (u64, String),
+    /// The microphone's keys for every window, as chosen in the icon's menu (mic_keys.rs).
+    pub sys_keys: mic_keys::SysKeys,
     /// "Calls ring on this computer" (CALLS.md): on unless switched off, kept in account.json.
     pub calls: bool,
     /// The address book as the site last sent it, whether it was read since the login, and whether a
@@ -266,8 +273,16 @@ pub enum Cmd {
     KeepRoom(String),
     Join { room: api::RoomInfo, name: String, password: String },
     Leave,
-    Mute(bool),
+    /// The Mute button, the M key, the system-wide key for it: the microphone the other way round.
+    MuteFlip,
+    /// A key that talks while it is held went down (true) or up (mic_keys.rs).
+    Talk(mic_keys::Hold, bool),
+    /// The system-wide keys were chosen in the icon's menu.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    SysKeys(mic_keys::SysKeys),
     Mic(Option<String>),
+    /// Another loudspeaker (None: the system's own).
+    Out(Option<String>),
     /// "Enable microphone": in a room without a microphone, look for one again.
     MicRetry,
     NoiseSuppression(Ns),
@@ -330,10 +345,13 @@ pub struct Config {
     pub test_tone: bool,
     /// Pictures of the microphone list on a machine without microphones: made-up names (with the test tone only).
     pub fake_mics: Vec<String>,
+    /// The same for the loudspeaker list.
+    pub fake_outs: Vec<String>,
     /// Bench tests (with the test tone only): the first so many tries find no microphone, as on a computer
     /// where one is plugged in after joining.
     pub test_no_mic: u32,
     pub mic: Option<String>,
+    pub out: Option<String>,
     pub noise_suppression: Ns,
     pub volume: u32,
     pub bitrate: u64,
@@ -347,12 +365,14 @@ pub struct Config {
 }
 
 /// What outlasts the app besides the window's own settings: the login (when "Remember me" is ticked)
-/// with the owner's cookie, the proof of the last join, the notification switch. Never a password.
+/// with the owner's cookie, the proof of the last join, the notification switch, the system-wide keys.
+/// Never a password.
 struct Kept {
     login: Option<Login>,
     owner_cookie: Option<String>,
     grant: String,
     notify: bool,
+    sys_keys: mic_keys::SysKeys,
     calls: bool,
 }
 
@@ -364,6 +384,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
         owner_cookie: v.get("owner_cookie").and_then(Value::as_str).map(str::to_string).filter(|c| !c.is_empty()),
         grant: text(&v, "grant"),
         notify: v.get("notify").and_then(Value::as_bool).unwrap_or(true), // on from the start, as the current app
+        sys_keys: mic_keys::SysKeys::from_ids(&text(&v, "key_flip"), &text(&v, "key_talk")),
         calls: v.get("calls").and_then(Value::as_bool).unwrap_or(true),
         login,
     }
@@ -372,7 +393,7 @@ fn kept(dir: &Option<PathBuf>) -> Kept {
 /// Writes account.json when something in it changed. From the room's thread only.
 fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
     let Some(dir) = &cfg.data_dir else { return };
-    let (login, remember, calls) = st.lock().map(|s| (s.login.clone(), s.remember, s.calls)).unwrap_or((None, false, true));
+    let (login, remember, keys, calls) = st.lock().map(|s| (s.login.clone(), s.remember, s.sys_keys, s.calls)).unwrap_or((None, false, mic_keys::SysKeys::default(), true));
     let (notify, grant) = watch.lock().map(|w| (w.notify, w.grant.clone())).unwrap_or((true, String::new()));
     let login = login.filter(|_| remember);
     let cookie = login.as_ref().filter(|l| l.owner).and_then(|_| site.owner_cookie());
@@ -381,6 +402,8 @@ fn keep(cfg: &Config, site: &api::Site, st: &Shared, watch: &watch::Shared) {
         "owner_cookie": cookie,
         "grant": grant,
         "notify": notify,
+        "key_flip": keys.flip_id(),
+        "key_talk": keys.talk_id(),
         "calls": calls,
     });
     let text = serde_json::to_string_pretty(&v).unwrap_or_default();
@@ -436,9 +459,11 @@ pub fn spawn(cfg: Config, ctx: egui::Context) -> Handle {
     let kept = kept(&cfg.data_dir);
     let state: Shared = Arc::new(Mutex::new(State {
         mic: cfg.mic.clone(),
+        out: cfg.out.clone(),
         remember: kept.login.is_some(),
         login: kept.login,
         notify: kept.notify,
+        sys_keys: kept.sys_keys,
         calls: kept.calls,
         joined_once: !kept.grant.is_empty(),
         ..Default::default()
@@ -637,14 +662,16 @@ async fn run(cfg: Config, owner_cookie: Option<String>, mut rx: UnboundedReceive
                     }
                 }
                 Some(Cmd::Notify(on)) => set_notify(&st, &watch, on),
+                Some(Cmd::SysKeys(k)) => set(&st, |s| s.sys_keys = k),
                 Some(Cmd::Mic(id)) => set(&st, |s| s.mic = id),
+                Some(Cmd::Out(id)) => set(&st, |s| s.out = id),
                 Some(Cmd::NoiseSuppression(ns)) => prefs.noise_suppression = ns,
                 Some(Cmd::Volume(v)) => {
                     prefs.volume = v;
                     audio::set_volume(v);
                 }
                 Some(Cmd::Bitrate(b)) => prefs.bitrate = b,
-                Some(Cmd::Leave) | Some(Cmd::Mute(_)) | Some(Cmd::MicRetry) | Some(Cmd::RoomNote(_)) | Some(Cmd::Moderate { .. }) => {}
+                Some(Cmd::Leave) | Some(Cmd::MuteFlip) | Some(Cmd::Talk(..)) | Some(Cmd::MicRetry) | Some(Cmd::RoomNote(_)) | Some(Cmd::Moderate { .. }) => {}
                 Some(Cmd::ClearCardMsg) => card(&st, "", false),
                 Some(Cmd::ClearJoinMsg) => set(&st, |s| s.join_msg.clear()),
                 Some(Cmd::JoinNote(text)) => set(&st, |s| {
@@ -1651,6 +1678,58 @@ fn choose_mic(audio: &PlatformAudio, st: &Shared) -> bool {
     true
 }
 
+/// The loudspeakers as they are now, for the list in Options. One that was chosen and is gone (unplugged)
+/// hands over to the system's own, as on the page.
+fn relist_outs(audio: &PlatformAudio, st: &Shared) {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    let outs: Vec<(String, String)> = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect();
+    let (changed, gone) = st.lock().map(|s| (s.outs != outs, s.out.as_ref().is_some_and(|id| !outs.iter().any(|o| &o.0 == id)))).unwrap_or((false, false));
+    if changed {
+        log::info!("loudspeakers now: {}", outs.iter().map(|o| o.1.as_str()).collect::<Vec<_>>().join(" | "));
+        set(st, |s| s.outs = outs);
+    }
+    if gone {
+        match devices.iter().find(|d| d.index == 0).map(|d| audio.switch_playout_device(&d.id)) {
+            Some(Ok(())) => log::info!("the chosen loudspeaker is gone: the system's own takes over"),
+            other => log::warn!("the chosen loudspeaker is gone, and the system's own did not take over: {other:?}"),
+        }
+        set(st, |s| s.out = None);
+    }
+}
+
+/// The loudspeaker a room plays through: the chosen one if it is there, else the system's own. Before
+/// anything is played.
+fn choose_out(audio: &PlatformAudio, st: &Shared) {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    log::info!("loudspeakers: {}", devices.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(" | "));
+    set(st, |s| s.outs = devices.iter().map(|d| (d.id.as_str().to_string(), d.name.clone())).collect());
+    let chosen = st.lock().ok().and_then(|s| s.out.clone());
+    if let Some(id) = chosen {
+        match devices.iter().find(|d| d.id.as_str() == id) {
+            Some(d) => match audio.set_playout_device(&d.id) {
+                Ok(()) => log::info!("playing through the chosen loudspeaker, {}", d.name),
+                Err(e) => log::warn!("loudspeaker {}: {e:?}", d.name),
+            },
+            None => set(st, |s| s.out = None), // it is gone: the system's own
+        }
+    }
+}
+
+/// Another loudspeaker while the others are being played. When the new one does not work, the one
+/// before is taken again, and the page's sentence says so.
+fn switch_out(audio: &PlatformAudio, to: Option<&str>, before: Option<&str>) -> Result<(), &'static str> {
+    let devices: Vec<_> = audio.playout_devices().collect();
+    let find = |id: Option<&str>| devices.iter().find(|d| Some(d.id.as_str()) == id || (id.is_none() && d.index == 0));
+    match find(to).map(|d| audio.switch_playout_device(&d.id)) {
+        Some(Ok(())) => return Ok(()),
+        other => log::warn!("loudspeaker switch: {other:?}"),
+    }
+    if let Some(Err(e)) = find(before).map(|d| audio.switch_playout_device(&d.id)) {
+        log::warn!("and back to the one before: {e:?}");
+    }
+    Err(OUT_BACK)
+}
+
 /// Another microphone while it is being sent. The engine closes the old one before it opens the new one,
 /// so when the new one does not work the old one is opened again, as the page does: its two sentences
 /// say which of the two you are left with.
@@ -1709,6 +1788,17 @@ async fn start_mic(
         LocalAudioTrack::create_audio_track("microphone", a.rtc_source())
     };
     let options = engine::publish_options(needs.dtx, needs.red, needs.e2ee, prefs.bitrate);
+    // lost packets: RED where the room has it; in an encrypted room on a server reached over UDP, Opus's own
+    // second copy (engine.rs `loss_floor`); over TCP nothing is lost
+    let floor = engine::loss_floor(needs.red, needs.e2ee);
+    log::info!(
+        "lost packets: {}",
+        match (options.red, floor) {
+            (true, 0) => "covered by RED (a copy of each packet in the next)".to_string(),
+            (_, 0) => "nothing added (the media server is reached over TCP, or the site does not ask for it)".to_string(),
+            (_, n) => format!("Opus carries a second copy of each packet in the next (told to expect at least {n} % lost)"),
+        }
+    );
     if let Err(e) = room.local_participant().publish_track(LocalTrack::Audio(track.clone()), options).await {
         log::warn!("publish: {e}");
         return Err(MIC_FAILED);
@@ -2125,6 +2215,12 @@ async fn in_room(
     // The sound devices come before the join. Without a microphone the room is joined all the same, as on
     // the page: you hear the others, and "Enable microphone" looks for one again.
     let mut audio = if cfg.test_tone { None } else { open_audio(prefs) };
+    if let Some(a) = &audio {
+        choose_out(a, st);
+    } else if !cfg.fake_outs.is_empty() {
+        let outs = cfg.fake_outs.iter().enumerate().map(|(i, n)| (format!("made-up-{i}"), n.clone())).collect();
+        set(st, |s| s.outs = outs);
+    }
     let (info, prep) = match via {
         Via::Join { room, name, password } => {
             let asker = who(st, &name);
@@ -2161,6 +2257,9 @@ async fn in_room(
     };
     let j = prep.join;
     let mut ro = RoomOptions::default();
+    // One try, as the page: where a network blocks the room's ports, each try waits 15 s for an answer that
+    // never comes, and LiveKit's own three more tries would make it a minute before the message.
+    ro.join_retries = 0;
     if j.e2ee {
         match prep.key {
             Some(key) => ro.encryption = Some(engine::e2ee(key)),
@@ -2180,6 +2279,15 @@ async fn in_room(
         if j.e2ee { " (end-to-end encrypted)" } else { "" },
         if j.dtx { "on" } else { "off" }
     );
+    // The chosen loudspeaker once more, now that the sound engine is up: connecting sets the engine's
+    // playing up afresh, on the system's own loudspeaker (seen on the bench: the choice made before the
+    // join was logged as taken, and the sound came out of the default one).
+    if let Some(a) = &audio {
+        let chosen = st.lock().ok().and_then(|s| s.out.clone());
+        if chosen.is_some() && switch_out(a, chosen.as_deref(), None).is_err() {
+            set(st, |s| s.out = None);
+        }
+    }
     // "I am in", as the page says it: the site then tells those who asked to be told when someone joins
     if !j.grant.is_empty() {
         let (site, grant) = (site.clone(), j.grant.clone());
@@ -2236,6 +2344,8 @@ async fn in_room(
     });
     // without a microphone you stand in the room as muted, as on the page
     let mut muted = track.is_none();
+    // who holds the microphone open with a key (push-to-talk)
+    let mut holds = mic_keys::Holds::default();
     // the join and leave sounds; while one plays, the microphone sends silence (not a mute: nobody sees
     // one), so that the plop never reaches the others through this microphone
     let mut sfx = Sfx::new(prefs.volume);
@@ -2316,6 +2426,7 @@ async fn in_room(
                 if let Some(server_muted) = track.as_ref().map(|t| t.is_muted()) {
                     if server_muted != muted {
                         muted = server_muted;
+                        holds.clear(); // a key still held does not undo it when it comes up
                         set(st, |s| s.muted = muted);
                     }
                 }
@@ -2323,32 +2434,42 @@ async fn in_room(
             }
             cmd = rx.recv() => match cmd {
                 None | Some(Cmd::Leave) => break LEFT,
-                Some(Cmd::Mute(m)) if track.is_some() => {
-                    muted = m;
-                    if let Some(t) = &track {
-                        if m { t.mute() } else { t.unmute() }
-                    }
-                    set(st, |s| s.muted = m);
-                    show_people(&room, muted, st);
-                }
-                // no microphone yet: "Unmute" and "Enable microphone" both look for one again
-                Some(Cmd::Mute(false)) | Some(Cmd::MicRetry) if track.is_none() => {
-                    match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
-                        Ok(t) => {
-                            log::info!("the microphone is on now");
-                            track = Some(t);
-                            muted = false;
-                            set(st, |s| {
-                                s.muted = false;
-                                s.mic_retry = false;
-                                s.room_msg.clear();
-                            });
-                            send_at(st, prefs.bitrate, weak);
+                Some(cmd @ (Cmd::MuteFlip | Cmd::Talk(..) | Cmd::MicRetry)) => {
+                    // What it means for the microphone as it is now: the button and M turn it the other way
+                    // round and end a key's hold; a talk key opens it from muted and mutes it again (mic_keys.rs).
+                    let (want, why) = match cmd {
+                        Cmd::MuteFlip => {
+                            holds.clear();
+                            (Some(!muted), "the button or a key")
                         }
-                        Err(why) => set(st, |s| {
-                            s.room_msg = why.to_string();
-                            s.mic_retry = true;
-                        }),
+                        Cmd::Talk(by, true) => (holds.down(by, muted), "a key is held to talk"),
+                        Cmd::Talk(by, false) => (holds.up(by), "the key held to talk is up"),
+                        _ => (track.is_none().then_some(false), "Enable microphone"),
+                    };
+                    if let (Some(m), Some(t)) = (want, track.as_ref()) {
+                        muted = m;
+                        if m { t.mute() } else { t.unmute() }
+                        set(st, |s| s.muted = m);
+                        log::info!("microphone: {} ({why})", if m { "muted" } else { "open" });
+                    } else if want == Some(false) {
+                        // no microphone yet: "Unmute", a key and "Enable microphone" all look for one again
+                        match start_mic(&needs, &room, &mut audio, prefs, &mut mic_tries).await {
+                            Ok(t) => {
+                                log::info!("the microphone is on now ({why})");
+                                track = Some(t);
+                                muted = false;
+                                set(st, |s| {
+                                    s.muted = false;
+                                    s.mic_retry = false;
+                                    s.room_msg.clear();
+                                });
+                                send_at(st, prefs.bitrate, weak);
+                            }
+                            Err(why) => set(st, |s| {
+                                s.room_msg = why.to_string();
+                                s.mic_retry = true;
+                            }),
+                        }
                     }
                     show_people(&room, muted, st);
                 }
@@ -2385,12 +2506,30 @@ async fn in_room(
                     // not sent yet: the choice is kept for "Enable microphone" (or it is the test tone)
                     _ => set(st, |s| s.mic = id),
                 },
+                Some(Cmd::Out(id)) => match &audio {
+                    Some(a) => {
+                        let before = st.lock().ok().and_then(|s| s.out.clone());
+                        match switch_out(a, id.as_deref(), before.as_deref()) {
+                            Ok(()) => set(st, |s| {
+                                s.out = id;
+                                s.room_msg.clear();
+                            }),
+                            Err(why) => set(st, |s| s.room_msg = why.to_string()),
+                        }
+                    }
+                    // the test tone's room has no sound device: the choice is only kept
+                    None => set(st, |s| s.out = id),
+                },
                 Some(Cmd::Bitrate(b)) => {
                     prefs.bitrate = b;
                     send_at(st, b, weak);
                 }
                 Some(Cmd::Notify(on)) => {
                     set_notify(st, watch, on);
+                    keep(cfg, site, st, watch);
+                }
+                Some(Cmd::SysKeys(k)) => {
+                    set(st, |s| s.sys_keys = k);
                     keep(cfg, site, st, watch);
                 }
                 Some(Cmd::Moderate { action, identity }) => {
@@ -2458,6 +2597,7 @@ async fn in_room(
                 if mics_tick % 3 == 0 {
                     if let Some(a) = &audio {
                         relist_mics(a, st);
+                        relist_outs(a, st);
                     }
                 }
             }

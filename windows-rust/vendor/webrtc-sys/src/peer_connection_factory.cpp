@@ -193,7 +193,9 @@ PeerConnectionFactory::PeerConnectionFactory(
   dependencies.video_encoder_factory = std::move(video_encoder_factory);
   dependencies.video_decoder_factory =
       std::move(std::make_unique<livekit_ffi::VideoDecoderFactory>());
-  dependencies.audio_encoder_factory = webrtc::CreateBuiltinAudioEncoderFactory();
+  // Voice Room: WebRTC's own encoders, with a floor under the loss the Opus one expects (VENDOR.md)
+  dependencies.audio_encoder_factory =
+      voiceroom_audio_encoder_factory(webrtc::CreateBuiltinAudioEncoderFactory());
   dependencies.audio_decoder_factory = webrtc::CreateBuiltinAudioDecoderFactory();
   // Voice Room: the audio processing with the app's hooks into the microphone's processed sound and
   // into what is played, and with a browser's settings for the microphone (VENDOR.md)

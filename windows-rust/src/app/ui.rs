@@ -12,6 +12,7 @@ use crate::ground::Ground;
 use crate::{
     api::RoomInfo,
     levels::{self, Levels, Ring},
+    mic_keys::Hold,
     session::{room_token, Cmd, Handle, Nav, Ns, Phase, State},
     settings::Settings,
     theme::{self, alpha, mix, Pal, Sz},
@@ -335,6 +336,38 @@ impl App {
         self.rings = lv.rings;
     }
 
+    /// The room's keys, as on the page (site/app.js, "keys"): M mutes and unmutes; while you are muted, the
+    /// space bar talks for as long as it is held. Not while you type and not together with Ctrl, Alt or the
+    /// Windows key; and where Tab has taken the keyboard to a button or a list, the space bar presses that
+    /// one, as everywhere. What a key does to the microphone is the room thread's to say (mic_keys.rs): here
+    /// they are only passed on, in the order they came. A release is always passed on, and so is the window
+    /// losing the keyboard (the release would go to another window): a hold never outlasts its key.
+    fn keys(&mut self, ctx: &egui::Context, in_room: bool) {
+        if !in_room {
+            return;
+        }
+        let at = ctx.memory(|m| m.focused());
+        let typing = at.is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some());
+        let walked = at.is_some() && !typing;
+        let cmds: Vec<Cmd> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } if !typing && !(modifiers.ctrl || modifiers.alt || modifiers.command || modifiers.mac_cmd) => match key {
+                        egui::Key::M => Some(Cmd::MuteFlip),
+                        egui::Key::Space if !walked => Some(Cmd::Talk(Hold::Window, true)),
+                        _ => None,
+                    },
+                    egui::Event::Key { key: egui::Key::Space, pressed: false, .. } | egui::Event::WindowFocused(false) => Some(Cmd::Talk(Hold::Window, false)),
+                    _ => None,
+                })
+                .collect()
+        });
+        for cmd in cmds {
+            self.send(cmd);
+        }
+    }
+
     /// Closing the window keeps Voice Room running in the notification area, as the current app:
     /// after leaving the room, so nobody stays in a room unseen.
     fn closing(&mut self, ctx: &egui::Context) {
@@ -443,6 +476,7 @@ impl eframe::App for App {
         }
 
         let in_room = matches!(st.phase, Phase::Connected | Phase::Reconnecting);
+        self.keys(ctx, in_room);
         if in_room {
             self.look(&st, ctx.input(|i| i.time));
         } else if self.was_in_room {
@@ -1675,8 +1709,10 @@ impl App {
             let w = (ui.available_width() - 10.0) / 2.0;
             ui.horizontal(|ui| {
                 let (icon, label, kind) = if st.muted { (icons::mic_off(), "Unmute", Ctl::Off) } else { (icons::mic(), "Mute", Ctl::Plain) };
-                if widgets::ctl(ui, p, Some(icon), label, kind, w).clicked() {
-                    self.send(Cmd::Mute(!st.muted));
+                // #muteBtn, with the page's title: what the keys do (keys(), below)
+                let mute = widgets::ctl(ui, p, Some(icon), label, kind, w);
+                if widgets::hint(mute, p, s, "M mutes and unmutes. Muted, hold the space bar to talk.").clicked() {
+                    self.send(Cmd::MuteFlip);
                 }
                 ui.add_space(10.0);
                 if widgets::ctl(ui, p, Some(icons::leave()), "Leave", Ctl::Danger, w).clicked() {
@@ -1702,7 +1738,7 @@ impl App {
 
     /// .opts: your options, folded above the people.
     fn options(&mut self, ui: &mut Ui, p: &Pal, s: &Sz, st: &State) {
-        let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic";
+        let open = self.settings.options_open || self.hooks.open == "options" || self.hooks.open == "mic" || self.hooks.open == "out";
         // its two lines, 0.5em of the card's text above and below, the border (3.25rem at least)
         let h = (16.0 * 1.3 + 1.0 + s.small * 1.3 + s.body + 2.0).max(52.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::click());
@@ -1769,6 +1805,23 @@ impl App {
                         self.settings.mic = Some(id.clone());
                         self.settings.save();
                         self.send(Cmd::Mic(Some(id)));
+                    }
+                }
+                // your loudspeaker: where you hear the others (the page's #outRow: only with two or more to
+                // choose from). Its first entry is the system's own choice, which follows the system.
+                if st.outs.len() >= 2 {
+                    ui.add_space(14.0);
+                    let g = theme::para(ui, "Your loudspeaker", theme::mono(s.small), p.ink2, 0.04 * s.small, f32::INFINITY, 1.6);
+                    let r = widgets::text(ui, g);
+                    boxes::mark(".qlabel", r.rect);
+                    ui.add_space(8.0);
+                    let names: Vec<String> = std::iter::once("Default".to_string()).chain(st.outs.iter().map(|o| o.1.clone())).collect();
+                    let chosen = st.out.as_ref().and_then(|id| st.outs.iter().position(|o| &o.0 == id)).map_or(0, |i| i + 1);
+                    if let Some(i) = widgets::picker(ui, p, s, "out", &names, chosen, self.hooks.open == "out") {
+                        let id = i.checked_sub(1).map(|i| st.outs[i].0.clone());
+                        self.settings.out = id.clone();
+                        self.settings.save();
+                        self.send(Cmd::Out(id));
                     }
                 }
                 // your mic quality

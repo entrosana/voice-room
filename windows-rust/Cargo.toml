@@ -1,6 +1,6 @@
 [package]
 name = "voiceroom"
-version = "0.6.10"
+version = "0.7.0"
 edition = "2021"
 description = "Voice Room: native client prototype (no browser engine)"
 publish = false
@@ -60,7 +60,7 @@ bench-update-key = []
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_System_Registry",
-    "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+    "Win32_Security", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }
 
 # LiveKit's glue code with Voice Room's hooks into the sound (VENDOR.md)

@@ -290,6 +290,14 @@ pub enum Ctl {
     Danger,
 }
 
+/// What a browser shows for a `title`: a small note beside the pointer once it rests on the control.
+pub fn hint(resp: Response, p: &Pal, s: &Sz, words: &str) -> Response {
+    resp.on_hover_ui(|ui| {
+        let width = theme::para(ui, words, theme::sans(s.small), p.ink, 0.0, f32::INFINITY, 1.5).size().x.min(280.0);
+        text(ui, theme::para(ui, words, theme::sans(s.small), p.ink, 0.0, width, 1.5));
+    })
+}
+
 /// .ctl: the outlined pills under the people ("Mute", "Leave").
 pub fn ctl(ui: &mut Ui, p: &Pal, icon_src: Option<ImageSource<'static>>, label: &str, kind: Ctl, width: f32) -> Response {
     let size = 15.2;

@@ -51,7 +51,7 @@ native_click() {
 native join VOICEROOM_SHOT_AT=4
 native_click copied join .linkbtn VOICEROOM_SHOT_AT=6
 native room VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_SHOT_AT=7
-native options VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_OPEN=options VOICEROOM_FAKE_MICS="Fake Default Audio Input|Fake Audio Input 1" VOICEROOM_SHOT_AT=7
+native options VOICEROOM_AUTOJOIN="Main room|Layout|mainpass" VOICEROOM_OPEN=options VOICEROOM_FAKE_MICS="Fake Default Audio Input|Fake Audio Input 1" VOICEROOM_FAKE_OUTS="Fake Audio Output 1|Fake Audio Output 2" VOICEROOM_SHOT_AT=7
 native login VOICEROOM_OPEN=login VOICEROOM_SHOT_AT=4
 native account VOICEROOM_LOGIN="Anna|annapw" VOICEROOM_OPEN=account VOICEROOM_SHOT_AT=5
 native private VOICEROOM_LOGIN="Anna|annapw" VOICEROOM_OPEN=private VOICEROOM_HEIGHT=1100 VOICEROOM_SHOT_AT=6
