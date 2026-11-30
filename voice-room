@@ -27,7 +27,10 @@
 #   voice-room logs              tail of the VPS LiveKit / TLS front / watchdog logs
 #   voice-room restart [sfu|front]
 #   voice-room deploy [--dry] [--force]  guarded push of page, PHP, control script, front and config: refused
-#                                while people are in a room (--force); --dry uploads, compares and checks only
+#                                while people are in a room (--force); --dry uploads, compares and checks only.
+#                                After the move nginx is reloaded, then `served` runs
+#   voice-room served            every ?v= file the pages link, fetched as a browser would, against the file here
+#                                (read only)
 #   voice-room init              (re)write config.php + backends.php from the vault
 #                                (does not change which server is active)
 #   voice-room url               the link to hand out
@@ -51,6 +54,53 @@ gen_pw() {   # $1 groups of 4 characters, no look-alikes (0/o, 1/l): ~20 bits pe
 php_str() {   # value safe inside a single-quoted PHP string (vault values are checked anyway)
   [[ "$1" =~ ^[A-Za-z0-9_:/.-]+$ ]] || { echo "unexpected characters in a vault value" >&2; exit 1; }
   printf "'%s'" "$1"
+}
+
+# The stale-file trap after a deploy (seen live 2026-11-25 21:26):
+# - nginx on the VPS keeps open files for up to 30 s (open_file_cache_valid 30s, deploy/vps/nginx/voice.conf).
+# - Meanwhile the pages already link each moved-in file's new ?v= (its mtime).
+# - So a browser that loads a page in those seconds keeps the OLD file under the NEW address for a year (immutable).
+# A reload starts workers with an empty cache. It is graceful (no worker_shutdown_timeout): nothing open is cut.
+# The unit reloads with a bare kill -HUP, which succeeds even when nginx rejects its config and keeps its old
+# workers. So a new worker has to show up. If none does, the 30 s are waited out and the files get new addresses
+# instead (touch).
+fresh_nginx() {   # fresh_nginx <file in ~/voice.entrosana.com>...   (right after files were moved in there)
+  if m 'p=$(cat /run/nginx.pid) && b=$(ps -o pid= --ppid "$p" | tr -d " ") && sudo -n /usr/bin/systemctl reload nginx &&
+        for i in $(seq 20); do sleep 0.25; ps -o pid= --ppid "$p" | tr -d " " | grep -qvxF -e "$b" && exit 0; done; exit 1'; then
+    echo "nginx reloaded: a new worker, nothing cached from before"
+    return 0
+  fi
+  echo "NGINX DID NOT RELOAD: waiting out its 30 s file cache, then new addresses for: $*" >&2
+  sleep 31
+  if m "cd ~/voice.entrosana.com && touch -c -- $*"; then
+    echo "new addresses given (touch)" >&2
+  else
+    echo "TOUCH FAILED TOO: a browser that loaded a page in the last 30 s may keep old files for a year" >&2
+  fi
+  return 1
+}
+
+# Each ?v= address /, /security and /switch link (with nobody signed in), fetched as a browser would and compared
+# with the file here (the SDK with $SDK_SRC). Returns 1 if any differs.
+served_check() {
+  local pages="" page p links u f src got bad=0
+  for p in / /security /switch; do
+    if page="$(curl -fsS -m 30 "$URL$p")"; then pages+="$page"$'\n'; else echo "COULD NOT FETCH $URL$p" >&2; bad=1; fi
+  done
+  links="$(printf '%s' "$pages" | grep -oE '(src|href)="/?[A-Za-z0-9._-]+[?]v=[0-9]+"' \
+           | sed -E 's#^(src|href)="/?##; s#"$##' | sort -u || true)"
+  [ -n "$links" ] || { echo "NO ?v= LINKS FOUND on the pages of $URL" >&2; return 1; }
+  for u in $links; do
+    f="${u%%\?*}"; src="$HERE/site/$f"
+    if [ "$f" = livekit-client.umd.js ]; then src="$SDK_SRC"; fi
+    got="$(curl -fsS -m 60 "$URL/$u" | md5sum | cut -d' ' -f1)" || got="not fetched"
+    if [ -f "$src" ] && [ "$got" = "$(md5sum < "$src" | cut -d' ' -f1)" ]; then
+      echo "served $u = here"
+    else
+      echo "SERVED $u DIFFERS from $src ($got)" >&2; bad=1
+    fi
+  done
+  return $bad
 }
 
 cmd="${1:-status}"; shift || true
@@ -159,7 +209,8 @@ case "$cmd" in
     # Guarded (gap analysis 2026-11-23, TR-2): refused while people are in a room (unless --force); the live
     # copies kept in archive/pre-deploy-<time>/ first; every file uploaded to ~/tmp/deploy, compared there (md5)
     # and its PHP checked (php -l, the 8.5 the VPS has, else the default) BEFORE anything is replaced; then all
-    # moved into place in one go. --dry stops before the move and removes the uploads.
+    # moved into place in one go, nginx reloaded (fresh_nginx), and what the pages serve compared with the files
+    # here (served_check). --dry stops before the move and removes the uploads.
     cd "$HERE"
     force=0; dry=0
     for a in "$@"; do case "$a" in --force) force=1 ;; --dry) dry=1 ;; *) echo "unknown: $a" >&2; exit 2 ;; esac; done
@@ -178,6 +229,12 @@ case "$cmd" in
     done
     for f in lib.php admin.php fcm.php; do DEPLOY+=("600 data/$f voice-data"); done   # fcm.php: lib.php requires it
     DEPLOY+=("755 voice-ctl livekit" "644 wss-front.mjs livekit" "644 livekit.yaml livekit")
+    # the .js and .css are what the pages link with ?v=: new addresses for them should the nginx reload not take
+    VER=()
+    for d in "${DEPLOY[@]}"; do
+      read -r mode src dir <<<"$d"
+      case "$dir/$src" in voice.entrosana.com/*.js|voice.entrosana.com/*.css) VER+=("$(basename "$src")") ;; esac
+    done
     m 'mkdir -p ~/voice-data ~/livekit ~/tmp/deploy && chmod 700 ~/voice-data ~/tmp/deploy && rm -f ~/tmp/deploy/*'
     # 1. the live copies, before anything changes
     A="$HERE/archive/pre-deploy-$(date +%Y%m%d-%H%M%S)"
@@ -201,22 +258,35 @@ case "$cmd" in
        for f in ~/tmp/deploy/*.php; do "$PHP" -l "$f" >/dev/null 2>&1 || { echo "PHP LINT FAILED: $f"; bad=1; }; done; exit $bad' \
       || { echo "a PHP file fails php -l: nothing replaced" >&2; m 'rm -rf ~/tmp/deploy'; exit 1; }
     echo "uploads compared (md5) and checked (php -l): $(printf '%s\n' "$here" | grep -c .) files"
-    if [ "$dry" = 1 ]; then m 'rm -rf ~/tmp/deploy'; echo "dry run: nothing replaced"; exit 0; fi
+    if [ "$dry" = 1 ]; then
+      m 'rm -rf ~/tmp/deploy'
+      echo "dry run: nothing replaced. A deploy would then reload nginx (new addresses should it not take: ${VER[*]}) and run served"
+      exit 0
+    fi
     # 4. all into place in one go
     m 'cd ~/tmp/deploy && for f in *; do mv -f -- "$f" ~/"${f%%__*}/${f#*__}" || exit 1; done && rmdir ~/tmp/deploy' \
       || { echo "MOVING INTO PLACE FAILED PART-WAY. The live copies of before are in $A: put each back with rsync -t $A/<dir>/<file> voicehost:<dir>/" >&2; exit 1; }
+    # 5. nginx's 30 s file cache emptied at once, so no new ?v= address serves an old file (fresh_nginx above)
+    after=0
+    fresh_nginx "${VER[@]}" || after=1
     # The 590 KB SDK: e14's uplink is ~17 KB/s, so let the VPS fetch the same
     # version itself and only fall back to uploading if the bytes differ.
     want="$(sha256sum "$SDK_SRC" | cut -d' ' -f1)"
     have="$(m 'sha256sum ~/voice.entrosana.com/livekit-client.umd.js 2>/dev/null | cut -d" " -f1' || true)"
     if [ "$have" != "$want" ]; then
-      m "curl -fsSL -m 60 -o ~/tmp/lk-sdk.js https://cdn.jsdelivr.net/npm/livekit-client@$SDK_VER/dist/livekit-client.umd.js && [ \"\$(sha256sum ~/tmp/lk-sdk.js | cut -d' ' -f1)\" = $want ] && chmod 644 ~/tmp/lk-sdk.js && mv -f ~/tmp/lk-sdk.js ~/voice.entrosana.com/livekit-client.umd.js && echo 'SDK fetched on Metanet (hash matches e14)'" \
+      m "curl -fsSL -m 60 -o ~/tmp/lk-sdk.js https://cdn.jsdelivr.net/npm/livekit-client@$SDK_VER/dist/livekit-client.umd.js && [ \"\$(sha256sum ~/tmp/lk-sdk.js | cut -d' ' -f1)\" = $want ] && chmod 644 ~/tmp/lk-sdk.js && mv -f ~/tmp/lk-sdk.js ~/voice.entrosana.com/livekit-client.umd.js && echo 'SDK fetched on the VPS (hash matches e14)'" \
         || { echo "SDK hash differs from CDN copy, uploading from e14"; rsync -t --chmod=F644 "$SDK_SRC" voicehost:voice.entrosana.com/livekit-client.umd.js; }
+      fresh_nginx livekit-client.umd.js || after=1
     fi
     m 'rm -f ~/voice.entrosana.com/index.html; ~/livekit/voice-ctl status' || true
+    # 6. what the pages link now is what was deployed
+    served_check || after=1
     # nothing secret may be reachable after a deploy (SECURITY-HARDENING.md item 2): fail loudly if it is
     "$HERE/voice-guard" check || { echo "DEPLOYED, BUT THE SECURITY CHECK FAILED: see above, fix before anything else" >&2; exit 1; }
+    [ "$after" = 0 ] || { echo "DEPLOYED, BUT A CHECK AFTER THE MOVE FAILED (nginx reload or served files): see above" >&2; exit 1; }
     echo "deployed. Changes to livekit.yaml or wss-front.mjs need: voice-room restart sfu|front" ;;
+  served)
+    served_check ;;
   url)
     echo "$URL" ;;
   *)
