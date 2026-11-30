@@ -21,7 +21,8 @@
 //!   VOICEROOM_RING_TEST=1                  draws only five rings with fixed bars (compared with test/calib.html)
 //!   VOICEROOM_GROUND_TEST=1                draws only the ground (compared with a browser's by test/ground.sh)
 //!   VOICEROOM_SCALE=2                      everything drawn that many times larger (a high-resolution screen)
-//!   VOICEROOM_PLAYOUT_LOG=1                logs once a second how loud the sound is that would be played
+//!   VOICEROOM_PLAYOUT_LOG=1                logs once a second how loud the sound is that would be played,
+//!                                          its peak, and what the limiter took off
 //!   VOICEROOM_HEIGHT=3900                  the window that tall (a long page in one picture)
 //!   VOICEROOM_LEVELS_LOG=file              every ring update the window draws as "unix ms, name, average level,
 //!                                          number of the look" (test/reactrun.sh, test/compare.py)
@@ -54,6 +55,7 @@ mod ground;
 #[path = "../keys.rs"]
 mod keys;
 mod levels;
+mod limiter;
 mod mic_keys;
 mod session;
 mod settings;

@@ -5,7 +5,9 @@
 //!    same network runs as WebAssembly). It works on WebRTC's own 10 ms pieces, after echo cancellation
 //!    and gain control; WebRTC's own noise filter is off while Strong is on, so the two don't work on
 //!    the same sound.
-//!  - the volume: how loud the others are on this device, 0 to 2 (the slider's 50 % is 1).
+//!  - the volume: how loud the others are on this device, 0 to 2 (the slider's 50 % is 1). Up to 1
+//!    WebRTC turns each voice down; above it the mix that is about to be played is boosted here, under
+//!    a limiter (`limiter.rs`, since 0.6.10).
 //!  - a look at your own microphone's sound as it is sent, for the ring around your own avatar and
 //!    for the whistle test.
 //!  - the bitrate the microphone is sent at, changed during a call (the mic quality, and its step
@@ -18,7 +20,7 @@
 //! filtered there and brought back down (`Resampler`).
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
         Mutex,
     },
     time::Instant,
@@ -26,11 +28,14 @@ use std::{
 
 use nnnoiseless::DenoiseState;
 
+use crate::limiter::{Limiter, Stats};
+
 type Hook = unsafe extern "C" fn(*mut f32, usize, i32);
+type PlayoutHook = unsafe extern "C" fn(*const *mut f32, usize, usize, i32);
 
 extern "C" {
     fn voiceroom_set_capture_hook(hook: Option<Hook>);
-    fn voiceroom_set_render_hook(hook: Option<Hook>);
+    fn voiceroom_set_playout_hook(hook: Option<PlayoutHook>);
     fn voiceroom_set_playout_volume(gain: f64);
     fn voiceroom_set_send_bitrate(bits_per_second: i32) -> i32;
     fn voiceroom_set_noise_suppression(on: i32) -> i32;
@@ -462,12 +467,10 @@ pub fn own_at<const N: usize>(now: Instant) -> Option<([f32; N], u64)> {
     own.as_ref().filter(|t| t.fresh()).map(|t| t.newest_at::<N>(now))
 }
 
-/// Hooks the app into the microphone's sound. Once, at the start.
+/// Hooks the app into the microphone's sound and into what is played. Once, at the start.
 pub fn start() {
     unsafe { voiceroom_set_capture_hook(Some(on_capture)) };
-    if std::env::var_os("VOICEROOM_PLAYOUT_LOG").is_some() {
-        unsafe { voiceroom_set_render_hook(Some(on_render)) }; // a test aid: how loud is what would be played
-    }
+    unsafe { voiceroom_set_playout_hook(Some(on_playout)) };
 }
 
 /// "Strong" on or off. (WebRTC's own filter is switched by the room, together with this.)
@@ -514,9 +517,16 @@ pub fn engine_line() -> String {
     )
 }
 
-/// The volume slider: 0 to 100, where 50 is the sound as it arrives and 100 twice that.
+/// The volume above 50 %: 1 to 2, as the bits of an f32 (1.0 to start with). Read by the playout hook.
+static BOOST: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// The volume slider: 0 to 100, where 50 is the sound as it arrives and 100 twice that. Up to 50 %
+/// WebRTC turns each voice down. Above it each voice stays as it arrives and the playout hook boosts
+/// their mix, under the limiter. Until 0.6.9 WebRTC's volume went up to 2 and cut loud syllables flat.
 pub fn set_volume(percent: u32) {
-    unsafe { voiceroom_set_playout_volume(percent.min(100) as f64 / 50.0) };
+    let gain = percent.min(100) as f32 / 50.0;
+    unsafe { voiceroom_set_playout_volume(gain.min(1.0) as f64) };
+    BOOST.store(gain.max(1.0).to_bits(), Ordering::Relaxed);
 }
 
 /// The most the microphone may be sent at from now on, in bits per second: what the page does with
@@ -525,25 +535,105 @@ pub fn set_send_bitrate(bits_per_second: u64) -> bool {
     unsafe { voiceroom_set_send_bitrate(bits_per_second.min(510_000) as i32) > 0 }
 }
 
-// ---- test aid: the level of what would be played, logged once a second (VOICEROOM_PLAYOUT_LOG=1)
+// ---- what is played: the volume above 50 % and the limiter (limiter.rs), and a test aid that logs once
+// a second how loud it is (VOICEROOM_PLAYOUT_LOG=1)
 
-static PLAYOUT: Mutex<(f64, u64, Option<Instant>)> = Mutex::new((0.0, 0, None));
+/// The most channels the playout hook takes (WebRTC hands over two on a computer: see `on_playout`).
+const MAX_CHANNELS: usize = 8;
 
-unsafe extern "C" fn on_render(samples: *mut f32, frames: usize, _rate: i32) {
-    if samples.is_null() {
+struct Playout {
+    limiter: Limiter,
+    /// The rate and the number of channels the sound to be played comes at (0: not known yet), told once
+    /// per change.
+    rate: i32,
+    channels: usize,
+    /// Test aid (VOICEROOM_PLAYOUT_LOG): one second of what was played.
+    log: Option<PlayoutLog>,
+}
+
+struct PlayoutLog {
+    energy: f64,
+    samples: u64,
+    peak: f32,
+    least_gain: f32,
+    over_ceiling: usize,
+    over_full: usize,
+    clamped: usize,
+    since: Option<Instant>,
+}
+
+impl PlayoutLog {
+    fn new() -> Self {
+        PlayoutLog { energy: 0.0, samples: 0, peak: 0.0, least_gain: 1.0, over_ceiling: 0, over_full: 0, clamped: 0, since: None }
+    }
+
+    /// One block as it leaves (its first channel) and what the limiter did to it; a line once a second.
+    fn add(&mut self, played: &[f32], st: Stats) {
+        self.energy += played.iter().map(|s| (*s as f64 / 32768.0).powi(2)).sum::<f64>();
+        self.samples += played.len() as u64;
+        self.peak = self.peak.max(st.peak);
+        self.least_gain = self.least_gain.min(st.least_gain);
+        self.over_ceiling += st.over_ceiling;
+        self.over_full += st.over_full;
+        self.clamped += st.clamped;
+        let due = self.since.map(|t| t.elapsed().as_millis() >= 1000).unwrap_or(true);
+        if due {
+            if self.samples > 0 && self.since.is_some() {
+                let db = |x: f64| 20.0 * x.max(1e-9).log10();
+                log::info!(
+                    "playout level: {:.1} dBFS, peak {:.2} dBFS; the limiter took up to {:.1} dB off, {} samples were above its ceiling and {} above full scale before it{}",
+                    db((self.energy / self.samples as f64).sqrt()),
+                    db(self.peak as f64 / 32768.0),
+                    db(1.0 / self.least_gain.max(1e-6) as f64),
+                    self.over_ceiling,
+                    self.over_full,
+                    if self.clamped > 0 { format!(", {} cut by its safety net", self.clamped) } else { String::new() }
+                );
+            }
+            *self = PlayoutLog { since: Some(Instant::now()), ..PlayoutLog::new() };
+        }
+    }
+}
+
+static PLAYOUT: Mutex<Option<Playout>> = Mutex::new(None);
+
+/// Called by WebRTC on its playout thread for every 10 ms that is about to be played, all voices mixed
+/// (its render pre-processing): the volume's boost and the limiter, in place. WebRTC writes what comes
+/// out back into what plays and takes it as the echo canceller's reference.
+///
+/// It hands over the loudspeaker's channels (two on a computer: this WebRTC keeps the render channels),
+/// at the rate its echo canceller works at: the microphone's, but no more than 32 kHz, and 16 kHz before
+/// any microphone has been processed (`the_volume_and_the_limiter_work_inside_webrtc`). It brings the
+/// sound back to the loudspeaker's rate after. Never waits for anything.
+unsafe extern "C" fn on_playout(channels: *const *mut f32, count: usize, frames: usize, rate: i32) {
+    if channels.is_null() || count == 0 || frames == 0 {
         return;
     }
-    let piece = std::slice::from_raw_parts(samples, frames);
-    let Ok(mut p) = PLAYOUT.try_lock() else { return };
-    p.0 += piece.iter().map(|s| (*s as f64 / 32768.0).powi(2)).sum::<f64>();
-    p.1 += frames as u64;
-    let due = p.2.map(|t| t.elapsed().as_millis() >= 1000).unwrap_or(true);
-    if due {
-        if p.1 > 0 && p.2.is_some() {
-            let rms = (p.0 / p.1 as f64).sqrt();
-            log::info!("playout level: {:.1} dBFS", 20.0 * rms.max(1e-9).log10());
+    let Ok(mut guard) = PLAYOUT.try_lock() else { return };
+    let p = guard.get_or_insert_with(|| Playout {
+        limiter: Limiter::new(),
+        rate: 0,
+        channels: 0,
+        log: std::env::var_os("VOICEROOM_PLAYOUT_LOG").map(|_| PlayoutLog::new()),
+    });
+    if (rate, count) != (p.rate, p.channels) {
+        p.rate = rate;
+        p.channels = count;
+        p.limiter.reset();
+        log::info!("the sound to be played comes through the app at {rate} Hz, {count} channel(s), {frames} samples at a time: the volume above 50 % and the limiter work on it");
+    }
+    let n = count.min(MAX_CHANNELS);
+    let mut chans: [&mut [f32]; MAX_CHANNELS] = Default::default();
+    for (c, slot) in chans.iter_mut().enumerate().take(n) {
+        let ptr = *channels.add(c);
+        if ptr.is_null() {
+            return;
         }
-        *p = (0.0, 0, Some(Instant::now()));
+        *slot = std::slice::from_raw_parts_mut(ptr, frames);
+    }
+    let st = p.limiter.process(&mut chans[..n], rate, f32::from_bits(BOOST.load(Ordering::Relaxed)));
+    if let Some(log) = p.log.as_mut() {
+        log.add(&chans[0][..], st);
     }
 }
 
@@ -705,6 +795,84 @@ mod tests {
             }
             set_strong(false);
         }
+    }
+
+    /// The volume and the limiter inside WebRTC's own processing, as in a call:
+    /// - the echo canceller is on, and the microphone comes first (it sets the rate the echo canceller
+    ///   works at);
+    /// - then the mix to be played arrives, 10 ms of 16-bit stereo at 48 kHz at a time.
+    ///
+    /// What WebRTC gives back is what would be played. At 50 % it is the sound as it came. At 100 % a
+    /// quiet tone is twice as loud, and a loud one (it would peak at +4 dBFS) sits at the ceiling and is
+    /// still one tone.
+    ///
+    /// WebRTC hands the hook the sound at the rate its echo canceller works at, and brings it back to
+    /// 48 kHz after. That is the microphone's rate, but no more than 32 kHz in this WebRTC (its
+    /// `maximum_internal_processing_rate`), and 16 kHz before any microphone has been processed. So what
+    /// is played has gone through that rate since 0.5.1 put the render pre-processing in. The line
+    /// printed says which rate it was and what it does to a 10 kHz tone. On the way back to 48 kHz a
+    /// peak can land a little above the ceiling, between the hook's samples: the ceiling's 1 dB below
+    /// full scale is for that.
+    #[test]
+    fn the_volume_and_the_limiter_work_inside_webrtc() {
+        use crate::limiter::CEILING;
+        use livekit::webrtc::native::apm::AudioProcessingModule;
+        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+        start();
+        for mic_rate in [Some(48_000i32), Some(16_000), None] {
+            *PLAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = None; // a new call: no gain held from the one before
+            let mut apm = AudioProcessingModule::new(true, false, false, false);
+            if let Some(rate) = mic_rate {
+                let mut mic = vec![0i16; (rate / 100) as usize];
+                apm.process_stream(&mut mic, rate, 1).expect("the microphone's piece failed");
+            }
+            // one second of a tone through the playout at `volume`: what went in and what came out,
+            // without the first 200 ms (the volume glides, the gain comes back from the tone before)
+            let mut play = |volume: u32, hz: f64, amp: f64| -> (Vec<f32>, Vec<f32>) {
+                set_volume(volume);
+                let (mut sent, mut back) = (Vec::new(), Vec::new());
+                for i in 0..100usize {
+                    let mut data: Vec<i16> = (0..480usize)
+                        .flat_map(|k| {
+                            let t = (i * 480 + k) as f64 / 48_000.0;
+                            let v = (amp * (std::f64::consts::TAU * hz * t).sin()).round() as i16;
+                            [v, v]
+                        })
+                        .collect();
+                    let was: Vec<f32> = data.iter().step_by(2).map(|v| *v as f32).collect();
+                    apm.process_reverse_stream(&mut data, 48_000, 2).expect("the playout's piece failed");
+                    if i >= 20 {
+                        sent.extend(was);
+                        back.extend(data.iter().step_by(2).map(|v| *v as f32));
+                    }
+                }
+                (sent, back)
+            };
+            let peak = |x: &[f32]| x.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+            let db = |a: f64, b: f64| 20.0 * (a / b).log10();
+            let (quiet, at_50) = play(50, 1000.0, 3000.0);
+            let (high, high_back) = play(50, 10_000.0, 3000.0);
+            let (_, at_100) = play(100, 1000.0, 3000.0);
+            let (_, loud) = play(100, 440.0, 26_000.0);
+            let (gain_50, gain_100) = (db(level(&at_50), level(&quiet)), db(level(&at_100), level(&quiet)));
+            let (loud_peak, loud_part) = (peak(&loud), share(&loud, 440.0, 48_000.0));
+            let (rate, channels) = PLAYOUT.lock().ok().and_then(|p| p.as_ref().map(|p| (p.rate, p.channels))).unwrap_or((0, 0));
+            let mic = mic_rate.map(|r| format!("{r} Hz microphone")).unwrap_or("no microphone yet".to_string());
+            println!(
+                "{mic}: the hook gets {rate} Hz, {channels} channel(s); a quiet tone at 50 % {gain_50:+.2} dB, at 100 % {gain_100:+.2} dB ({:.3} % that tone); a tone at -2 dBFS at 100 %: peak {:.2} dBFS, {:.4} % that tone; a 10 kHz tone at 50 %: {:+.1} dB",
+                share(&at_100, 1000.0, 48_000.0) * 100.0,
+                db(loud_peak as f64, 32768.0),
+                loud_part * 100.0,
+                db(level(&high_back).max(1e-3), level(&high))
+            );
+            assert!(rate > 0 && channels > 0, "{mic}: the playout hook was not called");
+            assert!(gain_50.abs() < 0.1 && (gain_100 - 6.02).abs() < 0.1, "{mic}: {gain_50:+.2} dB at 50 %, {gain_100:+.2} dB at 100 %");
+            assert!(share(&at_100, 1000.0, 48_000.0) > 0.999, "{mic}: the quiet tone at 100 % is not one tone");
+            // the ceiling at the hook's rate; back at 48 kHz a little more between its samples, never full scale
+            assert!(loud_peak <= 1.02 * CEILING && loud_peak > 0.97 * CEILING, "{mic}: the loud tone peaks at {loud_peak}");
+            assert!(loud_part > 0.999, "{mic}: the loud tone is {:.3} % that tone", loud_part * 100.0);
+        }
+        set_volume(50);
     }
 
     /// The rate changer by itself: a tone keeps its level and stays one tone on the way up, a tone

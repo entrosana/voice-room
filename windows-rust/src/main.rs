@@ -5,12 +5,13 @@
 //!   voiceroom devices
 //!   voiceroom rooms --site URL
 //!   voiceroom join  --site URL --name NAME [--password PW] [--room ID|NAME|LINKPART]
-//!                   [--mic platform|tone|tone:HZ|none] [--mic-device N|ID|NAME] [--speaker-device N|ID|NAME]
+//!                   [--mic platform|tone|tone:HZ|tone:HZ:DBFS|none] [--mic-device N|ID|NAME] [--speaker-device N|ID|NAME]
 //!                   [--aec on|off] [--ns on|off] [--agc on|off] [--bitrate BPS] [--seconds N] [--json]
 //!
 //! --mic platform  the real microphone and loudspeakers through WebRTC's own audio device module
 //!                 (WASAPI on Windows), with echo cancellation, noise suppression and gain control
-//! --mic tone      a test tone (880 Hz) instead of a microphone; no sound device is touched (bench tests)
+//! --mic tone      a test tone (880 Hz) instead of a microphone; no sound device is touched (bench tests).
+//!                 tone:HZ another pitch, tone:HZ:DBFS with its peak at that level (else about -10.5 dBFS)
 //! --mic file:WAV  a recording instead of a microphone, played round and round (48 kHz, one channel,
 //!                 16 bit); no sound device is touched (bench tests)
 //! --mic none      listen only
@@ -53,6 +54,8 @@ use serde_json::{json, Map, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
 const TONE_HZ: f64 = 880.0;
+/// The test tone's peak: 0.3 of full scale, about -10.5 dBFS (-13.5 dBFS as a level).
+const TONE_PEAK: f64 = 0.3;
 
 // ---- what the person at the console sees, with a copy in a log file --------------------------------
 // Started without a command the program writes everything it shows to voiceroom-log.txt beside
@@ -221,7 +224,7 @@ async fn guided_test() -> Result<()> {
     let speaker = ask("   Loudspeaker: number from the list above, Enter = the system's default: ").await;
     match mic.as_str() {
         "" => {}
-        "t" => o.mic = Mic::Tone(TONE_HZ),
+        "t" => o.mic = Mic::Tone(TONE_HZ, TONE_PEAK),
         "n" => o.mic = Mic::None,
         d => o.mic_device = Some(d.to_string()),
     }
@@ -242,7 +245,8 @@ async fn guided_test() -> Result<()> {
 #[derive(Clone, Copy, PartialEq)]
 enum Mic {
     Platform,
-    Tone(f64),
+    /// pitch in Hz, peak (1: full scale)
+    Tone(f64, f64),
     None,
 }
 
@@ -374,13 +378,27 @@ fn parse(args: &[String]) -> Result<Opts> {
                 o.mic = match v.as_str() {
                     "platform" => Mic::Platform,
                     "none" => Mic::None,
-                    "tone" => Mic::Tone(TONE_HZ),
-                    t if t.starts_with("tone:") => Mic::Tone(t[5..].parse().context("tone:HZ needs a number")?),
+                    "tone" => Mic::Tone(TONE_HZ, TONE_PEAK),
+                    t if t.starts_with("tone:") => {
+                        let mut parts = t[5..].splitn(2, ':');
+                        let hz = parts.next().unwrap_or("").parse().context("tone:HZ needs a number")?;
+                        let peak = match parts.next() {
+                            Some(dbfs) => {
+                                let dbfs: f64 = dbfs.parse().context("tone:HZ:DBFS needs a number of dBFS")?;
+                                if !(-60.0..=0.0).contains(&dbfs) {
+                                    bail!("tone:HZ:DBFS takes -60 to 0 dBFS");
+                                }
+                                10f64.powf(dbfs / 20.0)
+                            }
+                            None => TONE_PEAK,
+                        };
+                        Mic::Tone(hz, peak)
+                    }
                     f if f.starts_with("file:") => {
                         o.mic_file = Some(recording(&f[5..])?);
-                        Mic::Tone(0.0)
+                        Mic::Tone(0.0, TONE_PEAK)
                     }
-                    _ => bail!("--mic is platform, tone, tone:HZ, file:WAV or none"),
+                    _ => bail!("--mic is platform, tone, tone:HZ, tone:HZ:DBFS, file:WAV or none"),
                 }
             }
             "--mic-device" => o.mic_device = Some(val()?),
@@ -554,9 +572,9 @@ fn recording(path: &str) -> Result<Arc<Vec<i16>>> {
     Ok(Arc::new(samples))
 }
 
-/// A steady test tone in place of a microphone, or a recording played round and round, 10 ms at a time.
-/// The source's queue paces it.
-fn tone(source: NativeAudioSource, hz: f64, file: Option<Arc<Vec<i16>>>, stop: Arc<AtomicBool>) {
+/// A steady test tone in place of a microphone, its peak at `peak` (1: full scale), or a recording played
+/// round and round, 10 ms at a time. The source's queue paces it.
+fn tone(source: NativeAudioSource, hz: f64, peak: f64, file: Option<Arc<Vec<i16>>>, stop: Arc<AtomicBool>) {
     tokio::spawn(async move {
         let mut n: u64 = 0;
         while !stop.load(Ordering::Relaxed) {
@@ -567,7 +585,7 @@ fn tone(source: NativeAudioSource, hz: f64, file: Option<Arc<Vec<i16>>>, stop: A
                     continue;
                 }
                 let t = (n + i as u64) as f64 / 48_000.0;
-                *s = (0.3 * (2.0 * std::f64::consts::PI * hz * t).sin() * 32767.0) as i16;
+                *s = (peak * (2.0 * std::f64::consts::PI * hz * t).sin() * 32767.0) as i16;
             }
             n += 480;
             if source.capture_frame(&frame).await.is_err() {
@@ -670,9 +688,9 @@ async fn join(o: &Opts) -> Result<Value> {
     let stop = Arc::new(AtomicBool::new(false));
     let track = match o.mic {
         Mic::Platform => Some(LocalAudioTrack::create_audio_track("microphone", audio.as_ref().unwrap().rtc_source())),
-        Mic::Tone(hz) => {
+        Mic::Tone(hz, peak) => {
             let source = NativeAudioSource::new(AudioSourceOptions::default(), 48_000, 1, 200);
-            tone(source.clone(), hz, o.mic_file.clone(), stop.clone());
+            tone(source.clone(), hz, peak, o.mic_file.clone(), stop.clone());
             Some(LocalAudioTrack::create_audio_track("microphone", RtcAudioSource::Native(source)))
         }
         Mic::None => None,
@@ -686,8 +704,8 @@ async fn join(o: &Opts) -> Result<Value> {
         me.publish_track(LocalTrack::Audio(t.clone()), po).await.context("could not publish the microphone")?;
         say!("microphone on ({})", match o.mic {
             Mic::Platform => "sound device".to_string(),
-            Mic::Tone(_) if o.mic_file.is_some() => "a recording".to_string(),
-            Mic::Tone(hz) => format!("test tone {hz} Hz"),
+            Mic::Tone(..) if o.mic_file.is_some() => "a recording".to_string(),
+            Mic::Tone(hz, peak) => format!("test tone {hz} Hz, peak {:.1} dBFS", 20.0 * peak.log10()),
             Mic::None => String::new(),
         });
     }

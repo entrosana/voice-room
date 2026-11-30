@@ -1,4 +1,4 @@
-# Voice Room native (Rust): handoff, 2026-11-25 (four of the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.9)
+# Voice Room native (Rust): handoff, 2026-11-25 (four of the five from a cloud session, stand-in number 0.7.0, on top of e14's 0.6.10)
 
 > **Newest (cloud session, 2026-11-25): four of the five, stand-in number 0.7.0**, on the session's branch
 > `sygnif-agent/loving-cannon-jp5qxu` with draft pull request 3 against `native-rust`. The owner, asked what
@@ -14,14 +14,13 @@
 > and another signed text. One app cannot have two, and the one that is out there with its key counts: this
 > branch's was taken out (10d4f98; what it was is in the history up to 9bc17eb and in `RESULT.md`). In e14's,
 > read in the code and not changed: while the new version downloads, the app's outer loop waits for it
-> (`update_run` is awaited where the commands are taken; still so in 0.6.9, which looks again before it
-> downloads), so Join, Answer and Decline clicked meanwhile are acted on only when the download has ended,
+> (`update_run` is awaited where the commands are taken; still so in 0.6.10), so Join, Answer and Decline clicked meanwhile are acted on only when the download has ended,
 > and on Windows a download that succeeds ends the app. Its test
 > `test/update.js` was not run here: it signs with the bench's test key, whose private half is on e14 and not
-> in the repository. Its unit tests run (they are among the 45 below).
+> in the repository. Its unit tests run (they are among the 54 below).
 >
-> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.9,
-> ten versions in two days (the entries below); all are merged in here (`native-rust` at 0016701). This
+> **About the number.** It was written as 0.5.6 on top of 0.5.5. Since then e14 published 0.6.0 to 0.6.10,
+> eleven versions in four days (the entries below); all are merged in here (`native-rust` at 8bd96de). This
 > branch called itself 0.6.1 and then 0.6.2, and each time e14 published a version of its own under that
 > number within hours. One number is one build (the owner's rule), and a number one step ahead does not stay
 > free. So the stand-in is 0.7.0 now, out of the way of e14's 0.6.x, and it is still only a stand-in:
@@ -30,22 +29,25 @@
 > higher one) and is merged in again. Beyond that line, so far: 0.6.6 collided with this branch's updater in
 > seven files (taken out first, above); 0.6.8 changed how the microphone is published in the very place where
 > this branch adds Opus's second copy (`engine::publish_options`, `start_mic`, the console tool): both stay,
-> DTX as e14 has it and `loss_floor` called beside it.
+> DTX as e14 has it and `loss_floor` called beside it; 0.6.10 gave the console tool's tone a level where
+> this branch gave it a recording to send (`--mic file:WAV`): both stay. Its limiter lives in the same two
+> vendored files as this branch's encoder wrapper (`voiceroom_hooks.h`, `.cpp`) and beside the loudspeaker
+> choice in `audio.rs`; those merged by themselves, and what the tests say of the two together is below.
 >
-> **After the merge of 0.6.9**, in the cloud session: it builds, `cargo test` 45 + 9, the Windows
-> type-check, **`test/calls.js` 45 of 45** (with e14's new part that clicks through the Remove dialog) with
-> the Linux release build, and the bench tests of the four again (`keysrun.sh`, `blockedrun.sh`,
-> `outrun.sh`, `micrun.sh`, `whistlerun.sh` all pass; `ownring.sh` largest difference 0.007; `rusttest.js`
-> 28 of 28), against the page of `main` at c88b7af with the page's share merged in. For `calls.js` the
-> bench's media server runs on the machine's own address (`LK_NODE_IP=<address> test/bench/setup.sh`; where
-> a proxy is set, the address also goes into `NO_PROXY`): the test's browser has no microphone and then
-> never reaches 127.0.0.1. Both need the virtual display (`source test/drive.sh; xvfb`). Still e14's before
-> this is published: the same tests with the EXE under Wine, as for 0.6.9. The measurements of the second
-> copy (`RESULT.md`) were made while the app always sent with DTX; since 0.6.8 the site says whether, and
-> says no. For what was measured, a talker's packets, that changes nothing: with DTX off packets also flow
-> in silence, each with its copy, at the same bitrate. (`keysrun.sh` failed one step in two of three
-> runs here, by its own doing: it gave the keyboard to another window before that window was on the screen, and X
-> refused. It waits for the window now; five runs of five pass.)
+> **After the merge of 0.6.10**, in the cloud session: it builds, `cargo test` 54 + 9, the Windows
+> type-check, **`test/calls.js` 45 of 45** with the Linux release build, and the bench tests of the four
+> again (`keysrun.sh`, `blockedrun.sh`, `outrun.sh`, `micrun.sh`, `whistlerun.sh` all pass; `ownring.sh`
+> largest difference 0.006; `rusttest.js` 28 of 28), against the page of `main` at c88b7af with the page's
+> share merged in. e14's `test/playout.sh` gives on this build what it gave on 0.6.10: a guest at −2 dBFS at
+> 100 % plays at −4.0 dBFS with its peak at −1.00 dBFS, the limiter taking up to 5.1 dB off; a guest at
+> −10.5 dBFS is left untouched (−7.5 dBFS). One spot of `test/lossrun.js` again, because the limiter's hook
+> and this branch's encoder wrapper share a file: encrypted room, 10 % set (8.9 % lost in that run), the
+> native tool talking: 1.29 % of the sound made up, 1116 of 1364 packets carried the second copy, 56.3
+> kbit/s (before the merges 2.2 %; single runs spread that far). For `calls.js` the bench's media server
+> runs on the machine's own address (`LK_NODE_IP=<address> test/bench/setup.sh`; where a proxy is set, the
+> address also goes into `NO_PROXY`): the test's browser has no microphone and then never reaches 127.0.0.1.
+> Both need the virtual display (`source test/drive.sh; xvfb`). Still e14's before this is published: the
+> same tests with the EXE under Wine, as for 0.6.10.
 >
 > **`test/layout.sh` fails in one card, and not through this branch: the app and the page put the calls
 > switch in different places.** In "Name and password" the app (since 0.6.1) has "Calls ring on this computer"
@@ -76,8 +78,8 @@
 >    (an audio encoder that wraps WebRTC's own, `LossFloorEncoder`; one line in `peer_connection_factory.cpp`)
 >    and the `windows-sys` part `Win32_UI_Input_KeyboardAndMouse`. If it does not compile, the error goes back
 >    to the cloud session or is fixed there; nothing else in the build changed.
-> 2. **The checks as for 0.6.9** (unit tests, `rusttest.js`, the DTX runs, `leakscan.js`, `test/calls.js`
->    and `test/update.js`, with the EXE under Wine where 0.6.9 had them).
+> 2. **The checks as for 0.6.10** (unit tests, `rusttest.js`, the DTX runs, `test/playout.sh`, `leakscan.js`,
+>    `test/calls.js` and `test/update.js`, with the EXE under Wine where 0.6.10 had them).
 > 3. **On his PC, what to look at and what the log says** (`voiceroom-native-log.txt`):
 >    - Loudspeaker: with a headset plugged in, Options has "Your loudspeaker"; picking one moves the others'
 >      voices there at once; unplugged, the system's own takes over within 3 s. Log: `loudspeakers: A | B`,
@@ -240,6 +242,329 @@
 >   it); part 3 now raises to NEWER, not a fixed "0.6.9". The owner's 0.6.6 meanwhile reached 0.6.8 at 10:42 through
 >   the menu's "Check for updates" (nginx). Apps from 0.6.6 to 0.6.8 keep the old way, so their offer can go stale at
 >   a publish; the README tells them to use "Check for updates" then.
+> - **0.6.10 (built 2026-11-25 on the owner's «Yes, build 0.6.10» (~21:30), after Voice Room Research handed over
+>   the clipping finding; PUBLISHED 2026-11-27 02:22 on the owner's «Publish 0.6.10» (after Research's all-clear: its
+>   SFU load test needed e14 quiet until 23:54); the live windows-native.json's "sig" verified against `update::KEY`,
+>   the live EXE is the gate build, the page shows "Windows native 0.6.10"; zip
+>   Bridge/from-sygnif/voiceroom-0.6.10-windows-x64.zip (191d4f0b…0bcf96); committed and pushed 2026-11-30 on the owner's «yes» (signature checked again that day); EXE sha256
+>   f438889568f06f2e…0b655d0, 41710592 bytes; gate
+>   (scratchpad gate0610.sh, fourth run 22:12-22:26, the first three stopped on faults in the new tests, see below):
+>   unit 50+50, rusttest 28, the playout in the real app 4 runs, leak clean, calls 45 + 18, update bench 31/31, dry
+>   publish signed): the volume above 50 % without clipping. WebRTC's
+>   volume for each voice goes up to 1 only; the boost and a limiter run in the playout hook.**
+>   Up to 0.6.9 `audio::set_volume` gave WebRTC's volume for each voice 0 to 2. WebRTC applies it before the mix with
+>   `AudioFrameOperations::ScaleWithSat`, which saturates at 16 bit. On Research's bench a voice 3 dB louder than its
+>   speech clipped at 100 %, and one 6 dB louder from 75 % (MESSUNGEN-2026-11-25.md, Phase 5).
+>   - `voiceroom_set_playout_volume` now takes 0 to 1; the C++ side clamps there too.
+>   - `voiceroom_set_playout_hook` replaces the look-only render hook. It gets every channel of WebRTC's render
+>     pre-processing.
+>   - In that hook runs `src/app/limiter.rs`, Bird's Android 2.21 `PlayoutLimiter` ported: ceiling 29204 (about
+>     −1 dBFS), release 0.15 s, 10 pieces of about 1 ms per 10 ms block. No boundary is above the gain that either
+>     neighbouring piece allows; only a peak in a block's first piece meets a step at the block's start.
+>   - Two small additions to Android's: one gain for every channel, and the boost glides over one block when the
+>     volume moves.
+>   - The hook is always attached (`audio::start`). The render pre-processor itself has been in the audio processing
+>     since 0.5.1, so WebRTC already wrote its render buffer back into what plays. It works at the echo canceller's
+>     rate and keeps the channels. Measured (unit test, real WebRTC): a 48 kHz microphone gives the hook 32 kHz in
+>     2 channels (this WebRTC's `maximum_internal_processing_rate` is 32000); a 16 kHz microphone, or none processed
+>     yet, gives 16 kHz, and a 10 kHz tone then comes out 35.4 dB down.
+>   - The playout log (`VOICEROOM_PLAYOUT_LOG`) now also gives the peak, the limiter's deepest cut, and how many
+>     samples were above the ceiling and above full scale before it. Once per change, the app logs at what rate the
+>     sound to be played comes through.
+>   - Console tool: `--mic tone:HZ:DBFS`.
+>
+>   Tests:
+>   - `limiter.rs`, 8 unit tests: exact boost below the ceiling; sample for sample at 50 %; nothing over the ceiling
+>     at 8, 16, 32 and 48 kHz (tones, bursts, clicks at every place in a block); a loud tone stays one tone; the
+>     release; one gain for two channels; the glide; odd blocks. In none of them does the safety clamp have to cut.
+>   - `audio::the_volume_and_the_limiter_work_inside_webrtc`: the real audio processing with the echo canceller, the
+>     microphone first, then `process_reverse_stream`.
+>   - `test/playout.sh`: the real app on the bench, a guest's tone, the app's playout log.
+>
+>   The gate's first three runs stopped on faults in the new tests, each fixed:
+>   - the WebRTC test expected 48 kHz, but this WebRTC processes at 32 kHz at most;
+>   - an apostrophe in a `${3:?…}` message of `test/playout.sh` opened a quote;
+>   - the playout step ran `prep.sh`, which deleted the encrypted room "Crypt" that the leak test needs.
+>
+>   In the real app on the bench (`test/playout.sh`). The app's own microphone is its test tone, so WebRTC worked at
+>   16 kHz there.
+>   - A guest at −2 dBFS, at 100 %: −4.0 dBFS, peak −1.00 dBFS. The limiter took 5.1 dB off. About 18,300 samples a
+>     second were above full scale before it: what 0.6.9 cut flat.
+>   - The guest at −10.5 dBFS, at 100 %: −7.4 dBFS, untouched (the earlier volume test in RESULT.md: −7.5).
+>   - −2 dBFS at 50 %: −5.0 dBFS, peak −1.94 dBFS, untouched.
+>   - The EXE under Wine: the same as the Linux build.
+>
+>   Found on the way, older than this version (since 0.5.1 put the render pre-processing in): everything played goes
+>   through WebRTC's processing rate.
+>   - 32 kHz with a 48 kHz microphone: sound above about 16 kHz is gone.
+>   - 16 kHz with a 16 kHz microphone, or before any microphone has been processed (listening without one): a 10 kHz
+>     tone comes out 35.4 dB down.
+>   - The page in a browser plays the full band.
+>   - A fix would be its own step. Either `maximum_internal_processing_rate = 48000` in `as_a_browser` plus the
+>     processing set up at 48 kHz from the start (this also changes what the microphone sends), or the limiter after
+>     the processing instead of in it (then the echo canceller's reference lacks the boost).
+>
+>   On the way back to 48 kHz a peak can land at up to −0.98 dBFS (unit tests), inside the ceiling's 1 dB.
+>   Not checked: a real Windows PC (Wine runs without a sound driver here), and the echo canceller with the limiter at
+>   work (no loudspeaker and microphone on e14).
+> - **RED with two copies (0.6.11): what our stack can switch, and what reacts to a tight link (2026-11-27, read
+>   only, on the owner seat's request; nothing built or changed).** On hold: the owner wants RED ×2 only with care,
+>   because on a weak link the extra ~40 kbit/s per sender can cause loss itself; Research first measures RED ×2 and
+>   the 40 kbit/s floor behind bandwidth caps (relayed by the owner seat). Read for this: LiveKit SDK 0.11.0 (cargo
+>   registry), libwebrtc a545de4 (m150, the source of our prebuilt) and LiveKit server v1.13.11 (the VPS's), the last
+>   two from GitHub.
+>   1. **RED on or off is set per publication, when the microphone is published; the number of copies once per
+>      WebRTC factory.**
+>      - On or off: `engine::publish_options` takes join.php's `red` (per backend, `site/join.php:273`), never with
+>        encryption (`src/engine.rs:134-141`); the SDK sends it as `disable_red` in the AddTrackRequest
+>        (`livekit-0.11.0/src/room/participant/local_participant.rs:412`). The server puts audio/red first only for
+>        a new audio section whose track allows RED (`setCodecPreferencesOpusRedForPublisher`,
+>        `pkg/rtc/participant_sdp.go:264-323`). Our WebRTC offers red/48000/2 beside Opus without any field trial
+>        (`media/engine/webrtc_voice_engine.cc:408-424`).
+>      - No switch on a published track: the server orders only new sections, and `RtpSender::SetParameters`
+>        cannot drop RED either, because the send codec is chosen with RED left out and RED is attached whenever it
+>        was negotiated ahead of Opus (`webrtc_voice_engine.cc:1386-1410, 1450-1460`); our Rust
+>        `RtpEncodingParameters` has no `codec` field anyway. Switching means unpublishing and publishing the
+>        microphone again in the same connection, without a reconnect; the listeners lose that voice meanwhile (how
+>        long: not measured).
+>      - The number of copies: `WebRTC-Audio-Red-For-Opus` = `Enabled-N`, 0 to 9, otherwise 1
+>        (`modules/audio_coding/codecs/red/audio_encoder_copy_red.cc:46-62`). It is read whenever a RED encoder is
+>        built, that is when the send codec is set up at publishing (`audio/audio_send_stream.cc:636-645`), from the
+>        factory's Environment. Ours gets fixed views when the `PeerConnectionFactory` is made
+>        (`vendor/webrtc-sys/src/peer_connection_factory.cpp:123-140`; no global field-trial string is set anywhere),
+>        and the SDK makes a new factory only after the last user of the old one is gone
+>        (`livekit-0.11.0/src/rtc_engine/lk_runtime.rs`, a `Weak`; whether our app lets it go between rooms: not
+>        checked). So R1 as planned (a fixed `Enabled-2`) holds for the whole run. A switch is a small vendored
+>        change: a view whose `Lookup` returns a number the app sets (like the volume hook), so each publish builds
+>        its RED encoder with the current number. A running microphone takes it only with a republish. Not built.
+>      - The listeners: the server hands RED with several blocks on unchanged to every listener that negotiated RED
+>        and unpacks it only for the others (Research, `transport_server.md`; `pkg/sfu/receiver_base.go`). The
+>        sender's copies reach every such listener's downlink, whatever that link; nothing in our app lets a
+>        listener decline them.
+>   2. **The step-down 48 → 24 kbit/s follows only the media server's rating of this participant.**
+>      - The local participant's `ConnectionQualityChanged` (`src/app/session.rs:2298-2300`) goes to `link_rated`
+>        (`:1991-2006`). Poor or Lost: at once `lower()` (96 → 48, 48 → 24, Saver 24 → 16; `:467-473`) through
+>        `set_send_bitrate`, which sets `encodings[0].max_bitrate_bps` with `SetParameters`
+>        (`vendor/webrtc-sys/src/voiceroom_hooks.cpp:266-300`), without a new join. Back to the chosen rate after
+>        15 s of Good or Excellent (`RECOVER_AFTER`, `:477`; a Poor in between starts the wait again). The user's
+>        setting only picks the rate to start from (24/48/96, `src/app/main.rs:70`). The app measures no loss itself
+>        and uses no bandwidth estimate.
+>      - LiveKit's rating is the worst of all the participant's published tracks (the server's view of our uplink)
+>        and all its subscribed tracks (its receiver reports: our downlink) (`pkg/rtc/participant.go:1861-1904`).
+>        Loss on our downlink therefore lowers our microphone too.
+>      - A track's score comes mainly from its loss, weighted, plus RTT, jitter and bitrate where the direction
+>        counts them (`pkg/sfu/connectionquality/scorer.go:73`); a window without packets gives Lost when RTCP has
+>        stopped too, else Poor (`:417-424`). The loss weight goes by codec (LiveKit's comments,
+>        `connectionstats.go:405-430`): Opus falls to Poor at 7.5 % loss (11.25 % with FEC), RED at 15 % (22.5 %
+>        with FEC). The weight does not know the number of copies.
+>      - For RED ×2: the step-down comes no sooner than with one copy, and with RED only at about twice the raw
+>        loss of plain Opus. When it comes, each copy shrinks with the Opus rate (it is a copy of an earlier frame),
+>        but the number of copies stays.
+>   3. **Nothing adapts our audio to a bandwidth estimate.**
+>      - Our LiveKit sets up no transport-wide congestion feedback for audio: the publisher's audio gets mid, rid,
+>        audio-level and abs-capture-time and only NACK; transport-cc is for video (`pkg/rtc/config.go:128-199`).
+>      - libwebrtc puts an audio stream into the bandwidth allocation only when a congestion-control feedback was
+>        negotiated for audio (`include_in_congestion_control_allocation = rtcp_cc_ack_type.has_value()`,
+>        `webrtc_voice_engine.cc:769-770, 1303-1316`) or with the field trial `WebRTC-Audio-ABWENoTWCC`
+>        (`audio_send_stream.cc:156-157, 367-377`). Neither applies, so no bandwidth update reaches our microphone;
+>        Opus sends at the rate the app sets. With RED, every change after the first is lower by the per-packet
+>        overhead: see the adapt-RTT entry, point 3 (2026-11-28).
+>      - Inside the allocation nothing would move either: min and max are both the target, and the target is our
+>        `max_bitrate` (`webrtc_voice_engine.cc:1080-1101`; audio always gets its minimum,
+>        `audio_send_stream.cc:845`). Adaptive ptime is off (`libwebrtc-0.4.1/src/native/rtp_parameters.rs:250`).
+>      - ANA, the audio network adaptor, runs only with `AudioOptions::audio_network_adaptor` and a config
+>        (`webrtc_voice_engine.cc:200-204`); neither the SDK nor our vendored code sets them.
+>      - The RED encoder hands bandwidth and loss on to Opus and never changes its own number of copies
+>        (`audio_encoder_copy_red.cc:243-254`); it only leaves out copies that do not fit the packet (Research, R1).
+>      - What does follow the link is Opus' in-band FEC, after the loss the server reports for our uplink (Research,
+>        R4). So RED ×2 would not be reduced when a link gets tight; the only reaction is the step-down in 2, which
+>        lowers the rate, not the copies.
+>
+>   For the plan after Research's caps measurement: the number of copies could come from join.php per backend, as
+>   `red` and `dtx` do, and apply at the next publish; changing it during a call takes a republish and a gap for
+>   every listener.
+> - **Rate adaptation on the sender's RTT: how it maps onto the app, and how long a republish silences a voice
+>   (2026-11-27 22:35, read only plus one bench measurement, on the owner seat's brief
+>   `~/voice-room/research/AUFTRAG-adapt-rtt-2026-11-27.md` with the amendment of 22:25 in `research/ADAPT-RTT-STATUS.md`;
+>   nothing built; building starts once the page version has passed Research's bench).** RED ×2 (0.6.11) is dropped;
+>   RED stays at one copy, off in E2EE rooms.
+>   1. **The readings.** `LocalAudioTrack::get_stats()` asks libwebrtc for the sender's report (`GetStats(sender)`,
+>      webrtc-sys `rtp_sender.cpp:169-174`). It holds our outbound-rtp and, through its `remote_id`, the remote-inbound-rtp
+>      built from the media server's receiver reports (libwebrtc a545de4 `pc/rtc_stats_traversal.cc:99-102`,
+>      `pc/rtc_stats_collector.cc:1125-1171`). Fields (`libwebrtc-0.4.1/src/stats.rs:174-185, 328-342, 450-456`;
+>      filled at `rtc_stats_collector.cc:912-932`):
+>      - `remote_inbound.round_trip_time`, in seconds, set only once a report carried an RTT;
+>      - `remote_inbound.round_trip_time_measurements`, one more per report with an RTT;
+>      - `received.packets_lost`, cumulative;
+>      - `stream.ssrc`;
+>      - `rtc.timestamp`, when the report arrived;
+>      - `packets_sent` of the outbound-rtp, for the loss ratio.
+>
+>      The app already polls `track.get_stats()` every 80 ms in `own_level` (`src/app/session.rs:1782-1830`: the meter
+>      and `VOICEROOM_SENT_LOG`). The new reader goes there and passes on only a new measurement (the count grew). A new
+>      SSRC (a republish, a full reconnect) starts the counters again, and the loss window restarts with it.
+>
+>      **The upload half of the RTT is new only with each of our sender reports** (Bird 22:55, Research 22:46 in
+>      `research/ADAPT-RTT-STATUS.md`). RTT = arrival of the receiver report − LSR − DLSR. LiveKit's receiver report comes
+>      about every second, but libwebrtc sends an audio sender report only every 5 s (`media/base/media_config.h:84`;
+>      video 1000 ms, `:75`). So between two of them every "new" measurement repeats one upload sample.
+>      - The app can change this; the page cannot. `RTCConfiguration::set_audio_rtcp_report_interval_ms`
+>        (`api/peer_connection_interface.h:388-393`, a545de4) sets `media_config.audio.rtcp_report_interval_ms`. That
+>        value reaches the audio send stream's RTCP module (`webrtc_voice_engine.cc:1550` → `audio_send_stream.cc:142`).
+>      - Neither the SDK's `RtcConfiguration` nor ours exposes it. The vendored `to_native_rtc_configuration`
+>        (`vendor/webrtc-sys/src/peer_connection.cpp:36-61`) builds the native configuration from the ICE servers, the
+>        gathering policy, the transport type and SNAP only, so audio stays at 5000 ms.
+>      - The fix is one line there: `rtc_config.set_audio_rtcp_report_interval_ms(1000)`. That function serves both
+>        the creation and `set_configuration` (`:112`). It has to, because media_config cannot change after creation:
+>        `ApplyConfiguration` copies only the mutable fields and rejects any other difference with INVALID_MODIFICATION
+>        (`pc/peer_connection.cc:297-337`), and the SDK calls `set_configuration` on a resume.
+>      - Cost: about one more sender report a second, under 1 kbit/s [derived].
+>      - Not built, and not measured whether the app's RTT then really moves every second.
+>      - Android: no such setting in the Java API or JNI at a545de4 (`sdk/android/api/org/webrtc/PeerConnection.java`,
+>        `sdk/android/src/jni/pc/peer_connection.cc`); the Android SDK's own libwebrtc build was not checked.
+>   2. **The decision** goes into one pure struct in a new `src/app/adapt.rs`.
+>      - It is fed one sample at a time (time, RTT, lost, sent, SSRC) plus LiveKit's rating of this device, which counts
+>        only when it is Lost. It returns the rate and the reason.
+>      - Unit tests drive it with scripted samples, as `VOICEROOM_TEST_LINK` drives `link_rated` today.
+>      - It is a port of Bird's `~/voice-room/site/rate.js` (22:28, built from the amended spec, not committed), with
+>        Bird's details:
+>        - two reports between two readings count as two readings, at their mean;
+>        - a step down clears the readings;
+>        - LiveKit's 'lost' counts only after `stale_ms` without a new RTT;
+>        - a reconnect resets the baseline, the readings and the hold;
+>        - a republish restarts only the loss counters;
+>        - the loss is unknown while fewer than half of a 20 ms stream's packets went out.
+>
+>        For parity, Bird's fluid-model scenarios (29 checks) also drive the Rust struct: same steps at the same times.
+>      - It follows the amended spec:
+>        - baseline = the smallest per-minute minimum of the last 10 minutes and the running one; a higher one only if
+>          no packet was lost meanwhile;
+>        - reset on `RoomEvent::Reconnected` (`session.rs:2292`), which the SDK sends after a resume with ICE restart and
+>          after a full reconnect (`livekit-0.11.0/src/room/mod.rs:1735, 1847`);
+>        - queue = the smallest of the last 3 new RTTs above baseline + 50 ms;
+>        - flat = the smallest of the last 5 within baseline + 20 ms;
+>        - loss = lost / sent over 5 to 10 s;
+>        - hold before a step up 15 s, doubled up to 120 s when a queue follows within 30 s of a step up, back to 15 s
+>          after 10 minutes without one.
+>      - The room loop keeps its places for it: the state `weak`/`recover_at` (`session.rs:2248-2252`), the 15 s timer
+>        (`:2436-2440`) as the hold, and LiveKit's rating (`:2298-2300`).
+>      - `link_rated` and `lower()` (`:1991-2006`, `:467-473`) stay as the rule while join.php sends no adapt parameters.
+>   3. **The rate** moves as today, with no republish and no gap: `send_at` → `audio::set_send_bitrate` →
+>      `voiceroom_set_send_bitrate` (`SetParameters` on `max_bitrate`, `vendor/webrtc-sys/src/voiceroom_hooks.cpp:266-300`).
+>      - Levels as amended: a queue sends every level to 24 kbit/s.
+>      - Loss alone never goes below 40: High 96 → 48, Standard stays at 48.
+>      - Saver is unchanged (Gianson's open question).
+>      - E2EE rooms follow the same rules; `po.red` is already off there (`src/engine.rs:138`).
+>      - **With RED on, every rate change after the first lands below what is set** (2026-11-28, read only, on
+>        Research's Chrome finding). Our prebuilt (a545de4) takes the same path as Chrome 149. `AudioEncoderCopyRed`
+>        does not override `OnReceivedTargetAudioBitrate` (the prebuilt's `audio_encoder_copy_red.h:72-78`). The
+>        base class hands a new target to `OnReceivedUplinkBandwidth` (`api/audio_codecs/audio_encoder.cc:99-101`),
+>        and Opus subtracts the per-packet overhead there (`audio_encoder_opus.cc:536-541`). Chrome against the
+>        same server: 20 bytes, 8 kbit/s; ours not measured.
+>        - The rate at publish lands exactly: it reaches Opus before RED is put around it
+>          (`audio/audio_send_stream.cc:607-609`, then `:638-645`). Every `SetParameters` change goes through
+>          `:692-697`.
+>        - So 0.6.10 already sends "24" as about 16 after a `lower()`, and comes back at about 40, not 48. That
+>          holds wherever join.php's `red` is on and the room is not encrypted [derived].
+>        - The port compensates as the page does from v3.1 (Bird, 2026-11-28 02:35). It takes `red_extra` from
+>          join.php's `adapt` (default 8000; 0 turns it off) and adds it to every change after publishing while the
+>          microphone sends RED. Nothing is set at publish: the rate in the publish options lands exactly.
+>        - **A change in the stream's first moments lands 14.4 kbit/s low, not 8** (Research 02:31: v3's set at
+>          publish landed at 41600). Until the server's first receiver report acknowledges the SSRC, libwebrtc
+>          counts the MID header extension at its full 16 bytes, so 36 bytes a packet instead of 20
+>          (`modules/rtp_rtcp/source/rtp_sender.cc:100-108`, `:789-798`, `:328-334`). The send stream checks the
+>          overhead on every RTCP packet (`audio/audio_send_stream.cc:499-504`), but Opus only stores it and keeps
+>          its target until the next change (`audio_encoder_opus.cc:563-570`). Every new publish (new SSRC) starts
+>          at 36 again.
+>          - For parity with v3.1: if `target` is still more than 1000 bit/s off the rate 5 s after a change, set
+>            it once more 1 bit/s apart (once per rate and once per new sender), and log `adapt-target`.
+>          - **0.6.10 has one such set.** Turning the microphone on after joining without one calls `send_at` right
+>            after `start_mic` published it (`src/app/session.rs:2335-2346`). At the chosen rate nothing happens:
+>            the hook skips an unchanged rate (`vendor/webrtc-sys/src/voiceroom_hooks.cpp:285-288`). If the link is
+>            rated weak at that moment, it sets `lower()`: with RED, Standard "24" lands at about 9.6, High "48" at
+>            33.6 and Saver "16" at Opus's floor of 6 (`audio_encoder_opus_config.h:29`) [derived], until the
+>            recovery 15 s after a good rating. Joining with a microphone (`:2208`) sets nothing afterwards.
+>          - The port publishes at the current rate instead (`lower(chosen)` in the publish options while weak) and
+>            drops that set.
+>          - Not checked: whether the SDK's full reconnect publishes again with the join's options. 0.6.10 does not
+>            set its rate again after `Reconnected` (`src/app/session.rs:2292-2295`), so the two could disagree
+>            until the next change (Bird's edge, 01:25).
+>        - The minute line logs `target`: the encoder's real rate, `OutboundRtpStats.outbound.target_bitrate`, from
+>          the same `get_stats()`. It is filled for audio at `pc/rtc_stats_collector.cc:776-777`.
+>        - Details: research/ADAPT-RTT-STATUS.md, Rust 2026-11-28 01:20.
+>   4. **join.php**: `Join` (`src/api.rs:79-96`) gets the reply's `adapt` object, read in `join_from` (`:199-216`) next
+>      to `red` and `dtx`. Bird's keys:
+>      - `levels` (normal / loss alone / queue per level: saver 24/24/24, standard 48/48/24, high 96/48/24 kbit/s);
+>      - `every_ms`;
+>      - `queue_ms`, `queue_readings`;
+>      - `flat_ms`, `flat_readings`;
+>      - `up_after_ms`, `relapse_ms`, `hold_max_ms`, `hold_reset_ms`;
+>      - `loss_pct`, `loss_window_ms`, `loss_floor`;
+>      - `stale_ms`;
+>      - `base_minutes`, `rise_loss_pct`.
+>
+>      As in rate.js `params()`, every number is checked and falls back to rate.js's DEFAULTS. Without the object the
+>      app keeps 0.6.10's rule (LiveKit's poor/lost), and an older app ignores it. So the site decides, per backend, as
+>      with `red` and `dtx` (`site/join.php:273, 278`; Bird's `voice_adapt()` in `data/lib.php` merges overrides from
+>      config.php and the backend).
+>   5. **Logging**: the page's lines, in app.log instead of today's "mic quality: …":
+>      - per step: `adapt {"from":48000,"to":24000,"reason":"rtt","rtt":0.312,"baseline":0.021,"loss":0,"hold":15,"level":"standard"}`,
+>        with reason rtt | loss | lost | up | level;
+>      - once a minute: `adapt-rtt {"n":..,"min":..,"median":..,"p90":..,"baseline":..,"loss":..,"rate":..,"level":..}`.
+>
+>      So Research's bench reads the app the same way as the page.
+>   6. **How long a republish silences a voice** (measured; the note for "RED off" as a possible later step).
+>      - Setup:
+>        - a throwaway LiveKit 1.13.11 (the VPS's version) in its own container;
+>        - talker and listener: the page's own client, livekit-client 2.22.2, in headless Chromium;
+>        - the talker's microphone: a steady tone file (−11 dBFS, no silent stretch);
+>        - everything the listener plays, measured as one mix in 10 ms blocks on its audio clock;
+>        - added round trip: netem on the server's link, so talker and listener both get it;
+>        - mouth-to-ear delay from mute marks in the same run;
+>        - ten republishes per row, RED of the new track off and on in turn (no difference).
+>
+>        Medians, with the maximum in brackets:
+>
+>        | round trip added | mouth-to-ear | old down, then new up: silence heard | its time without real voice | new up first, then old down |
+>        |---|---|---|---|---|
+>        | none (bench, ~1 ms) | 96-114 ms | 21 ms (42), in two runs | 54 and 67 ms (81) | no silence, 4 of 4 |
+>        | +50 ms | 157-164 ms | 127 ms (149) | 150 ms (169) | no silence, 4 of 4 |
+>        | +100 ms | 203-209 ms | 223 ms (245) | 269 ms (291) | no silence, 4 of 4 |
+>
+>      - "Without real voice" runs from the old track's last real sound to the new one's first. The last real sound is
+>        the talker's stop, at the start of `unpublishTrack`, plus the mouth-to-ear delay. The listener's decoder filled
+>        the rest of that time by stretching the old tone.
+>      - So a plain republish costs about 60 ms plus twice the round trip: 120 to 180 ms at the 30 to 60 ms of a home or
+>        mobile link [derived from the three rows].
+>      - Publishing the new track before taking the old one down left no gap in any run.
+>        - LiveKit 1.13.11 accepted the second microphone track.
+>        - For a moment the listener gets both, the same voice from the same microphone.
+>        - For about one round trip the uplink carries two streams.
+>      - The listener reused its two receivers in turn, so a new track needed no new subscription.
+>      - Not measured:
+>        - the Rust SDK as the talker. Its `unpublish_track` does not wait for the negotiation, and `publish_track` waits
+>          for the AddTrack answer; the offer then goes out 150 ms after the last change (`PUBLISHER_NEGOTIATION_FREQUENCY`,
+>          `livekit-0.11.0/src/rtc_engine/rtc_session.rs:93, 2578-2595, 2672-2690`), at once if the server sets
+>          fast_publish (not checked). At a 50 ms round trip that is about the page's time [derived];
+>        - the Rust app and Android as listeners.
+>      - Tools in `test/repub/`: `RB=<site bench> [DELAY=ms] test/repub/run.sh`. Raw results are in `test/repub/results/`.
+>        Never the live rooms; no sound device (tone file, Chromium muted and kept away from the sound server).
+>   7. **Next, on the owner seat's word.** The page passed the bench with v3.1 (Research, 2026-11-28 04:42).
+>      - The controller with its unit tests (rate.js v3.1, or v4.1 if the seat takes the fast path), the reader in
+>        `own_level`, and the join.php object.
+>      - The sender report interval as a switch, at libwebrtc's 5000 ms by default as on the page: an environment
+>        variable for the bench, a join.php key only if the seat takes it (the one line in `to_native_rtc_configuration`,
+>        noted in VENDOR.md). Research 04:42: a report sent in a speech pause reads the empty queue and restarts the
+>        12 s window (the first step at 96 kbit/s came after 20 to 33 s). At 1000 ms nearly every pause of a second or
+>        more gets a report, so the window needs 12 s of speech without one: perhaps sooner on the test file, likely
+>        later in conversation [derived]. Measure it as an A/B on the bench.
+>      - Then the gate as for 0.6.10, plus Research's capped conditions with the app as the sender (`test/` has no cap of
+>        its own; the helper image `vr-netem:1` works as a sidecar in a bench container's network).
+>      - Two ideas for the seat (Rust 04:45 in the status file): a reading that follows a pause neither counts nor
+>        restarts the window (spec, Bird's call); NetEQ's forget factor through the field trial
+>        `WebRTC-Audio-NetEqDelayManagerConfig` for the listener's delay after a cap (app only, the page can't).
+>
+>      Commit and publishing only on Gianson's own word in this window.
 > - **0.6.5 (2026-11-24, PUBLISHED 23:41 on the owner's «publish 0.6.5 when green», committed and pushed on his
 >   «commit and push 0.6.5»; EXE sha256 a77db2b83764f72e…aaf72, 41520640 bytes; zip
 >   Bridge/from-sygnif/voiceroom-0.6.5-windows-x64.zip; gate: unit 34+34, rusttest 28, leak clean, calls 37 + 10

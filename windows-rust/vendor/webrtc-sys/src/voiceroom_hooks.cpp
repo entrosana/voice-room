@@ -23,39 +23,59 @@
 namespace {
 
 std::atomic<voiceroom_frame_hook> g_capture_hook{nullptr};
-std::atomic<voiceroom_frame_hook> g_render_hook{nullptr};
+std::atomic<voiceroom_playout_hook> g_playout_hook{nullptr};
 
-class HookProcessing : public webrtc::CustomProcessing {
+class CaptureProcessing : public webrtc::CustomProcessing {
  public:
-  HookProcessing(std::atomic<voiceroom_frame_hook>* hook, bool may_change)
-      : hook_(hook), may_change_(may_change) {}
-
   void Initialize(int sample_rate_hz, int /* num_channels */) override {
     sample_rate_hz_ = sample_rate_hz;
   }
 
   void Process(webrtc::AudioBuffer* audio) override {
-    voiceroom_frame_hook hook = hook_->load(std::memory_order_acquire);
+    voiceroom_frame_hook hook = g_capture_hook.load(std::memory_order_acquire);
     if (!hook || !audio || audio->num_channels() == 0 || audio->num_frames() == 0) {
       return;
     }
     float* const* ch = audio->channels();
     hook(ch[0], audio->num_frames(), sample_rate_hz_);
-    if (may_change_) {
-      // a microphone with more than one channel: all of them carry the filtered first one
-      for (size_t c = 1; c < audio->num_channels(); ++c) {
-        std::memcpy(ch[c], ch[0], audio->num_frames() * sizeof(float));
-      }
+    // a microphone with more than one channel: all of them carry the filtered first one
+    for (size_t c = 1; c < audio->num_channels(); ++c) {
+      std::memcpy(ch[c], ch[0], audio->num_frames() * sizeof(float));
     }
   }
 
-  std::string ToString() const override { return "voiceroom hook"; }
+  std::string ToString() const override { return "voiceroom capture hook"; }
 
   void SetRuntimeSetting(webrtc::AudioProcessing::RuntimeSetting /* setting */) override {}
 
  private:
-  std::atomic<voiceroom_frame_hook>* const hook_;
-  const bool may_change_;
+  int sample_rate_hz_ = 48000;
+};
+
+// WebRTC's render pre-processing: the mix that is about to be played, before the echo canceller takes it
+// as its reference. With this processing in place WebRTC writes the processed sound back into what plays
+// (AudioProcessingImpl::ProcessReverseStream copies it out whenever a render pre-processor is set). It
+// works at the echo canceller's rate (the microphone's, at most 32 kHz in this WebRTC, 16 kHz before any
+// microphone) and keeps the render channels (multi_channel_render is on by default here).
+class PlayoutProcessing : public webrtc::CustomProcessing {
+ public:
+  void Initialize(int sample_rate_hz, int /* num_channels */) override {
+    sample_rate_hz_ = sample_rate_hz;
+  }
+
+  void Process(webrtc::AudioBuffer* audio) override {
+    voiceroom_playout_hook hook = g_playout_hook.load(std::memory_order_acquire);
+    if (!hook || !audio || audio->num_channels() == 0 || audio->num_frames() == 0) {
+      return;
+    }
+    hook(audio->channels(), audio->num_channels(), audio->num_frames(), sample_rate_hz_);
+  }
+
+  std::string ToString() const override { return "voiceroom playout hook"; }
+
+  void SetRuntimeSetting(webrtc::AudioProcessing::RuntimeSetting /* setting */) override {}
+
+ private:
   int sample_rate_hz_ = 48000;
 };
 
@@ -123,7 +143,7 @@ class ApmBuilder : public webrtc::AudioProcessingBuilderInterface {
  public:
   ApmBuilder() {
     builtin_.SetCapturePostProcessing(livekit_ffi::voiceroom_capture_processing());
-    builtin_.SetRenderPreProcessing(livekit_ffi::voiceroom_render_processing());
+    builtin_.SetRenderPreProcessing(livekit_ffi::voiceroom_playout_processing());
   }
 
   absl_nullable webrtc::scoped_refptr<webrtc::AudioProcessing> Build(
@@ -159,11 +179,11 @@ void voiceroom_peer_removed(webrtc::PeerConnectionInterface* peer) {
 }
 
 std::unique_ptr<webrtc::CustomProcessing> voiceroom_capture_processing() {
-  return std::make_unique<HookProcessing>(&g_capture_hook, true);
+  return std::make_unique<CaptureProcessing>();
 }
 
-std::unique_ptr<webrtc::CustomProcessing> voiceroom_render_processing() {
-  return std::make_unique<HookProcessing>(&g_render_hook, false);
+std::unique_ptr<webrtc::CustomProcessing> voiceroom_playout_processing() {
+  return std::make_unique<PlayoutProcessing>();
 }
 
 std::unique_ptr<webrtc::AudioProcessingBuilderInterface> voiceroom_apm_builder() {
@@ -204,12 +224,15 @@ extern "C" void voiceroom_set_capture_hook(voiceroom_frame_hook hook) {
   g_capture_hook.store(hook, std::memory_order_release);
 }
 
-extern "C" void voiceroom_set_render_hook(voiceroom_frame_hook hook) {
-  g_render_hook.store(hook, std::memory_order_release);
+extern "C" void voiceroom_set_playout_hook(voiceroom_playout_hook hook) {
+  g_playout_hook.store(hook, std::memory_order_release);
 }
 
 extern "C" void voiceroom_set_playout_volume(double gain) {
-  gain = std::min(10.0, std::max(0.0, gain));
+  // Above 1 WebRTC multiplies each voice and saturates at full scale before the mix
+  // (AudioFrameOperations::ScaleWithSat), which cut loud syllables flat up to 0.6.9: louder than 1 is
+  // the playout hook's job, which has a limiter.
+  gain = std::min(1.0, std::max(0.0, gain));
   webrtc::MutexLock lock(&g_volume_mutex);
   g_playout_volume = gain;
   for (const auto& e : g_tracks) {
