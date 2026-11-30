@@ -105,6 +105,33 @@
   let room = null;
   let notifyAllowed = false;   // the notification switch may show (see placeNotify)
   let actx = null;   // one AudioContext for every participant's visualizer
+  // The limiter that everything this page plays through an AudioContext goes through last: the voices above 50 %
+  // (applyVolume), the plops and the ring in a room (audio plan 2026-11-25, measure 2; Gianson: «add the limiter»).
+  // Before it, a voice arriving with peaks of -4 dBFS clipped at 100 % (+2 dBFS), one at -1 dBFS already from 75 %.
+  // One DynamicsCompressorNode per AudioContext: threshold -6 dB, no knee, ratio 20, attack 3 ms, release 250 ms (Voice
+  // Room Research's bench: no clipping left, every peak at or below -0.6 dBFS). Below the threshold it adds its
+  // automatic makeup gain (about +3.4 dB with these settings), so every gain in front of it is multiplied by
+  // out().gain (0.675) and 100 % stays twice as loud as 50 %. What passes it comes out 6 ms later (its lookahead).
+  const outs = new WeakMap();   // AudioContext -> { node, gain }
+  function out(ctx) {
+    let o = outs.get(ctx);
+    if (!o) {
+      try {
+        const n = ctx.createDynamicsCompressor();
+        n.threshold.value = -6;
+        n.knee.value = 0;
+        n.ratio.value = 20;
+        n.attack.value = 0.003;
+        n.release.value = 0.25;
+        n.connect(ctx.destination);
+        o = { node: n, gain: 0.675 };
+      } catch (_) {
+        o = { node: ctx.destination, gain: 1 };   // no limiter to be had: straight out, as before
+      }
+      outs.set(ctx, o);
+    }
+    return o;
+  }
   // contacts and calls (CALLS.md, 2026-11-24): the state that code above the calls sections touches too
   let contacts = { contacts: [], incoming: [], outgoing: [] };   // the address book, as join.php last listed it
   const rings = new Map();      // calls ringing for you here: id -> ring (ringShow)
@@ -147,8 +174,9 @@
     const src = actx.createBufferSource();
     src.buffer = sfx[which];
     const g = actx.createGain();
-    g.gain.value = 0.6 * Math.min(1, volume / VOL_NORMAL);   // follows the volume row: 0 % is silent too
-    src.connect(g).connect(actx.destination);
+    const o = out(actx);
+    g.gain.value = 0.6 * Math.min(1, volume / VOL_NORMAL) * o.gain;   // follows the volume row: 0 % is silent too
+    src.connect(g).connect(o.node);
     if (g.gain.value > 0) sfxGate(src.buffer.duration + (actx.outputLatency || actx.baseLatency || 0) + 0.3);
     src.start();
   }
@@ -1568,10 +1596,10 @@
   // the level everyone heard before, a moderate one, so the slider starts in the
   // middle (owner, 2026-11-17). Below 50 % each voice's audio element plays
   // quieter. Above it, up to twice as loud at 100 %, the voice goes through the
-  // page's AudioContext (actx) with a gain, and its element is muted so it isn't
-  // heard twice: an element can't play louder than its full volume. iPhones
-  // ignore an element's volume (their side buttons do this), so there the row
-  // stays hidden.
+  // page's AudioContext (actx) with a gain and then the page's limiter (out), and
+  // its element is muted so it isn't heard twice: an element can't play louder
+  // than its full volume. iPhones ignore an element's volume (their side buttons
+  // do this), so there the row stays hidden.
   const VOL_NORMAL = 50;
   const volOk = (() => {
     try { const a = document.createElement('audio'); a.volume = 0.5; return Math.abs(a.volume - 0.5) < 0.01; } catch (_) { return false; }
@@ -1596,16 +1624,17 @@
       if (!b || b.stream !== el.srcObject) {
         dropBoost(el);
         try {
+          const o = out(ctx);
           const src = ctx.createMediaStreamSource(el.srcObject);
           const gain = ctx.createGain();
           src.connect(gain);
-          gain.connect(ctx.destination);
-          b = { src, gain, stream: el.srcObject };
+          gain.connect(o.node);
+          b = { src, gain, stream: el.srcObject, k: o.gain };
           boosts.set(el, b);
         } catch (_) { b = null; }
       }
       if (b) {
-        b.gain.gain.value = g;
+        b.gain.gain.value = g * b.k;   // k: the limiter's makeup gain taken back out
         el.muted = true;
         return;
       }
@@ -2920,8 +2949,9 @@
     const src = actx.createBufferSource();
     src.buffer = ringBuf;
     const g = actx.createGain();
-    g.gain.value = 0.5 * Math.min(1, volume / VOL_NORMAL);   // follows the volume row, like the plop
-    src.connect(g).connect(actx.destination);
+    const o = out(actx);
+    g.gain.value = 0.5 * Math.min(1, volume / VOL_NORMAL) * o.gain;   // follows the volume row, like the plop
+    src.connect(g).connect(o.node);
     if (g.gain.value > 0) sfxGate(ringBuf.duration + (actx.outputLatency || actx.baseLatency || 0) + 0.3);
     src.start();
     ringPlays++;

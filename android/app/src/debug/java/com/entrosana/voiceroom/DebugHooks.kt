@@ -20,6 +20,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -111,43 +112,65 @@ object DebugHooks {
         Log.i(TAG, if (on) "whistle from $who at ${hz.toInt()} Hz" else "whistle from $who over")
     }
 
-    /** Bench switch for [renderProbe], read when a room is joined.
+    /** Bench switch for the probe around the playout limiter ([render]), read when a room is joined.
      *  am start -n com.entrosana.voiceroom/.DebugJoinActivity --ez render_probe true|false */
     fun setRenderProbe(ctx: Context, on: Boolean) = sp(ctx).edit().putBoolean("renderProbe", on).apply()
 
     /**
-     * Bench (audio plan 2026-11-25): when the room's sound sets off for the loudspeaker. LiveKit's render
-     * pre-processor sees every 10 ms of the incoming, mixed sound just before WebRTC writes it into Android's
-     * AudioTrack; this one logs the wall-clock time of each click in it (the first sample above 0.12 after 250 ms
-     * below 0.03, the web bench's rule), for the bench to set against the sender's clicks. From there to the
-     * loudspeaker is the AudioTrack's own latency (dumpsys media.audio_flinger). It changes no sample.
+     * What goes to the loudspeaker: the playout limiter (PlayoutLimiter, 2.21), with the bench probe around it when
+     * switched on. LiveKit's render pre-processor sees every 10 ms of the incoming, mixed sound just before WebRTC
+     * writes it into Android's AudioTrack. The probe changes no sample; it logs
+     *  - the wall-clock time of each click in what comes out (the first sample above 0.12 after 250 ms below 0.03, the
+     *    web bench's rule; audio plan 2026-11-25), for the bench to set against the sender's clicks. From there to the
+     *    loudspeaker is the AudioTrack's own latency (dumpsys media.audio_flinger);
+     *  - once a second while there is sound: the peak going in, how many samples the volume's boost would have taken
+     *    over full scale without the limiter (what 2.20's per-voice volume cut flat), and the peak coming out with the
+     *    samples above the limiter's ceiling (none expected).
      */
-    fun renderProbe(ctx: Context): AudioProcessorInterface? {
-        if (!sp(ctx).getBoolean("renderProbe", false)) return null
+    fun render(ctx: Context, limiter: PlayoutLimiter): AudioProcessorInterface {
+        if (!sp(ctx).getBoolean("renderProbe", false)) return limiter
         Log.i(TAG, "render probe on")
         return object : AudioProcessorInterface {
             private var rate = 48000
             private var quiet = 1e9
+            private var frames = 0
+            private var inPeak = 0f
+            private var outPeak = 0f
+            private var wouldClip = 0
+            private var overCeiling = 0
 
             override fun isEnabled() = true
 
-            override fun getName() = "probe"
+            override fun getName() = "probe+limiter"
 
             override fun initializeAudioProcessing(sampleRateHz: Int, numChannels: Int) {
                 rate = sampleRateHz
+                limiter.initializeAudioProcessing(sampleRateHz, numChannels)
             }
 
             override fun resetAudioProcessing(newRate: Int) {
                 rate = newRate
+                limiter.resetAudioProcessing(newRate)
             }
 
             override fun processAudio(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
-                val now = System.currentTimeMillis()
                 val f = buffer.duplicate().order(ByteOrder.nativeOrder()).also { it.clear() }.asFloatBuffer()
+                val n = minOf(numFrames, f.remaining())
+                val boost = limiter.boost
+                for (i in 0 until n) {
+                    val v = abs(f.get(i))
+                    if (v > inPeak) inPeak = v
+                    if (v * boost > 32767f) wouldClip++
+                }
+                limiter.processAudio(numBands, numFrames, buffer)
+                val now = System.currentTimeMillis()
                 var at = -1
                 var pk = 0f
-                for (i in 0 until minOf(numFrames, f.remaining())) {
-                    val v = abs(f.get(i)) / 32768f
+                for (i in 0 until n) {
+                    val a = abs(f.get(i))
+                    if (a > PlayoutLimiter.CEILING) overCeiling++
+                    if (a > outPeak) outPeak = a
+                    val v = a / 32768f
                     if (v > 0.12f && at < 0) at = i
                     if (v > pk) pk = v
                 }
@@ -159,7 +182,17 @@ object DebugHooks {
                 } else {
                     quiet = 0.0
                 }
+                frames += numFrames
+                if (frames >= rate) {
+                    if (inPeak > 33f) {   // above -60 dBFS: there was sound
+                        Log.i(TAG, "render level: boost x%.2f, in peak %.2f dBFS, %d samples over full scale without the limiter; out peak %.2f dBFS, %d over the ceiling"
+                            .format(boost, db(inPeak), wouldClip, db(outPeak), overCeiling))
+                    }
+                    frames = 0; inPeak = 0f; outPeak = 0f; wouldClip = 0; overCeiling = 0
+                }
             }
+
+            private fun db(v: Float) = 20 * log10(maxOf(v, 1e-3f) / 32768f)
         }
     }
 

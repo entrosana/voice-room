@@ -108,6 +108,7 @@ class VoiceService : LifecycleService() {
     private var active = false // from JOIN until teardown
     private var room: Room? = null
     private var rnn: RnnoiseProcessor? = null // the room's RNNoise ("Strong" noise suppression)
+    private var limiter: PlayoutLimiter? = null // the room's boost above 50 % volume and limiter on what plays (2.21)
     private var red = false
     private var dtx = true
     private var grant = ""
@@ -427,6 +428,11 @@ class VoiceService : LifecycleService() {
         // RNNoise sits in every room's audio processing; Strong just doesn't bypass it (applyNs)
         val proc = if (Rnnoise.loaded) RnnoiseProcessor() else null
         rnn = proc
+        // the boost above 50 % volume and the limiter, just before the loudspeaker (PlayoutLimiter); in the debug build with
+        // the bench probe around it when switched on (DebugHooks.render)
+        val lim = PlayoutLimiter { hz, ch -> Log.i(TAG, "playout limiter: $hz Hz, $ch channel(s)") }
+        lim.boost = boost()
+        limiter = lim
         // a private room: the microphone stays sealed until its frame encryption is on (MicSeal)
         val s = if (key != null) MicSeal(DebugHooks.sealOff(this)).also { it.source = DebugHooks.micSource(this) } else null
         seal = s
@@ -463,13 +469,11 @@ class VoiceService : LifecycleService() {
                         // runs after the SDK's own setup, so the seal is the one callback on the microphone
                         if (s != null) b.setAudioBufferCallback(s)
                     },
-                    audioProcessorOptions = proc?.let {
-                        // renderPreProcessor: the debug build's bench probe when switched on; always null in a release build
-                        AudioProcessorOptions(
-                            capturePostProcessor = it, capturePostBypass = ns != NoiseMode.STRONG,
-                            renderPreProcessor = DebugHooks.renderProbe(this),
-                        )
-                    },
+                    // RNNoise after the recording (bypassed unless Strong), the limiter before the loudspeaker
+                    audioProcessorOptions = AudioProcessorOptions(
+                        capturePostProcessor = proc, capturePostBypass = ns != NoiseMode.STRONG,
+                        renderPreProcessor = DebugHooks.render(this, lim),
+                    ),
                 ),
             ),
         )
@@ -628,7 +632,7 @@ class VoiceService : LifecycleService() {
                 refresh(r)
             }
             is RoomEvent.TrackE2EEStateEvent -> onEncryption(r, ev)
-            is RoomEvent.TrackSubscribed -> (ev.track as? RemoteAudioTrack)?.setVolume(gain()) // Volume (2.9)
+            is RoomEvent.TrackSubscribed -> (ev.track as? RemoteAudioTrack)?.setVolume(voiceGain()) // Volume (2.9, 2.21)
             else -> {}
         }
     }
@@ -760,18 +764,23 @@ class VoiceService : LifecycleService() {
     }
 
     /** How loud the others are (Prefs.volume, 2.9, as on the web page): 50 % is the level before (gain 1),
-     *  100 % twice as loud. WebRTC applies the gain to each voice received. */
+     *  100 % twice as loud. Up to 50 % WebRTC lowers each voice received ([voiceGain]). Above it each voice stays at
+     *  its own level and [PlayoutLimiter] raises what plays ([boost]) and keeps it under full scale (2.21): WebRTC's
+     *  own volume above 1 cut loud syllables flat. */
     private fun gain() = Prefs(this).volume / 50.0
+    private fun voiceGain() = gain().coerceAtMost(1.0)
+    private fun boost() = gain().coerceAtLeast(1.0).toFloat()
 
     private fun applyVolume(r: Room) {
-        val g = gain()
+        val g = voiceGain()
+        limiter?.boost = boost()
         var n = 0
         for (p in r.remoteParticipants.values) {
             for ((_, t) in p.audioTrackPublications) {
                 (t as? RemoteAudioTrack)?.let { it.setVolume(g); n++ }
             }
         }
-        Log.i(TAG, "volume ${Prefs(this).volume}% (gain $g) on $n voice(s)")
+        Log.i(TAG, "volume ${Prefs(this).volume}% (each voice x$g, then x${boost()} with the limiter) on $n voice(s)")
     }
 
     /** Caller holds [mic]. The next publish and the live sender both follow [target]. */
@@ -874,6 +883,7 @@ class VoiceService : LifecycleService() {
             Handler(Looper.getMainLooper()).postDelayed({ runCatching { r.release() }; proc?.release() }, 1500)
         }
         rnn = null
+        limiter = null
         nsPending = false
         runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = AudioManager.MODE_NORMAL }
         letGo()

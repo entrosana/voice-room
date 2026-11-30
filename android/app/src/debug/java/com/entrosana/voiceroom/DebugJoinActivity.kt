@@ -18,8 +18,9 @@ import org.json.JSONObject
  * --es push <base64url of {"type":"call",...}> (an FCM data message as notify.php sends it, handed to the app
  * as PushService would: the bench has no Firebase; nothing else happens, no screen comes up). Base64, because
  * the device's shell takes the quotes out of JSON typed on its command line.
- * Audio plan 2026-11-25 (2.20): --ez render_probe true|false (DebugHooks.renderProbe: when incoming clicks set off for the
- * loudspeaker, from the next join) and, for a join with lk_url and lk_token, --ez dtx true|false (as join.php's field).
+ * Audio plan 2026-11-25 (2.20): --ez render_probe true|false (DebugHooks.render: when incoming clicks set off for the
+ * loudspeaker and, from 2.21, the playout limiter's levels, from the next join) and, for a join with lk_url and lk_token,
+ * --ez dtx true|false (as join.php's field).
  */
 class DebugJoinActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {

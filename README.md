@@ -427,6 +427,15 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
 - Adaptation protects the speaker's upload only. Each listener receives every
   active speaker at that speaker's rate (the SFU does not transcode audio).
 - Browser echo cancellation, noise suppression and auto gain are on.
+- Volume above 50 % (up to twice as loud at 100 %) goes through the page's
+  AudioContext and one limiter per context (`out()` in `site/app.js`: a
+  DynamicsCompressorNode, -6 dB, no knee, ratio 20, 3 ms attack, 250 ms release,
+  every gain in front of it × 0.675 against its makeup gain). The plops and the
+  ring go through it too. Loud voices no longer clip there; the path gets 6 ms
+  later. Measured 2026-11-25 on the bench: a voice arriving at -0.5 dBFS peak, at
+  100 %, peaked at +4.5 dBFS with 261 clipped samples before, -1.0 dBFS and none
+  after; quiet speech unchanged (within 0.02 dB). Android from 2.21 does the same
+  before the loudspeaker (`PlayoutLimiter`, ceiling about -1 dBFS).
 - Visualizer: a ring of 40 frequency bars around each avatar, fed only by that
   participant's own mic track (WebAudio analyser on the local mic or on the
   received track, into a zero-gain sink, so nothing plays twice). Muted = still,

@@ -29,7 +29,7 @@ object DebugHooks {
     @Suppress("UNUSED_PARAMETER")
     fun whistle(who: String, hz: Float, on: Boolean) {}
 
-    /** No bench probe on the way to the loudspeaker. */
+    /** On the way to the loudspeaker: the playout limiter alone, no bench probe. */
     @Suppress("UNUSED_PARAMETER")
-    fun renderProbe(ctx: Context): AudioProcessorInterface? = null
+    fun render(ctx: Context, limiter: PlayoutLimiter): AudioProcessorInterface = limiter
 }
