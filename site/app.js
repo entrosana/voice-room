@@ -69,6 +69,7 @@
     privNamed: 'Saved. Your room is called %s now; its link changed with it, and the old link still works.',
     badRoomName: 'The name must be 1 to 32 characters.',
     openNote: 'Open room: no password needed.',
+    subOpen: 'Open room · no password needed',
     nameLogin: 'That name belongs to an individual login. Log in with it, or choose another name.',
     nameUsed: 'Someone already uses that name right now. Choose another one.',
     nameRoom: 'That name belongs to a room. Choose another one.',
@@ -509,6 +510,11 @@
       : r.e2ee ? T.encNote : (r.kind === 'owner' && !r.own) ? T.openNote : '';
     $('roomNote').hidden = note === '';
     $('roomNote').textContent = note;
+    // the line above the title says what the chosen room is (Fable review 2026-12-02: the open public
+    // room showed «Private · password protected»); open = the same rooms that get openNote
+    const sub = $('roomSub');
+    sub.dataset.def ??= sub.textContent;
+    sub.textContent = r.kind === 'owner' && !r.e2ee && !r.own ? T.subOpen : sub.dataset.def;
   }
   // Copy a room's link (owner, 2026-11-12): the one chosen in the picker, or the one you are in
   async function copyRoomLink(r, where) {
