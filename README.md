@@ -351,7 +351,10 @@ older than 14 days in `state/joins.log` and `joins.log.1`, at most once a day (s
   `--force` overrides). Back: `voice-room switch infomaniak`. Link and password
   stay the same; the page and password check stay on the VPS.
 - On cloud: media over UDP with TURN on 443, RED on (join.php sends `red`),
-  12-person cap via the token's `roomConfig`. The Metanet SFU keeps running as
+  12-person cap via the token's `roomConfig`. Opus DTX follows join.php's `dtx`
+  (audio plan 2026-11-25): false unless the backend's entry in backends.php has
+  `'dtx' => true`; the page, Android from 2.20 and the Windows app from 0.6.8
+  follow it, older apps keep DTX on. The Metanet SFU keeps running as
   fallback until removed; the e14 cert timer only matters for that backend.
 
 ## Security page (since 2026-11-11)
@@ -424,6 +427,15 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
 - Adaptation protects the speaker's upload only. Each listener receives every
   active speaker at that speaker's rate (the SFU does not transcode audio).
 - Browser echo cancellation, noise suppression and auto gain are on.
+- Volume above 50 % (up to twice as loud at 100 %) goes through the page's
+  AudioContext and one limiter per context (`out()` in `site/app.js`: a
+  DynamicsCompressorNode, -6 dB, no knee, ratio 20, 3 ms attack, 250 ms release,
+  every gain in front of it × 0.675 against its makeup gain). The plops and the
+  ring go through it too. Loud voices no longer clip there; the path gets 6 ms
+  later. Measured 2026-11-25 on the bench: a voice arriving at -0.5 dBFS peak, at
+  100 %, peaked at +4.5 dBFS with 261 clipped samples before, -1.0 dBFS and none
+  after; quiet speech unchanged (within 0.02 dB). Android from 2.21 does the same
+  before the loudspeaker (`PlayoutLimiter`, ceiling about -1 dBFS).
 - Loudspeaker (since 2026-11-24, not live yet): in Options under the microphone,
   "Your loudspeaker", shown while you are in the room and the browser names two
   or more to the page (tested in Chromium only; Chrome and Edge do; a browser

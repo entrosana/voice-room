@@ -1,0 +1,3 @@
+#!/bin/sh
+# the cross-built Windows EXE under Wine (no display, no sound driver), for the bench tests
+exec "$HOME/rust-toolchain/bin/wine-vr" "$(dirname "$0")/../target/x86_64-pc-windows-msvc/release/voiceroom-cli.exe" "$@"

@@ -112,6 +112,9 @@ $callsNative = $native && version_compare($natName, '0.6.0', '>=');
 // under "Name and password", the owner's at the top of the dashboard (0.6.0: below the join card); in a room a call
 // sounds once every 7 seconds with the microphone sending silence (0.6.0: one plop).
 $nat061 = $native && version_compare($natName, '0.6.1', '>=');
+// Native 0.6.6 (Voice Room Rust, 2026-11-24; the owner: «ok it should»): the app updates itself, only to a version
+// file signed with Voice Room's update key (src/app/update.rs, publish.sh). Its lines show once 0.6.6 is on offer.
+$nat066 = $native && version_compare($natName, '0.6.6', '>=');
 // apksigner verify --print-certs on the published 2.7 (2026-11-12): CN=Voice Room, O=entrosana, C=CH, RSA 3072
 const APK_CERT_SHA256 = 'df7f15e8b5bdcdec6f4295dfd88b755f4c8eeef5db65e031e4e5367d7113bfc7';
 $lkPolicy = '<a href="https://livekit.com/legal/privacy-policy" target="_blank" rel="noopener noreferrer">LiveKit\'s privacy policy</a>';
@@ -601,7 +604,20 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
         <p>Everything it keeps is under <code>%LOCALAPPDATA%\VoiceRoomNative</code>: <code>settings.json</code> (device ID, name, room, microphone, noise suppression, volume and sound quality) and <code>account.json</code> (your login with “Remember me”, the owner's sign-in if you signed in as owner in the app, the proof of your last join and the notification switch<?= $callsNative ? ', and, from 0.6.0, the switch “Calls ring on this computer”' : '' ?>). Never a password. It also writes a log, <code>voiceroom-native-log.txt</code>, beside the program where that folder can be written, otherwise in that folder: what the app did (sound devices, rooms joined, errors), with no password, login, cookie or proof of a join in it. It grows by a few lines per call and isn't trimmed. “Start with Windows” is off until you tick it; it then adds an entry named <code>VoiceRoomNative</code> under your user's Run key in the registry.</p>
 
         <h3 id="native-updates">Updates <a class="anchor" href="<?= $to('native-updates') ?>" aria-label="Link to this section">#</a></h3>
+<?php if ($nat066): ?>
+        <p>From 0.6.6 it updates itself:</p>
+        <ul class="plain">
+          <li><strong>Looking.</strong> At the start and every six hours, never while you are in a room, it asks this server for <code>download/windows-native.json</code>. Nothing personal goes with it: the request names the app and its version.</li>
+          <li><strong>Only on your click.</strong> When there is a newer version it says so and offers it. Nothing is downloaded before you click.</li>
+          <li><strong>Only signed versions.</strong> It takes an update only if the version file is signed with Voice Room's own key (Ed25519), the version is newer than its own, and the downloaded file has exactly the signed size and SHA-256.</li>
+          <li><strong>The key.</strong> Its private half is never on the server: it stays on the owner's own computer in an encrypted password store and is used only by the publish script. Someone who took over the server could hold updates back, but could neither hand out a program of their own nor pass off an older version as new.</li>
+          <li><strong>In place.</strong> It replaces itself in its own folder: the running file is renamed aside, the new one put in its place and started, the old one removed. No administrator rights are needed; where Windows doesn't allow it, nothing is changed and the app says so.</li>
+          <li><strong>Not a Windows signature.</strong> Windows still shows the app as coming from an unknown publisher, as before.</li>
+        </ul>
+        <p>The version, size, SHA-256 and that signature are in <code>download/windows-native.json</code> on this server. You can still download a version here yourself and put it in place of the old one.</p>
+<?php else: ?>
         <p>It doesn't update itself: a newer version is downloaded here and put in place of the old one. Its version, size and SHA-256 are in <code>download/windows-native.json</code> on this server.</p>
+<?php endif; ?>
 
         <h3 id="native-verify">Check it yourself <a class="anchor" href="<?= $to('native-verify') ?>" aria-label="Link to this section">#</a></h3>
         <p>In PowerShell, in the folder with the file. The hash it prints, in capitals, must match the SHA-256 under <a href="<?= $to('native-download') ?>">Download</a>.</p>
@@ -630,6 +646,9 @@ $next = $i < count($order) - 1 ? $order[$i + 1] : null;
       <section id="history" aria-labelledby="history-h">
         <h2 id="history-h">Page history <a class="anchor" href="<?= $to('history') ?>" aria-label="Link to this section">#</a></h2>
         <dl class="kv history">
+<?php if ($nat066): ?>
+          <dt>25 Nov 2026</dt><dd>Windows native app 0.6.6: it updates itself, and takes only versions signed with Voice Room's key (Windows native app, Updates).</dd>
+<?php endif; ?>
           <dt>24 Nov 2026</dt><dd>Voice Room moved from Metanet's shared web hosting in Zürich to a server of its own at Infomaniak in Switzerland: who runs it, how long the web server keeps its log, and where the logs of the media server and the join stream go (What is stored, Who runs what).</dd>
 <?php if ($ownerCallsDash): ?>
           <dt>24 Nov 2026</dt><dd>Android app 2.18.1: the owner’s “Calls ring here” is at the top of the owner dashboard, no longer below the join card (Contacts and calls).</dd>

@@ -90,6 +90,8 @@ class VoiceService : LifecycleService() {
                 .putExtra("url", j.optString("url"))
                 .putExtra("token", j.optString("token"))
                 .putExtra("red", j.optBoolean("red"))
+                // 2.20: Opus DTX as join.php says (false since 2026-11-25); a server without the field: on, as before
+                .putExtra("dtx", j.optBoolean("dtx", true))
                 .putExtra("grant", j.optString("grant"))
             ContextCompat.startForegroundService(ctx, i)
         }
@@ -109,7 +111,9 @@ class VoiceService : LifecycleService() {
     private var active = false // from JOIN until teardown
     private var room: Room? = null
     private var rnn: RnnoiseProcessor? = null // the room's RNNoise ("Strong" noise suppression)
+    private var limiter: PlayoutLimiter? = null // the room's boost above 50 % volume and limiter on what plays (2.21)
     private var red = false
+    private var dtx = true
     private var grant = ""
     private var events: Job? = null
     private var watch: Job? = null
@@ -382,6 +386,8 @@ class VoiceService : LifecycleService() {
         // RED (a backup copy of the previous packet) as join.php says, but never with encryption: the
         // web page and livekit-client leave it off there too (the SFU can't read encrypted RED blocks)
         red = i.getBooleanExtra("red", false) && !Voice.where.value.e2ee
+        // DTX: no packets in pauses. Off since 2.20 when join.php says so (audio plan 2026-11-25), as on the page
+        dtx = i.getBooleanExtra("dtx", true)
         grant = i.getStringExtra("grant").orEmpty()
         hold()
         Voice.phase.value = Voice.Phase.JOINING
@@ -428,6 +434,11 @@ class VoiceService : LifecycleService() {
         // RNNoise sits in every room's audio processing; Strong just doesn't bypass it (applyNs)
         val proc = if (Rnnoise.loaded) RnnoiseProcessor() else null
         rnn = proc
+        // the boost above 50 % volume and the limiter, just before the loudspeaker (PlayoutLimiter); in the debug build with
+        // the bench probe around it when switched on (DebugHooks.render)
+        val lim = PlayoutLimiter { hz, ch -> Log.i(TAG, "playout limiter: $hz Hz, $ch channel(s)") }
+        lim.boost = boost()
+        limiter = lim
         // a private room: the microphone stays sealed until its frame encryption is on (MicSeal)
         val s = if (key != null) MicSeal(DebugHooks.sealOff(this)).also { it.source = DebugHooks.micSource(this) } else null
         seal = s
@@ -445,6 +456,10 @@ class VoiceService : LifecycleService() {
                     javaAudioDeviceModuleCustomizer = { b ->
                         b.setUseHardwareAcousticEchoCanceler(false)
                         b.setUseHardwareNoiseSuppressor(false)
+                        // No low-latency playback (setUseLowLatency stays off, as up to 2.18.3). Tried for 2.20 (audio plan
+                        // 2026-11-25): on the pp34 emulator WebRTC's shrinking AudioTrack buffer ran dry (370 underruns at
+                        // first, then 103 at once in minute 8 of 10) where the normal path had none. Owner 2026-11-25:
+                        // «quality is more worth than latency». Back only as an opt-in after a clean test on real phones.
                         // 2.17 test (owner 2026-11-23, a Sony Xperia: no whistle birds on the loudspeaker, birds with
                         // the earpiece, noise suppression Off). LiveKit records with the call source
                         // (VOICE_COMMUNICATION); on the loudspeaker some phones process that themselves, beyond what
@@ -460,14 +475,16 @@ class VoiceService : LifecycleService() {
                         // runs after the SDK's own setup, so the seal is the one callback on the microphone
                         if (s != null) b.setAudioBufferCallback(s)
                     },
-                    audioProcessorOptions = proc?.let {
-                        AudioProcessorOptions(capturePostProcessor = it, capturePostBypass = ns != NoiseMode.STRONG)
-                    },
+                    // RNNoise after the recording (bypassed unless Strong), the limiter before the loudspeaker
+                    audioProcessorOptions = AudioProcessorOptions(
+                        capturePostProcessor = proc, capturePostBypass = ns != NoiseMode.STRONG,
+                        renderPreProcessor = DebugHooks.render(this, lim),
+                    ),
                 ),
             ),
         )
-        // 48 kbit/s Opus by default; RED (a backup copy of the previous packet) as join.php says.
-        r.audioTrackPublishDefaults = AudioTrackPublishDefaults(target(), true, red, false)
+        // 48 kbit/s Opus by default; RED (a backup copy of the previous packet) and DTX as join.php says.
+        r.audioTrackPublishDefaults = AudioTrackPublishDefaults(target(), dtx, red, false)
         // The loudspeaker first (owner 2026-11-17: «make the standard selection accesed by phone the
         // loudspeaker»): a room, not a phone call. A headset is one tap away under "Your microphone and
         // loudspeaker"; until 2.9 a connected headset or Bluetooth device came first.
@@ -621,7 +638,7 @@ class VoiceService : LifecycleService() {
                 refresh(r)
             }
             is RoomEvent.TrackE2EEStateEvent -> onEncryption(r, ev)
-            is RoomEvent.TrackSubscribed -> (ev.track as? RemoteAudioTrack)?.setVolume(gain()) // Volume (2.9)
+            is RoomEvent.TrackSubscribed -> (ev.track as? RemoteAudioTrack)?.setVolume(voiceGain()) // Volume (2.9, 2.21)
             else -> {}
         }
     }
@@ -778,24 +795,29 @@ class VoiceService : LifecycleService() {
     }
 
     /** How loud the others are (Prefs.volume, 2.9, as on the web page): 50 % is the level before (gain 1),
-     *  100 % twice as loud. WebRTC applies the gain to each voice received. */
+     *  100 % twice as loud. Up to 50 % WebRTC lowers each voice received ([voiceGain]). Above it each voice stays at
+     *  its own level and [PlayoutLimiter] raises what plays ([boost]) and keeps it under full scale (2.21): WebRTC's
+     *  own volume above 1 cut loud syllables flat. */
     private fun gain() = Prefs(this).volume / 50.0
+    private fun voiceGain() = gain().coerceAtMost(1.0)
+    private fun boost() = gain().coerceAtLeast(1.0).toFloat()
 
     private fun applyVolume(r: Room) {
-        val g = gain()
+        val g = voiceGain()
+        limiter?.boost = boost()
         var n = 0
         for (p in r.remoteParticipants.values) {
             for ((_, t) in p.audioTrackPublications) {
                 (t as? RemoteAudioTrack)?.let { it.setVolume(g); n++ }
             }
         }
-        Log.i(TAG, "volume ${Prefs(this).volume}% (gain $g) on $n voice(s)")
+        Log.i(TAG, "volume ${Prefs(this).volume}% (each voice x$g, then x${boost()} with the limiter) on $n voice(s)")
     }
 
     /** Caller holds [mic]. The next publish and the live sender both follow [target]. */
     private suspend fun setSenderBitrate(r: Room) {
         val bps = target()
-        r.audioTrackPublishDefaults = AudioTrackPublishDefaults(bps, true, red, false)
+        r.audioTrackPublishDefaults = AudioTrackPublishDefaults(bps, dtx, red, false)
         Voice.bitrate.value = bps
         val lp = r.localParticipant
         val track = lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack ?: return
@@ -892,6 +914,7 @@ class VoiceService : LifecycleService() {
             Handler(Looper.getMainLooper()).postDelayed({ runCatching { r.release() }; proc?.release() }, 1500)
         }
         rnn = null
+        limiter = null
         nsPending = false
         hold.clear()
         runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = AudioManager.MODE_NORMAL }

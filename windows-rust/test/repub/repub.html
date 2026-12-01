@@ -1,0 +1,148 @@
+<!doctype html><meta charset="utf-8"><title>repub</title>
+<script src="livekit-client.umd.js"></script>
+<script>
+// Bench only (a throwaway LiveKit dev server, never the live rooms): how long a listener loses a voice when the
+// talker takes its microphone down and publishes it again in the same connection (the step "RED off" would need).
+const LK = window.LivekitClient;
+const now = () => performance.timeOrigin + performance.now();
+window.log = [];
+const note = (what, extra) => window.log.push(Object.assign({ t: now(), what }, extra || {}));
+window.connect = async (url, token) => {
+  const r = new LK.Room({ adaptiveStream: false, dynacast: false });
+  await r.connect(url, token, { autoSubscribe: true });
+  window.room = r;
+  return LK.version;
+};
+
+// the talker: a fake microphone (the tone file Chromium is started with)
+let cur = null;
+const mic = async () => (await LK.createLocalTracks({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, video: false }))[0];
+const opts = (red) => ({ source: LK.Track.Source.Microphone, red, dtx: false, audioPreset: { maxBitrate: 48000 } });
+window.publishFirst = async (red) => {
+  cur = await mic();
+  const pub = await room.localParticipant.publishTrack(cur, opts(red));
+  note('published', { red, sid: pub.trackSid });
+};
+window.muteFor = async (ms) => {
+  cur.mediaStreamTrack.enabled = false; note('mute');
+  await new Promise((r) => setTimeout(r, ms));
+  cur.mediaStreamTrack.enabled = true; note('unmute');
+};
+// order "break": down, then up (a plain republish); "make": the new one up first, then the old one down
+window.republish = async (red, order) => {
+  const next = await mic(); // the device is opened before the clock starts: not part of the gap
+  const old = room.localParticipant.getTrackPublication(LK.Track.Source.Microphone);
+  note('start', { red, order, old: old && old.trackSid });
+  let pub;
+  if (order === 'break') {
+    await room.localParticipant.unpublishTrack(cur, true); note('unpublished');
+    pub = await room.localParticipant.publishTrack(next, opts(red)); note('published', { red, sid: pub.trackSid });
+  } else {
+    pub = await room.localParticipant.publishTrack(next, opts(red)); note('published', { red, sid: pub.trackSid });
+    await room.localParticipant.unpublishTrack(cur, true); note('unpublished');
+  }
+  cur = next;
+};
+
+// the listener: every 10 ms, how many packets and how many real (not concealed) samples each voice has brought;
+// and what it plays: each voice through its own meter, 10 ms blocks on the audio clock (one clock for all voices)
+const METER = `class M extends AudioWorkletProcessor {
+  constructor() { super(); this.acc = 0; this.n = 0; this.t0 = null; }
+  process(inputs) {
+    const ch = inputs[0] && inputs[0][0];
+    if (this.t0 === null) this.t0 = currentTime;
+    if (ch) for (let i = 0; i < ch.length; i++) this.acc += ch[i] * ch[i];
+    this.n += 128;
+    if (this.n >= 480) { this.port.postMessage([this.t0, Math.sqrt(this.acc / this.n)]); this.acc = 0; this.n = 0; this.t0 = null; }
+    return true;
+  }
+}
+registerProcessor('meter', M);`;
+let actx = null;
+window.listen = async () => {
+  actx = new AudioContext({ sampleRate: 48000 });
+  await actx.audioWorklet.addModule(URL.createObjectURL(new Blob([METER], { type: 'text/javascript' })));
+  await actx.resume();
+  // everything the listener plays, as one mix (what a person hears): one 10 ms block after the other
+  window.blocks = [];
+  const mix = new AudioWorkletNode(actx, 'meter');
+  mix.port.onmessage = (ev) => window.blocks.push([ev.data[0] * 1000, ev.data[1]]);
+  mix.connect(actx.destination);
+  window.clock = () => { const o = actx.getOutputTimestamp(); return { ctx: o.contextTime * 1000, epoch: performance.timeOrigin + o.performanceTime }; };
+  const receivers = [], streams = [];
+  window.rstats = [];
+  let rbusy = false;
+  setInterval(async () => {
+    if (rbusy) return;
+    rbusy = true;
+    try {
+      for (let i = 0; i < receivers.length; i++) {
+        let st;
+        try { st = await receivers[i].getStats(); } catch (_) { continue; }
+        st.forEach((v) => {
+          if (v.type !== 'inbound-rtp' || v.kind !== 'audio') return;
+          const row = [now(), v.totalSamplesReceived || 0, v.concealedSamples || 0, v.silentConcealedSamples || 0, v.packetsReceived || 0, v.ssrc];
+          const a = (window.rstats[i] = window.rstats[i] || []);
+          const l = a[a.length - 1];
+          if (!l || l.slice(1).join() !== row.slice(1).join()) a.push(row);
+        });
+      }
+    } finally { rbusy = false; }
+  }, 10);
+  const tracks = new Map();
+  room.on(LK.RoomEvent.TrackSubscribed, (track, pub) => {
+    if (track.kind !== 'audio') return;
+    if (!receivers.includes(track.receiver)) receivers.push(track.receiver);
+    if (!streams.includes(track.mediaStreamTrack)) streams.push(track.mediaStreamTrack);
+    note('subscribed', { sid: pub.trackSid, receiver: receivers.indexOf(track.receiver), stream: streams.indexOf(track.mediaStreamTrack) });
+    document.body.appendChild(track.attach());
+    const s = { track, pkts: 0, real: 0 };
+    tracks.set(pub.trackSid, s);
+    const src = actx.createMediaStreamSource(new MediaStream([track.mediaStreamTrack]));
+    src.connect(mix);
+    const m = new AudioWorkletNode(actx, 'meter');
+    m.port.onmessage = (ev) => {
+      const [t, rms] = ev.data; // audio clock, seconds
+      if (rms > 0.003) { if (s.firstPlay === undefined) s.firstPlay = t * 1000; s.lastPlay = t * 1000 + 10; }
+    };
+    src.connect(m); m.connect(actx.destination);
+  });
+  window.audioState = () => actx.state;
+  room.on(LK.RoomEvent.TrackUnsubscribed, (track, pub) => { if (track.kind === 'audio') note('unsubscribed', { sid: pub.trackSid }); });
+  let busy = false;
+  setInterval(async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      for (const [sid, s] of tracks) {
+        if (!s.track.receiver) continue;
+        let st;
+        try { st = await s.track.receiver.getStats(); } catch (_) { continue; }
+        const t = now();
+        st.forEach((v) => {
+          if (v.type !== 'inbound-rtp' || v.kind !== 'audio') return;
+          if (v.packetsReceived > s.pkts) { if (!s.firstPkt) s.firstPkt = t; s.pkts = v.packetsReceived; s.lastPkt = t; }
+          const real = (v.totalSamplesReceived || 0) - (v.concealedSamples || 0);
+          if (real > s.real) { if (!s.firstReal) s.firstReal = t; s.real = real; s.lastReal = t; }
+          // the tone itself, not silence: the level over the stretch since the last fresh report (stats are cached ~50 ms)
+          const dd = (v.totalSamplesDuration || 0) - (s.dur || 0), de = (v.totalAudioEnergy || 0) - (s.en || 0);
+          if (dd > 0) {
+            s.dur = v.totalSamplesDuration; s.en = v.totalAudioEnergy;
+            if (Math.sqrt(Math.max(de, 0) / dd) > 0.003) { if (!s.firstTone) s.firstTone = t; s.lastTone = t; }
+          }
+        });
+        // the level each packet carries (RTP header), as fresh as the last frame played; not cached
+        const ss = s.track.receiver.getSynchronizationSources();
+        if (ss.length && ss[0].timestamp !== s.ssTs) {
+          s.ssTs = ss[0].timestamp;
+          if (ss[0].audioLevel > 0.003) { if (!s.firstLvl) s.firstLvl = t; s.lastLvl = t; }
+          else { s.quiet = (s.quiet || 0) + 1; }
+        }
+      }
+    } finally { busy = false; }
+  }, 10);
+  window.voices = () => [...tracks].map(([sid, s]) => ({ sid, firstPkt: s.firstPkt, lastPkt: s.lastPkt, firstReal: s.firstReal, lastReal: s.lastReal,
+    firstTone: s.firstTone, lastTone: s.lastTone, firstLvl: s.firstLvl, lastLvl: s.lastLvl, quiet: s.quiet || 0, pkts: s.pkts,
+    firstPlay: s.firstPlay, lastPlay: s.lastPlay }));
+};
+</script>

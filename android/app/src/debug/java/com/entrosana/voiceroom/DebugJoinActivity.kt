@@ -18,6 +18,9 @@ import org.json.JSONObject
  * --es push <base64url of {"type":"call",...}> (an FCM data message as notify.php sends it, handed to the app
  * as PushService would: the bench has no Firebase; nothing else happens, no screen comes up). Base64, because
  * the device's shell takes the quotes out of JSON typed on its command line.
+ * Audio plan 2026-11-25 (2.20): --ez render_probe true|false (DebugHooks.render: when incoming clicks set off for the
+ * loudspeaker and, from 2.21, the playout limiter's levels, from the next join) and, for a join with lk_url and lk_token,
+ * --ez dtx true|false (as join.php's field).
  */
 class DebugJoinActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -49,12 +52,17 @@ class DebugJoinActivity : Activity() {
         if (intent.hasExtra("jank_ms")) DebugHooks.setJank(intent.getIntExtra("jank_ms", 0)) // a busy main thread (bench)
         if (intent.hasExtra("no_seal")) DebugHooks.setSealOff(this, intent.getBooleanExtra("no_seal", false)) // control run (2.14)
         if (intent.hasExtra("seal_probe_ms")) DebugHooks.setSealProbe(this, intent.getIntExtra("seal_probe_ms", 0)) // see DebugHooks.beforeUnseal
+        if (intent.hasExtra("render_probe")) DebugHooks.setRenderProbe(this, intent.getBooleanExtra("render_probe", false)) // audio plan 2026-11-25
         intent.getStringExtra("simulate")?.let { DebugHooks.simulate(it) } // full_reconnect | node_failure | migration | server_leave
         val url = intent.getStringExtra("lk_url")
         val token = intent.getStringExtra("lk_token")
         if (url != null && token != null && Voice.phase.value == Voice.Phase.IDLE) {
             Voice.phase.value = Voice.Phase.JOINING
-            VoiceService.join(this, JSONObject().put("url", url).put("token", token).put("red", false).put("grant", intent.getStringExtra("lk_grant").orEmpty()))
+            VoiceService.join(
+                this,
+                JSONObject().put("url", url).put("token", token).put("red", false).put("dtx", intent.getBooleanExtra("dtx", true))
+                    .put("grant", intent.getStringExtra("lk_grant").orEmpty()),
+            )
         }
         startActivity(Intent(this, MainActivity::class.java))
         finish()
