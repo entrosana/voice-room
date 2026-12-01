@@ -1,0 +1,186 @@
+# server/: what the native app needs on the site
+
+Two changes. Each is kept as a script that puts it into a copy of the site; a second run changes nothing.
+`site/` itself is shared with other work and is what gets deployed, so a change goes into it only when the
+owner has said to deploy it.
+
+| | Script | What | State |
+|---|---|---|---|
+| 1 | `owner-app-data.py` | the owner dashboard as data, for the app's own dashboard | live since 2026-11-23 |
+| 2 | `native-download.py`, with `../publish.sh` | the native app as a second Windows link on the room page | **not live**: prepared 2026-11-23, tested on the bench only |
+
+## 1. The owner dashboard as data (`owner-app-data.py`)
+
+The native app draws the owner dashboard itself. For that the site must hand the dashboard out as data.
+`owner-app-data.py` adds exactly that to a copy of `site/switch.php` (the page behind `/owner`):
+
+- A request with the header `X-Voice-Room-App` gets JSON instead of the page: a GET everything the dashboard
+  shows (in the page's own words), a POST of one of the page's own forms the message the page would show after it.
+- The sign-in is the owner cookie, as for the page. Without it: 401. The same-origin check of the forms is untouched
+  (a request with a foreign `Origin` gets 403, as before).
+- A web page on another site cannot send that header without this server's say, which it never gives. Without
+  the header everything is as before: the page itself is not touched (checked on the bench: same HTML, the
+  forms still redirect).
+
+**State: live since 2026-11-23, 11:28 (10:28:49 UTC), on the owner's «Deploy it».** `site/switch.php` in the
+working tree carries the change and is the file that is live (same md5); it is not committed. The file that was
+live before is in `archive/pre-dashdata-20261123-1128/switch.php` (to go back: put that file in place the same
+way, upload beside it, compare, `php -l`, move).
+
+How it was put there (only this one file, not `voice-room deploy`, which pushes everything):
+
+    python3 -I windows-rust/server/owner-app-data.py site/switch.php && php -l site/switch.php
+    rsync -t --chmod=F644 site/switch.php metanet:tmp/switch.php.new     # then: same md5 there as here?
+    ssh -n metanet 'php -l ~/tmp/switch.php.new && mv -f ~/tmp/switch.php.new ~/voice.entrosana.com/switch.php'
+
+Checked before: the live file was the repository's (md5), all rooms were empty, the web dashboard's HTML is the
+same with and without the change (bench, signed in and signed out, byte for byte), and the new data code ran on
+the server against the real data (a one-off script printing only field names and counts, removed again).
+Checked after, without signing in as owner: with the header and no sign-in the site answers 401 `{"error":"login"}`
+as JSON; the web sign-in page is byte for byte as before; the room page and the room list answer; `voice-guard
+check` passes; the rooms were still empty. **Not checked live:** the signed-in answer through the web server's
+own PHP (a sign-in as owner from here would have rung the owner's phone). A site without the change makes the
+app's card say so and offer the browser.
+
+Tested on the bench: 401 without sign-in; data with it; new room, refused name, new personal link (shown once),
+wrong current password, passwords that differ, foreign Origin 403, the page's own form still 303; and by clicks in
+the native app (see ../RESULT.md).
+
+## 2. The native app as a second Windows link (`native-download.py`, `../publish.sh`)
+
+The owner's choice (2026-11-23), asked how the room page should offer the native app: «as a second windows link
+beside it». The page's line then reads:
+
+    Get the app: Android 2.17.1 · Windows 2.5.1 · Windows native 0.5.0
+
+`native-download.py path/to/site` changes three files of a copy of the site:
+
+- `index.php`: after "Windows" a second link, "Windows native <version>", to `download/VoiceRoomNative.exe`.
+  **It is shown only while `download/windows-native.json` names a version.** Without that file, or with a
+  broken one, the page is as today. So the page's change and the app's publishing are two separate steps, and
+  the link is taken off again by removing one file.
+- `.htaccess` (two lines): `download/VoiceRoomNative.exe` and `download/windows-native.json` may be fetched
+  (every address the site does not name answers 404), and they are never handed out from a cache, as the
+  other two apps and their version files.
+- `style.css`: a link in that line is never broken in two. With three links the line takes two rows at the
+  card's width (470 px in the app's window, and on a phone); it breaks between the links.
+
+`../publish.sh` is the other half, the twin of `windows/publish.sh`: it uploads `dist/VoiceRoomNative.exe`, then
+writes `download/windows-native.json` from that very file (`{"version", "exe", "sha256", "size"}`, the fields
+the WebView2 app's `windows.json` has, so the updater planned in `../../UPDATES.md` can read it), and compares
+what the site hands out with what it uploaded. It builds nothing, and it refuses an EXE whose version details
+are not `Cargo.toml`'s version. `./publish.sh --dry` only prints what it would publish.
+
+**State: not live. Nothing of this is deployed, and there is no EXE yet** (e14 builds it: `../HANDOFF.md`).
+
+Tested, in the cloud session, against copies of `main`'s files (f842140):
+
+- The script: only the lines above change (diff read), `php -l` is clean, a second and a third run change no
+  byte, a file that is not there is reported and the script ends with 1. It changes a file only if each line
+  it looks for is there exactly once; otherwise it stops and names the line. **Not tested against e14's
+  `main` (fb68291, not on GitHub) or the live files themselves.**
+- The page as PHP renders it: without the version file two links, as today; with it the third,
+  `download/VoiceRoomNative.exe?v=0.5.0`; a cut-off file, an empty one, one whose version is not a version:
+  two links; file removed: two links again. No warning from PHP in any of them.
+- In a browser on the bench (Chromium, 470 and 360 px wide, dark): two rows, the break between two links,
+  nothing runs over the side.
+- The two server rules by their patterns only (the six names that must match do, eleven near-misses do not).
+  **There is no Apache in the cloud session:** after the deploy, look at both addresses with `curl -sI`.
+- `publish.sh --dry` with stand-in files: no EXE (refused), an EXE that says 0.4.0.0 or 10.5.0.0 (refused),
+  one that says 0.5.0.0 (prints the version file). Its version test was also run against version details
+  compiled by `llvm-rc` from the very script `../build.rs` writes: "0.5.0.0" is found as a line of its own.
+- **Not tested: the upload itself.** A cloud session never touches the live site. Its lines are those of
+  `windows/publish.sh`, which has published the current app, with the two file names changed.
+
+### Going live: on e14, each step on the owner's word
+
+1. **The EXE:** build, Wine checks and package as `../HANDOFF.md` says, then the owner's test on his PC. The
+   link offers the app to everyone who opens the room page; it should be the version he has tried.
+2. **The security page** (`site/security.php`, the other session's file): it lists each app with version,
+   file, size, SHA-256 and what the app does and keeps. The native app needs its section there before the link
+   is shown. A proposal is below.
+3. **The page:** in the tree whose files are the live ones (`~/voice-room`; `~/voice-metanet` is a link to it), **never in a worktree of this
+   branch**: this branch's own `site/` is `native-rust`'s, older than what is live, and the script changes
+   those old files just as readily. Deploying them would take the live page back. First check that the three
+   live files are that tree's (md5, as it was done for `switch.php`). Then, there, with the script from the
+   worktree:
+
+       python3 -I ../<worktree>/windows-rust/server/native-download.py site && php -l site/index.php
+
+   and the single-file deploy for each of the three (rsync to a temporary name, compare md5, `mv`; for
+   `index.php` with `php -l` on the server before the `mv`): `.htaccess` and `style.css` first, `index.php`
+   last. Nothing changes for a visitor yet, because the version file is not there.
+4. **The app:** `./publish.sh --dry`, read it, then `./publish.sh`. From that moment the link is shown.
+5. **Look**, signed out: the room page has three links; `curl -sI` on
+   `https://voice.entrosana.com/download/VoiceRoomNative.exe` and `…/download/windows-native.json` answers 200
+   with `Cache-Control: no-cache`; `…/download/voiceroom-cli.exe` answers 404.
+
+**To take the link off again:** remove `download/windows-native.json` on the server. The link is gone with the
+next page load; the EXE can stay or go.
+
+### What the owner should know before he says yes
+
+- **Users of today's Windows app do not see the new link inside that app.** It replaces the whole "Get the app"
+  line with its own "Voice Room for Windows 2.5.1 · Check for updates" (`windows/main.go`, the script it puts
+  into the page). They see the link in a browser. Telling them inside the app takes a new version of that
+  app. The Android app does not show that line at all.
+- **The native app has no updater yet** (`../../UPDATES.md`): until it has one, a newer version is fetched from
+  the page again and put in the old one's place.
+- **Not code-signed**, like the current app: SmartScreen asks at the first start (More info, Run anyway); a PC
+  with Smart App Control switched on does not start it at all.
+- **Side by side:** the two apps have names of their own for the EXE, the folder under `%LOCALAPPDATA%`
+  (`VoiceRoom`, `VoiceRoomNative`), the icon in the notification area and the "Start with Windows" entry.
+  With both running, each would show its own join notification (not tried).
+- **The link's words** are `LABEL` in the script ("Windows native"); the version follows by itself.
+- **The app's log** (`voiceroom-native-log.txt`) is added to at every start and has no upper limit yet. Small
+  (a few lines per call), but worth a limit before many people have the app.
+
+### Proposal for the security page: "Windows native app (EXE)"
+
+Not put into `site/security.php` from here: that file is being worked on in another session. Each sentence is
+taken from this app's code (named in brackets), so whoever adds it can check it. `$nat = $json('windows-native.json')`
+gives version, size and SHA-256 as `$exe` does for the current app; the section should be shown only while
+that file names a version, as the link is.
+
+> **Windows native app (EXE)**
+>
+> A second Windows app, offered beside the one above. It is a program of its own with no browser engine in
+> it: it draws its window itself and speaks to this site and to the media server directly, with LiveKit's
+> library and WebRTC built in. The two apps can be used side by side.
+>
+> **Download.** Version, file `VoiceRoomNative.exe` with its size, SHA-256; needs Windows 10 or 11, 64-bit.
+> From this site only. It is not code-signed, which is why Windows SmartScreen warns on the first start (More
+> info, then Run anyway); a PC with Smart App Control switched on does not start it. There is no installer
+> and it needs no administrator rights: it runs from where you saved it, as your user.
+>
+> **What it does.** It talks to voice.entrosana.com (joining, rooms, login, the owner's dashboard) and to the
+> media server this site names, and to nothing else. It uses the microphone and the loudspeakers; it has no
+> part that opens a camera or the screen. The links in it (this page, the mail address, entrosana.com, and in
+> the owner's dashboard LiveKit's console) open in your default browser. [`src/api.rs`, `src/app/session.rs`,
+> `src/app/ui.rs`, `src/app/ui/dash.rs`; the only addresses in the source are this site's and those links]
+>
+> **Tray and notifications.** As the Windows app above: closing the window keeps it in the notification area,
+> after leaving the room. From there it shows a Windows notification when someone joins. It hears of joins
+> through the same direct, encrypted stream from this server (TLS on port 50443); while that stream is down it
+> asks the server every 30 seconds instead. Once a minute it asks who is in the room, for the icon's tooltip.
+> Both use the proof of your last join. The icon's menu: Open Voice Room, Notify me when someone joins, Start
+> with Windows, Quit Voice Room. [`src/app/watch.rs`, `src/app/tray.rs`]
+>
+> **On the computer.** Everything it keeps is under `%LOCALAPPDATA%\VoiceRoomNative`: `settings.json` (device
+> ID, name, room, microphone, noise suppression, volume, sound quality) and `account.json` (your login when
+> “Remember me” is ticked, for the owner also the dashboard's sign-in, the proof of your last join, the
+> notification switch). Never a password. It also writes a log, `voiceroom-native-log.txt`, beside the program
+> where that folder can be written, else in that folder: what the app did (sound devices, rooms joined,
+> errors). “Start with Windows” is off until you tick it; it then adds an entry named `VoiceRoomNative` under
+> your user's Run key in the registry. [`src/app/settings.rs`, `src/app/session.rs` (`Kept`), `src/app/main.rs`
+> (`start_log`), `src/app/tray.rs`]
+>
+> **Updates.** It does not update itself yet: a newer version is fetched here and put in the old one's place.
+>
+> **Check it yourself.** `Get-FileHash .\VoiceRoomNative.exe -Algorithm SHA256`; the same "same server" note
+> as for the other app.
+
+On the log: the app's own lines were searched for passwords, tokens, cookies and the proof of the last join
+(2026-11-23): none is written. LiveKit's library sends the join token as a header, not in the address, and no
+warning of its that was found prints it. The sound engine's errors and LiveKit's warnings go into the log as
+they come.

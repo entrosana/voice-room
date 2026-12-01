@@ -1,0 +1,4 @@
+#!/bin/sh
+# the EXE that gets published (dist/VoiceRoomNative.exe, the app with its window) under Wine on the virtual
+# display, without a sound driver: for test/calls.js (BIN=test/voiceroom-gui-wine CALLS_ONLY=answer)
+exec "$HOME/rust-toolchain/bin/wine-vr-x" "$(dirname "$0")/../dist/VoiceRoomNative.exe" "$@"

@@ -1,0 +1,77 @@
+[package]
+name = "voiceroom"
+version = "0.6.10"
+edition = "2021"
+description = "Voice Room: native client prototype (no browser engine)"
+publish = false
+default-run = "voiceroom"
+build = "build.rs"
+
+# the app with its own window (VoiceRoomNative.exe)
+[[bin]]
+name = "voiceroom"
+path = "src/app/main.rs"
+
+# the console tool: bench tests and the guided test
+[[bin]]
+name = "voiceroom-cli"
+path = "src/main.rs"
+
+[dependencies]
+# LiveKit's native engine, WebRTC compiled in.
+# TLS is rustls with Mozilla's root certificates, both compiled into the program: the same code on
+# every system, nothing borrowed from the operating system. (The first build used the system's TLS;
+# under Wine, Windows' certificate revocation check cannot run, so HTTPS could not be tested there.)
+livekit = { version = "0.11.0", features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "signal", "io-util", "io-std"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+serde_json = "1"
+anyhow = "1"
+futures-util = "0.3"
+pbkdf2 = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+# the update's signature (Ed25519, 0.6.6): the crate rustls already brings in, at the same version
+ring = "0.17"
+base64 = "0.22"
+getrandom = "0.2"
+# a password typed at the console is not shown
+rpassword = "7"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false }
+
+# the window: egui draws everything itself (no browser engine, no system web view).
+# glow = OpenGL; the version is pinned because egui's interfaces change between releases.
+eframe = { version = "0.31.1", default-features = false, features = ["accesskit", "default_fonts", "glow", "x11"] }
+egui_extras = { version = "0.31.1", default-features = false, features = ["svg"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+# RNNoise in Rust: the "Strong" noise filter, the same network the web app runs as WebAssembly
+nnnoiseless = { version = "0.5", default-features = false }
+# the window as the system knows it (Windows: to hide it into the notification area and bring it back)
+raw-window-handle = "0.6"
+
+[features]
+# The updater trusts the bench's test key instead of the release key (test/update.js). Never in a
+# published build: publish.sh refuses an EXE that carries the bench key.
+bench-update-key = []
+
+# Windows only: the icon in the notification area, its notifications and menu, one running app,
+# "Start with Windows". The same crate the window library already brings in.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_System_Registry",
+    "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
+] }
+
+# LiveKit's glue code with Voice Room's hooks into the sound (VENDOR.md)
+[patch.crates-io]
+webrtc-sys = { path = "vendor/webrtc-sys" }
+# egui's painter with one change to how letters are placed along a line (VENDOR.md)
+epaint = { path = "vendor/epaint" }
+
+[profile.release]
+strip = true
+
+# the key derivation (hundreds of thousands of SHA-256 rounds) is far too slow unoptimised
+[profile.dev.package."*"]
+opt-level = 2
