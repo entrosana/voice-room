@@ -41,6 +41,8 @@
     micUnnamed: 'Microphone',
     micBack: "That microphone didn't work, so you're still on the one before.",
     micLost: "That microphone didn't work. Choose another one.",
+    outUnnamed: 'Loudspeaker',
+    outBack: "That loudspeaker didn't work, so you're still on the one before.",
     // noise suppression (2026-11-17)
     nsOff: 'Nothing is filtered: for music or a quiet room.',
     nsStandard: "Your browser's filter: steady noise like a fan.",
@@ -1154,8 +1156,10 @@
     }
     try { await r.startAudio(); } catch (_) { /* banner below handles it */ }
     audioBanner();
+    await rememberedOut();
     render();
     renderMics();
+    renderOuts();
     renderNotify();
     ownerCheck();
   }
@@ -1283,7 +1287,7 @@
       .on(E.TrackUnmuted, () => { render(); ownerSoon(); })
       .on(E.LocalTrackPublished, () => { setBitrate(targetBitrate()); render(); renderMics(); nsSync(); })
       .on(E.LocalTrackUnpublished, render)
-      .on(E.MediaDevicesChanged, () => renderMics())   // a headset plugged in or out
+      .on(E.MediaDevicesChanged, () => { renderMics(); renderOuts(); })   // a headset plugged in or out
       .on(E.ActiveDeviceChanged, (kind) => { if (kind === 'audioinput') renderMics(); })
       .on(E.ConnectionQualityChanged, (q, p) => { adapt(q, p); sfxQuality(q, p); render(); })
       .on(E.AudioPlaybackStatusChanged, audioBanner)
@@ -1624,7 +1628,8 @@
   function applyVolume(el) {
     const g = volume / VOL_NORMAL;   // 0 … 2
     if (actx && actx !== volCtx) { volCtx = actx; actx.addEventListener('statechange', applyVolumeAll); }
-    const ctx = actx && actx.state === 'running' ? actx : null;   // a stopped one would leave the voice silent
+    // a stopped one would leave the voice silent; one that cannot follow the chosen loudspeaker would play elsewhere
+    const ctx = actx && actx.state === 'running' && ctxFollows() ? actx : null;
     if (g > 1 && ctx && el.srcObject && el.srcObject.getAudioTracks().length) {
       let b = boosts.get(el);
       if (!b || b.stream !== el.srcObject) {
@@ -1685,6 +1690,11 @@
     for (const el of [...boosts.keys()]) dropBoost(el);
     $('micRow').hidden = true;
     micList = '';
+    $('outRow').hidden = true;
+    outList = '';
+    outId = 'default';
+    talkKey = false;
+    if (actx && typeof actx.setSinkId === 'function') actx.setSinkId('').catch(() => {});   // the next room starts on the system's
     stopViz();
     nsDrop();
     e2eeReset();
@@ -1709,20 +1719,81 @@
     audioBanner();
   });
 
-  $('muteBtn').addEventListener('click', async () => {
-    if (!room) return;
-    const lp = room.localParticipant;
-    try {
-      await lp.setMicrophoneEnabled(!lp.isMicrophoneEnabled);
-      msg('roomMsg', '');
-      showMicRetry(false);
-    } catch (err) {
-      msg('roomMsg', micErrorText(err), true);
-      showMicRetry(true);
+  // The microphone on or off, one change after the other: each waits for the one before, so a click
+  // right after another, or a short tap of the space bar, ends where it should. `want`: true, false, or
+  // nothing for "the other way round".
+  let micJob = Promise.resolve();
+  function setMic(want) {
+    micJob = micJob.then(async () => {
+      if (!room) return;
+      const lp = room.localParticipant;
+      const on = want === undefined ? !lp.isMicrophoneEnabled : want;
+      if (lp.isMicrophoneEnabled === on) return;
+      try {
+        await lp.setMicrophoneEnabled(on);
+        msg('roomMsg', '');
+        showMicRetry(false);
+      } catch (err) {
+        msg('roomMsg', micErrorText(err), true);
+        showMicRetry(true);
+      }
+      render();
+      renderMics();
+    });
+    return micJob;
+  }
+  $('muteBtn').addEventListener('click', () => { talkKey = false; setMic(); });
+
+  // ------------------------------------------------------------------- keys
+  // In the room, from the keyboard (owner, 2026-11-24: «keyboard shortcuts push to talk»): M mutes and
+  // unmutes; while you are muted, the space bar talks for as long as it is held. Not together with Ctrl,
+  // Alt or the Windows or Command key: those are the browser's and the system's own.
+  //
+  // Whose key it is: where you type or pick from a list, every key is that field's. A button takes the
+  // space bar only when it is being worked with the keyboard: walked to with Tab, or pressed with
+  // Enter. After a click with the mouse a button still "has the keyboard" as the browser sees it, but
+  // nobody means that button by the space bar then, and M was never a button's key: right after
+  // clicking Mute, both keys must simply work.
+  let talkKey = false;   // the space bar is holding the microphone open
+  let walked = false;    // the keyboard is in use on the buttons (Tab, Enter) since the last click
+  let listKeys = false;  // a list was last worked with keys, not picked from with the mouse
+  // (a tick box is pressed like a button, not typed in: the list of who to call has them, in the room)
+  const typing = (el) => !!(el && el.closest && el.closest(
+    'input:not([type="range"]):not([type="checkbox"]):not([type="radio"]), textarea, select, [contenteditable], [role="listbox"], [role="option"]'));
+  const pressable = (el) => !!(el && el.closest && el.closest(
+    'button, summary, [role="button"], input[type="checkbox"], input[type="radio"]'));
+  const talkEnd = () => { if (talkKey) { talkKey = false; setMic(false); } };
+  document.addEventListener('pointerdown', () => { walked = false; listKeys = false; }, true);
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Tab' || ev.key === 'Enter') walked = true;
+    if (ev.target && ev.target.tagName === 'SELECT') listKeys = true;
+  }, true);
+  document.addEventListener('keydown', (ev) => {
+    // only once the room is there: while it is still connecting there is no microphone to switch
+    if (!room || room.state === 'connecting' || room.state === 'disconnected') return;
+    if (ev.ctrlKey || ev.altKey || ev.metaKey || typing(ev.target)) return;
+    if (ev.key === 'm' || ev.key === 'M') {
+      if (!ev.repeat) { ev.preventDefault(); talkKey = false; setMic(); }
+    } else if (ev.key === ' ') {
+      if (pressable(ev.target)) {
+        if (walked) return;   // worked with the keyboard: the space bar presses that button, as everywhere
+        // clicked earlier with the mouse: the keyboard goes back to the page, so the key's release
+        // cannot press the button either (browsers press a button when the space bar comes up)
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      }
+      ev.preventDefault();   // a held space bar would scroll the page
+      if (ev.repeat || talkKey || room.localParticipant.isMicrophoneEnabled) return;
+      talkKey = true;
+      setMic(true);
     }
-    render();
-    renderMics();
   });
+  document.addEventListener('keyup', (ev) => { if (ev.key === ' ') talkEnd(); });
+  window.addEventListener('blur', talkEnd);   // the key's release would go to another window
+  // A list picked from with the mouse gives the keyboard back to the page: left on the list, M would
+  // jump to an entry that starts with M (another microphone) instead of muting.
+  for (const id of ['micSel', 'outSel']) {
+    $(id).addEventListener('change', () => { if (!listKeys) $(id).blur(); });
+  }
 
   // ---------------------------------------------------------- microphone trouble
   // (mic-ux proposals 1-3, applied 2026-11-12.) Which sentence fits the error the browser gave.
@@ -1838,6 +1909,100 @@
     micBusy = false;
     render();
     renderMics();
+  });
+
+  // --------------------------------------------------------- loudspeaker picker
+  // Where you hear the others, visible while you are in the room (owner, 2026-11-24: «Do loudspeaker
+  // choice»). Remembered on this device (voice.out) and taken again on the next join, if it is plugged
+  // in then. It carries everything this page plays: the voices, and through the page's AudioContext the
+  // louder half of the volume row and the plops. A browser that leaves this to the system (Safari, and
+  // every browser on an iPhone) never shows the row. The entry "Default" is the system's own choice and
+  // follows it; "Communications", which Chrome lists on Windows, only repeats another entry.
+  const outSel = $('outSel');
+  const outOk = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype;
+  let outList = '';
+  let outBusy = false;
+  let outId = 'default';   // the loudspeaker in use
+
+  // Can the page's AudioContext play where the voices play? (Chrome and Edge since 110; else it stays
+  // on the system's loudspeaker, and nothing may go through it while another one is chosen.)
+  const ctxFollows = () => outId === 'default' || !!(actx && typeof actx.setSinkId === 'function');
+
+  // One loudspeaker for everything. Rejects when the browser cannot play there.
+  async function setOut(id) {
+    const jobs = [];
+    if (room) jobs.push(room.switchActiveDevice('audiooutput', id));   // every voice, and those still to come
+    if (actx && typeof actx.setSinkId === 'function') jobs.push(actx.setSinkId(id === 'default' ? '' : id));
+    await Promise.all(jobs);
+    outId = id;
+    applyVolumeAll();
+  }
+
+  const outName = (d, i) => (d.label || '').replace(/\s*\([0-9a-f]{4}:[0-9a-f]{4}\)$/i, '').trim()
+    || `${T.outUnnamed} ${i + 1}`;
+
+  async function renderOuts() {
+    const md = navigator.mediaDevices;
+    if (!room || !outOk || !md || !md.enumerateDevices) { $('outRow').hidden = true; return; }
+    let list = [];
+    try {
+      list = (await md.enumerateDevices())
+        .filter((d) => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'communications');
+    } catch (_) { list = []; }
+    if (!room) return;
+    // nothing to choose from: no loudspeaker named (a browser that has not been allowed to tell yet), or only one
+    if (list.filter((d) => d.deviceId !== 'default').length < 2 && !list.some((d) => d.deviceId === outId && outId !== 'default')) {
+      $('outRow').hidden = true;
+      outList = '';
+      return;
+    }
+    const sig = JSON.stringify(list.map((d) => [d.deviceId, d.label]));
+    if (sig !== outList) {
+      outList = sig;
+      outSel.replaceChildren(...list.map((d, i) => new Option(outName(d, i), d.deviceId)));
+    }
+    if (!outBusy) {
+      if (outId !== 'default' && !list.some((d) => d.deviceId === outId)) {
+        // the chosen one was unplugged: back to the system's own (the browser has moved the voices already)
+        try { await setOut('default'); } catch (_) { outId = 'default'; }
+      }
+      outSel.value = list.some((d) => d.deviceId === outId) ? outId : (list[0] ? list[0].deviceId : '');
+    }
+    outSel.disabled = outBusy;
+    outSel.title = outSel.selectedOptions[0] ? outSel.selectedOptions[0].textContent : '';
+    $('outRow').hidden = false;
+  }
+
+  // On joining: the loudspeaker chosen last time on this device, if it is there.
+  async function rememberedOut() {
+    const id = store.get('voice.out');
+    const md = navigator.mediaDevices;
+    if (!id || !outOk || !md || !md.enumerateDevices) return;
+    try {
+      if ((await md.enumerateDevices()).some((d) => d.kind === 'audiooutput' && d.deviceId === id)) await setOut(id);
+    } catch (_) { /* the system's own, then */ }
+  }
+
+  outSel.addEventListener('change', async () => {
+    const id = outSel.value;
+    const before = outId;
+    if (!room || !id || id === before) return;
+    // worked with the arrow keys, the list keeps the keyboard (switched off for the moment of the change,
+    // it would lose it, and the next arrow key would scroll the page)
+    const hadKeys = document.activeElement === outSel;
+    outBusy = true;
+    outSel.disabled = true;
+    msg('roomMsg', '');
+    try {
+      await setOut(id);
+      store.set('voice.out', id === 'default' ? '' : id);
+    } catch (_) {
+      try { await setOut(before); } catch (_e) { outId = before; }
+      msg('roomMsg', T.outBack, true);
+    }
+    outBusy = false;
+    await renderOuts();
+    if (hadKeys && room && document.activeElement === document.body) outSel.focus();
   });
 
   $('leaveBtn').addEventListener('click', () => { if (room) room.disconnect(); });

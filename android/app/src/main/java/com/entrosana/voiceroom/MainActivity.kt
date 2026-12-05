@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -23,6 +24,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.RelativeSizeSpan
 import android.text.style.StyleSpan
 import android.text.style.UnderlineSpan
+import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -407,10 +410,74 @@ class MainActivity : AppCompatActivity() {
         // back from Android's "always run in background?" question (a dialog over this screen:
         // only onResume runs) or from the battery / Autostart settings
         renderNotify()
+        keysHint()
         if (account()) {
             Calls.check(this) // 2.18: a call that rings now, should its push not have arrived
             if (card == Card.CONTACTS) loadBook()
         }
+    }
+
+    // ------------------------------------------------------------------ keys
+    // With a keyboard attached (a tablet, a Chromebook, a phone at a desk), the page's keys: M mutes and
+    // unmutes; while you are muted, the space bar talks for as long as it is held. The rules, and why the
+    // keys are taken here before the views get them: MicKeys. What they do to the microphone is the
+    // service's (VoiceService.toggleMute, talk).
+    private val micKeys = MicKeys()
+    private var walked = false // the keyboard was last moved with Tab or the arrow keys, not by a touch
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val down = event.action == KeyEvent.ACTION_DOWN
+        if (down) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_TAB, KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> walked = true
+            }
+        }
+        val key = when (event.keyCode) {
+            KeyEvent.KEYCODE_M -> MicKeys.Key.M
+            KeyEvent.KEYCODE_SPACE -> MicKeys.Key.SPACE
+            else -> null
+        }
+        val live = Voice.phase.value == Voice.Phase.LIVE || Voice.phase.value == Voice.Phase.RECONNECTING
+        if (!live) micKeys.lost() // the room is over: a space bar still down holds nothing any more
+        if (key != null && live && (down || event.action == KeyEvent.ACTION_UP)) {
+            val at = currentFocus
+            val take = micKeys.key(
+                key, down, event.repeatCount > 0,
+                modified = event.isCtrlPressed || event.isAltPressed || event.isMetaPressed,
+                typing = at != null && at.onCheckIsTextEditor(),
+                walked = walked && at != null && at.isClickable,
+            )
+            take.act?.let { sendKey(it) }
+            if (take.taken) return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) walked = false
+        return super.dispatchTouchEvent(ev)
+    }
+
+    /** Another app or a dialog has the keyboard now: the space bar's release would go there. */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) micKeys.lost()?.let { sendKey(it) }
+    }
+
+    private fun sendKey(act: MicKeys.Act) = VoiceService.send(
+        this,
+        when (act) {
+            MicKeys.Act.FLIP -> VoiceService.ACTION_MUTE
+            MicKeys.Act.TALK_DOWN -> VoiceService.ACTION_TALK_DOWN
+            MicKeys.Act.TALK_UP -> VoiceService.ACTION_TALK_UP
+        },
+    )
+
+    /** The Mute button says its keys while a keyboard is attached (a mouse resting on it, or a long
+     *  press), in the page's words. Without a keyboard it says nothing, as before. */
+    private fun keysHint() {
+        muteBtn.tooltipText = if (resources.configuration.keyboard == Configuration.KEYBOARD_QWERTY) MicKeys.HINT else null
     }
 
     override fun onStop() {

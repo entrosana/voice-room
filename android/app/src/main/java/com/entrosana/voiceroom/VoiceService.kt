@@ -71,6 +71,9 @@ class VoiceService : LifecycleService() {
         private const val NOTE = 7
         const val ACTION_JOIN = "com.entrosana.voiceroom.JOIN"
         const val ACTION_MUTE = "com.entrosana.voiceroom.MUTE"
+        // the space bar of an attached keyboard, held to talk (MicKeys)
+        const val ACTION_TALK_DOWN = "com.entrosana.voiceroom.TALK_DOWN"
+        const val ACTION_TALK_UP = "com.entrosana.voiceroom.TALK_UP"
         const val ACTION_LEAVE = "com.entrosana.voiceroom.LEAVE"
         const val ACTION_QUALITY = "com.entrosana.voiceroom.QUALITY"
         const val ACTION_OUTPUT = "com.entrosana.voiceroom.OUTPUT"
@@ -117,6 +120,7 @@ class VoiceService : LifecycleService() {
     private var upgrade: Job? = null
     private var debugStats: Job? = null
     private val mic = Mutex() // one microphone change at a time
+    private val hold = MicHold() // the space bar holding the microphone open (talk); only inside mic.withLock, and in teardown
 
     // A private room's microphone seal (2.14, MicSeal): no sound leaves this phone unencrypted.
     private var seal: MicSeal? = null
@@ -344,6 +348,8 @@ class VoiceService : LifecycleService() {
         when (intent?.action) {
             ACTION_JOIN -> join(intent)
             ACTION_MUTE -> toggleMute()
+            ACTION_TALK_DOWN -> talk(true)
+            ACTION_TALK_UP -> talk(false)
             ACTION_LEAVE -> if (active) end(T.LEFT_SELF, false)
             ACTION_QUALITY -> room?.let { applyBitrate(it) }
             ACTION_OUTPUT -> pickOutput(intent.getStringExtra(EXTRA_DEVICE))
@@ -685,34 +691,59 @@ class VoiceService : LifecycleService() {
         refresh(r)
     }
 
+    /** The Mute button, and M on an attached keyboard: the microphone the other way round. */
     private fun toggleMute() {
         val r = room ?: return
         if (Voice.phase.value == Voice.Phase.JOINING) return
         lifecycleScope.launch {
             mic.withLock {
-                val lp = r.localParticipant
-                val on = !lp.isMicrophoneEnabled
-                if (on && !hasMic()) {
-                    Voice.roomMsg.value = Voice.Msg(T.MIC_DENIED, true)
-                    return@withLock
-                }
-                if (on && nsPending) {
-                    // noise suppression changed while muted: unmute with a fresh microphone (applyNs)
-                    nsPending = false
-                    (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { unpublishMic(lp, it) }
-                }
-                try {
-                    lp.setMicrophoneEnabled(on)
-                    Voice.roomMsg.value = null
-                } catch (t: Throwable) {
-                    Log.w(TAG, "mute", t)
-                    Voice.roomMsg.value = Voice.Msg(if (on) T.MIC_BUSY else T.SERVER, true)
-                }
-                if (on) setSenderBitrate(r)
-                Voice.muted.value = !lp.isMicrophoneEnabled
+                hold.clear() // the microphone is the button's now: a space bar still held changes nothing when it comes up
+                micTo(r, !r.localParticipant.isMicrophoneEnabled)
             }
             refresh(r)
         }
+    }
+
+    /** The space bar of an attached keyboard (MicKeys): down opens a muted microphone, up mutes it
+     *  again, and only a microphone the press opened (MicHold). In the order the keys came, one after
+     *  the other, so a short tap ends muted. */
+    private fun talk(down: Boolean) {
+        val r = room ?: return
+        if (Voice.phase.value == Voice.Phase.JOINING) return
+        lifecycleScope.launch {
+            mic.withLock {
+                val open = r.localParticipant.isMicrophoneEnabled
+                if (down) {
+                    if (hold.down(open)) micTo(r, true)
+                } else if (hold.up() && open) {
+                    micTo(r, false)
+                }
+            }
+            refresh(r)
+        }
+    }
+
+    /** The microphone on or off. Only inside `mic.withLock`. */
+    private suspend fun micTo(r: Room, on: Boolean) {
+        val lp = r.localParticipant
+        if (on && !hasMic()) {
+            Voice.roomMsg.value = Voice.Msg(T.MIC_DENIED, true)
+            return
+        }
+        if (on && nsPending) {
+            // noise suppression changed while muted: unmute with a fresh microphone (applyNs)
+            nsPending = false
+            (lp.getTrackPublication(Track.Source.MICROPHONE)?.track as? LocalAudioTrack)?.let { unpublishMic(lp, it) }
+        }
+        try {
+            lp.setMicrophoneEnabled(on)
+            Voice.roomMsg.value = null
+        } catch (t: Throwable) {
+            Log.w(TAG, "mute", t)
+            Voice.roomMsg.value = Voice.Msg(if (on) T.MIC_BUSY else T.SERVER, true)
+        }
+        if (on) setSenderBitrate(r)
+        Voice.muted.value = !lp.isMicrophoneEnabled
     }
 
     /** Your quality level, stepped down while LiveKit rates your link poor. */
@@ -885,6 +916,7 @@ class VoiceService : LifecycleService() {
         rnn = null
         limiter = null
         nsPending = false
+        hold.clear()
         runCatching { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).mode = AudioManager.MODE_NORMAL }
         letGo()
         sfxRelease()

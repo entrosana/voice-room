@@ -436,6 +436,31 @@ join attempts `~/voice-data/state/joins.log` (`voice-room log`).
   100 %, peaked at +4.5 dBFS with 261 clipped samples before, -1.0 dBFS and none
   after; quiet speech unchanged (within 0.02 dB). Android from 2.21 does the same
   before the loudspeaker (`PlayoutLimiter`, ceiling about -1 dBFS).
+- Loudspeaker (since 2026-11-24, not live yet): in Options under the microphone,
+  "Your loudspeaker", shown while you are in the room and the browser names two
+  or more to the page (tested in Chromium only; Chrome and Edge do; a browser
+  that keeps them to itself, as Safari and every browser on an iPhone, never
+  shows the row). "Default" follows the system.
+  The choice is remembered per device (`voice.out`) and taken again at the next
+  join if it is plugged in; it carries the voices and, in Chrome and Edge, what
+  goes through the page's own sound engine (the louder half of the volume row,
+  the plops). `bench/keysout.js`.
+- Keys in the room (since 2026-11-24, not live yet): M mutes and unmutes; while
+  muted, the space bar talks for as long as it is held. Not while typing or in
+  a list, not with Ctrl, Alt or the Windows/Command key. A button takes the
+  space bar only while it is worked with the keyboard (Tab, Enter); right after
+  a click with the mouse both keys work. The Mute button's `title` says it.
+  A tick box (the list of who to call) counts as a button. `bench/keysout.js`
+  (39 checks).
+  The Android app has the same two keys for when a keyboard is attached (a
+  tablet, a Chromebook): `MicKeys.kt`, taken in `MainActivity.dispatchKeyEvent`
+  before the views get them, because Android gives the keyboard to some button
+  by itself at the first key press after a touch. Written 2026-11-24 without an
+  Android build: `MicKeysTest` (11 tests) runs on a plain JVM, and the new code
+  in the activity was compiled against Android's own classes; building it and
+  trying it with a keyboard are still to do. Its "Your microphone and
+  loudspeaker" list has been the loudspeaker choice there all along (on a phone
+  the microphone goes with the sound).
 - Visualizer: a ring of 40 frequency bars around each avatar, fed only by that
   participant's own mic track (WebAudio analyser on the local mic or on the
   received track, into a zero-gain sink, so nothing plays twice). Muted = still,
