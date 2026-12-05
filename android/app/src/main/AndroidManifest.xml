@@ -20,10 +20,15 @@
          managers, listed in 2.6 to open their Autostart pages). An app that looks for security apps is a classic
          sign of malware to Play Protect, which blocked 2.15 as harmful (2026-11-23); the app's own settings
          page, where those brands put their Autostart switch, needs none (Notify.openAutostart). -->
-    <!-- 2.16: no REQUEST_INSTALL_PACKAGES any more. Until 2.15 the app downloaded its own update and handed it to
-         PackageInstaller; an app that can install apps it fetched from the internet is what Play Protect looks for in
-         droppers, and it blocked 2.15 as harmful (2026-11-23). An update now opens in the browser (Updater.kt). -->
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" tools:node="remove" />
+    <!-- ONE-TAP TEST VERSION, NOT PUBLISHED (owner 2026-11-23: «create task for one tap»). The app installs its own
+         update again (Updater.kt), so the permission to install apps is back. 2.16 had taken it out: an app that can
+         install what it fetched from the internet is what Play Protect looks for in droppers, and it blocked 2.15 as
+         harmful (2026-11-23; the trigger was never found). Whether Play Protect accepts this version is what the
+         test is for. Published stays what 2.16 began: the browser downloads the update. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- Granted without asking. With it, the permission above and setRequireUserAction(USER_ACTION_NOT_REQUIRED),
+         Android 12 and later install this app's own update without their "Update this app?" question. -->
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <uses-feature android:name="android.hardware.microphone" android:required="true" />
 
     <!-- The LiveKit SDK also does video; this app is audio only. -->
@@ -116,6 +121,17 @@
         <meta-data
             android:name="firebase_analytics_collection_enabled"
             android:value="false" />
+
+        <!-- One-tap test version: Android's answer to an update the app handed to its installer, and "this app
+             was replaced by a newer version" (Android ends the app for that; the new one then says "Voice Room
+             was updated", Updater.replaced). Not exported: only Android itself and this app reach it. -->
+        <receiver
+            android:name=".UpdateReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
 
         <!-- "Tell me when someone joins": Firebase Cloud Messaging -->
         <service

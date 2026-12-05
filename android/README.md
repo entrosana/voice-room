@@ -115,16 +115,45 @@ like v1 (the Trusted Web Activity), so v2 installs as an update; minSdk 26.
   `am start -n com.entrosana.voiceroom/.DebugJoinActivity --ez fake_voice true` sends a test sound
   instead of the emulator's silent microphone, `--ez selftest true` checks the key derivation on the
   device, and in a room the log (tag VoiceRoomDebug) shows every 3 s what arrives from whom.
-- In-app update: the app reads `https://voice.entrosana.com/download/version.json`
-  (on start, at most every 30 min, or via "Voice Room x.y · Check for updates" at the bottom), downloads
-  the APK, checks its SHA-256 and hands it to PackageInstaller (Android asks to
-  confirm; it only accepts the same signing key). 2.1 and older have no updater:
-  install 2.2+ once by hand.
+- Updates: the app reads `https://voice.entrosana.com/download/version.json` (on start, at most every
+  30 min, or via "Voice Room x.y · Check for updates" at the bottom) and offers a newer version.
+  Published (2.16 and later): Update opens the download in the browser, and opening the download
+  installs it. Until 2.15 the app installed it itself; Play Protect blocked 2.15 (commit 0dedeef).
+  2.1 and older have no updater: install 2.2+ once by hand.
+- **One-tap test version (this source; not published, owner 2026-11-23 «create task for one tap»,
+  `UPDATES.md` way B):** the app installs its update itself again (`Updater.kt`): download with a
+  progress bar, size and SHA-256 checked against version.json, then PackageInstaller, from Android 12 on
+  without Android's "Update this app?" (`REQUEST_INSTALL_PACKAGES`, `UPDATE_PACKAGES_WITHOUT_USER_ACTION`,
+  `setRequireUserAction`). Before the first update the card says what Android asks and opens its "install
+  unknown apps" page for the app; back in the app the update goes on by itself (the request is kept ten
+  minutes, also across Android 11 ending the app at that switch). After the install Android has ended the
+  app; the new version posts "Voice Room was updated" (where notifications are allowed). Never in a room.
+  What it is for: Play Protect's verdict on such a build, which needs the release build with the app's
+  own key on an emulator with Google Play and on a phone (not done yet). `test/onetap.sh` runs an update
+  between two debug builds on an emulator against a local bench (2026-11-23, without Google Play:
+  Android 12 and 14 one tap and no question from Android once the permission is there, three taps the
+  first time; Android 11 one tap more each time for Android's own question, and the app is ended at the
+  permission switch and goes on by itself). The test build takes its version from the published one
+  in `app/build.gradle.kts`: one versionCode above it and its name with "-onetap1" (2.18-onetap1 on
+  2.18); the second build of an update test is `-Pvcode=<two above> -Pvname=<name>-onetap2`. The next
+  release has to be above both once they are on a phone;
+  `-Pupdates=download/onetap/` makes a build look in a folder of its own on the site, so that what lies
+  there is offered to it alone. `publish.sh` refuses a build whose name has "test" or "onetap" in it.
+  The site hands out only the addresses it has a rule for, and under `download/` those are six file
+  names (`deploy/vps/nginx/voice.conf`; everything else is a 404, and the app then shows no update at
+  all). So an update test on the live site needs, besides the two files in that folder, a rule for them
+  on the server, for as long as the test runs and with the owner's OK like any change there:
+  `location ~ ^/download/onetap/(VoiceRoom\.apk|version\.json)$ { add_header Cache-Control "no-cache"; include snippets/voice-headers.conf; }`
+  beside the rule for `download/`, then `nginx -t` and a reload; taken out again with the folder.
+  A file replaced on the server by hand can still be handed out in its old form for 30 seconds
+  (`open_file_cache_valid`): a reload ends that, or wait half a minute before the next try.
+  The download is asked for as the published app's browser link asks for it (`?v=<version name>`,
+  `Updater.address`), so that a rule of the site that reads `?v=` sees one form from both.
 - Not in the app: the owner's Mute/Remove buttons (the owner dashboard does that).
 
 Build: `./build.sh` (release) · `./build.sh --debug-x86` (emulator).
 Publish: `./publish.sh` uploads the APK, then version.json (apps update themselves).
-Bump `versionCode` for every release; `-Pvcode=N` overrides it for updater tests.
+Bump `versionCode` for every release; `-Pvcode=N` (and `-Pvname=NAME`) override it for updater tests.
 Firebase CLI: `~/.local/share/firebase-cli/node_modules/.bin/firebase` (logged out;
 `firebase login --no-localhost` again when the project needs changes).
 Test: `test/smoke.sh` on e14's emulator, against a throwaway LiveKit dev

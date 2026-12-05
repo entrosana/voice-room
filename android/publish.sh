@@ -8,6 +8,8 @@ A=app/build/outputs/apk/release/app-release.apk
 BT=~/android-toolchain/sdk/build-tools/34.0.0
 [ -f "$A" ] || { echo "no release APK: run ./build.sh first" >&2; exit 1; }
 read -r code name < <("$BT/aapt" dump badging "$A" | sed -nE "s/^package: name='[^']+' versionCode='([0-9]+)' versionName='([^']+)'.*/\1 \2/p")
+# A test build is never published from here: it would be offered to everyone (one-tap test version, 2.17-test).
+case "$name" in *test*|*onetap*) echo "$name (versionCode $code) is a test build: not published." >&2; exit 1;; esac
 sha=$(sha256sum "$A" | cut -d' ' -f1)
 size=$(stat -c %s "$A")
 [[ "$name" =~ ^[0-9]+(\.[0-9]+){0,3}$ ]] || { echo "odd versionName '$name': stop" >&2; exit 1; }

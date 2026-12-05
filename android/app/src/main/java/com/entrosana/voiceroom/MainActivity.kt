@@ -32,6 +32,7 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -58,6 +59,7 @@ import io.livekit.android.room.participant.Participant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -161,6 +163,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var updateCard: View
     private lateinit var updText: TextView
     private lateinit var updBtn: TextView
+    private lateinit var updBar: ProgressBar
     private lateinit var version: TextView
     private lateinit var notifyRow: View
     private lateinit var notifyCard: View
@@ -233,9 +236,11 @@ class MainActivity : AppCompatActivity() {
 
     private var card = Card.JOIN
 
-    // in-app update
+    // in-app update (one-tap test version: the app installs it itself again, Updater.kt)
     private var offer: Updater.Remote? = null
-    private var updating = false // never true since 2.16: the browser downloads the update (Updater.open)
+    private var updating = false // from the tap on Update until Android has answered
+    private var upd = Upd.OFFER // what the update card shows
+    private var updJob: Job? = null
 
     // "Tell me when someone joins": Android 13+ asks for the notification permission first
     private val askNotify = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -366,6 +371,7 @@ class MainActivity : AppCompatActivity() {
                 launch { Voice.output.collect { renderOutput() } }
                 launch { Voice.outputs.collect { renderOutput() } }
                 launch { Voice.where.collect { renderRoomHead() } }
+                launch { Updater.status.collect { s -> if (s != null) onUpdateStatus(s) } }
                 // 2.18, contacts and calls
                 launch { Calls.book.collect { b -> renderContacts(b); renderAccount() } }
                 launch { Calls.bookStale.collect { if (it) { Calls.bookStale.value = false; loadBook() } } }
@@ -393,6 +399,7 @@ class MainActivity : AppCompatActivity() {
         super.onStart()
         if (Voice.phase.value == Voice.Phase.IDLE && System.currentTimeMillis() - lastCheck > 30 * 60 * 1000L) checkUpdate(false)
         if (Voice.phase.value == Voice.Phase.IDLE) loadRooms() // the owner may have opened or closed rooms meanwhile
+        Updater.opened(this) // the note "Voice Room was updated" has done its work
         // 2.6: notifications on but the app may not run in the background: ask once by itself
         // (also right after updating from 2.5), afterwards the card's button asks again
         if (Notify.available(this) && Notify.isOn(this) && !Notify.background(this) && !Notify.askedBackground(this)) {
@@ -407,6 +414,14 @@ class MainActivity : AppCompatActivity() {
         // back from Android's "always run in background?" question (a dialog over this screen:
         // only onResume runs) or from the battery / Autostart settings
         renderNotify()
+        // back from Android's "install unknown apps" page: the update that was asked for goes on by itself, and
+        // the card's words follow the switch; back from Android's own "Update this app?": it is installing
+        if (!resumeUpdate() && offer != null && (upd == Upd.OFFER || upd == Upd.ALLOW)) offerUpdate()
+        if (upd == Upd.ASKING) {
+            updText.postDelayed({ // a No there arrives as "cancelled" within this moment (onUpdateStatus)
+                if (upd == Upd.ASKING) offer?.let { showUpdate(Upd.INSTALLING, installing(it)) }
+            }, 600)
+        }
         if (account()) {
             Calls.check(this) // 2.18: a call that rings now, should its push not have arrived
             if (card == Card.CONTACTS) loadBook()
@@ -510,6 +525,7 @@ class MainActivity : AppCompatActivity() {
         updateCard = findViewById(R.id.updateCard)
         updText = findViewById(R.id.updText)
         updBtn = findViewById(R.id.updBtn)
+        updBar = findViewById(R.id.updBar)
         version = findViewById(R.id.version)
         notifyRow = findViewById(R.id.notifyRow)
         notifyCard = findViewById(R.id.notifyCard)
@@ -908,6 +924,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun onJoin() {
         if (Voice.phase.value != Voice.Phase.IDLE) return
+        if (updating) {
+            if (upd != Upd.LOADING) {
+                // handed to Android already: it ends the app when it replaces it, which would be in the middle of joining
+                Voice.joinMsg.value = Voice.Msg("Voice Room is installing its update and closes in a moment. Join when it is open again.", false)
+                return
+            }
+            stopUpdate() // joining comes first: the download is called off, the offer stays
+            offerUpdate()
+        }
         if (roomsFor != caller() && prefs.room != RoomInfo.MAIN) {
             // the list isn't here (yet): ask for it first, so Join never goes to the main room instead of the chosen one
             joinAfterList = true
@@ -1471,6 +1496,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     // ------------------------------------------------------- in-app update
+    // One-tap test version, not published (owner 2026-11-23: «create task for one tap»): the app downloads and
+    // installs its update itself again, as until 2.15. Updater.kt says what is new and why this is a test.
 
     companion object {
         private var lastCheck = 0L
@@ -1478,6 +1505,15 @@ class MainActivity : AppCompatActivity() {
         /** 2.18: RingActivity answered a call (Calls.answered holds the reply): enter that room. */
         const val ACTION_ENTER = "com.entrosana.voiceroom.ENTER_CALL"
     }
+
+    /** What the update card shows: the offer; "allow it first"; the download; Android installing; Android's own
+     *  question "Update this app?" (always before Android 12, later only when Android decides to ask); a failure. */
+    private enum class Upd { OFFER, ALLOW, LOADING, INSTALLING, ASKING, FAILED }
+
+    private val allowHow = "switch on “Allow from this source”, then go back"
+
+    /** Android ends the app when it replaces it and does not start it again (seen on Android 11 and 12). */
+    private fun installing(rem: Updater.Remote) = "Installing Voice Room ${rem.name}… Android closes the app for it: open it again afterwards."
 
     /** [asked]: the version line was tapped, so also say when there is nothing new. */
     private fun checkUpdate(asked: Boolean) {
@@ -1488,8 +1524,10 @@ class MainActivity : AppCompatActivity() {
             val rem = runCatching { Updater.check() }.getOrNull()
             renderVersion()
             if (rem != null && rem.code > Updater.installedCode) {
+                if (updating) return@launch // Update was tapped while this check was under way
                 offer = rem
-                showUpdate("Voice Room ${rem.name} is available.", false)
+                // asked for before Android's permission page, and Android 11 ended the app there: go on with it
+                if (!resumeUpdate()) offerUpdate()
             } else if (asked) {
                 renderVersion(if (rem == null) "Couldn't check for updates." else "Voice Room ${BuildConfig.VERSION_NAME} is the latest version.")
                 version.postDelayed({ renderVersion() }, 4000)
@@ -1508,22 +1546,145 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showUpdate(text: String, err: Boolean) {
+    private fun showUpdate(stage: Upd, text: String, err: Boolean = false, retry: Boolean = true) {
+        upd = stage
         updText.text = text
         updText.setTextColor(getColor(if (err) R.color.warn else R.color.ink2))
         updateCard.visibility = if (Voice.phase.value == Voice.Phase.IDLE) View.VISIBLE else View.GONE
-        updBtn.visibility = if (updating) View.GONE else View.VISIBLE
+        updBtn.text = if (stage == Upd.ALLOW) "Allow" else "Update"
+        updBtn.visibility = if (stage == Upd.OFFER || stage == Upd.ALLOW || (stage == Upd.FAILED && retry)) View.VISIBLE else View.GONE
+        updBar.visibility = if (stage == Upd.LOADING || stage == Upd.INSTALLING) View.VISIBLE else View.GONE
+        updBar.isIndeterminate = stage == Upd.INSTALLING
     }
 
-    /** 2.16: the browser downloads the new version, as on the first install; opening the download installs
-     *  it (Updater.kt says why the app no longer installs it itself). */
+    /** The card at rest: the new version and, before the first update, what Android will ask. */
+    private fun offerUpdate() {
+        val rem = offer ?: return
+        showUpdate(
+            Upd.OFFER,
+            if (Updater.canInstall(this)) "Voice Room ${rem.name} is available."
+            else "Voice Room ${rem.name} is available. Android asks once whether Voice Room may install its updates: $allowHow.",
+        )
+    }
+
+    /** The card's button: Update, or Allow while Android's permission is missing. */
     private fun runUpdate() {
         val rem = offer ?: return
-        if (Voice.phase.value != Voice.Phase.IDLE) return
-        if (Updater.open(this, rem)) {
-            showUpdate("Voice Room ${rem.name} is downloading in your browser. Open the download to install it.", false)
+        if (updating || Voice.phase.value != Voice.Phase.IDLE) return
+        if (Updater.canInstall(this)) {
+            startUpdate(rem)
+            return
+        }
+        // Android's page "Install unknown apps" for this app. What was asked for is written down, because that page
+        // gives no answer back and Android 11 ends the app when its switch is turned: resumeUpdate() goes on.
+        Updater.remember(this, rem, Updater.Stage.ASKED)
+        if (Updater.openInstallPermission(this)) {
+            showUpdate(Upd.ALLOW, "For Voice Room, $allowHow: the update starts by itself.")
         } else {
-            showUpdate("No browser to download it with. The new version is at ${Updater.BASE}${rem.apk}", true)
+            Updater.forget(this) // a phone without that page: the browser downloads it, as 2.16 and 2.17 do
+            if (Updater.open(this, rem)) {
+                showUpdate(Upd.OFFER, "Voice Room ${rem.name} is downloading in your browser. Open the download to install it.")
+            } else {
+                showUpdate(Upd.FAILED, "This phone has no way to install it from here. The new version is at ${Updater.BASE}${rem.apk}", true, retry = false)
+            }
+        }
+    }
+
+    /**
+     * The update that was asked for goes on by itself: back from Android's permission page (onResume), or at the
+     * next start when Android 11 ended the app there (checkUpdate). Never in a room, only for the version that
+     * was asked for, and only while the request is good (ten minutes). True when the request was taken up.
+     */
+    private fun resumeUpdate(): Boolean {
+        val rem = offer ?: return false
+        if (updating) return true
+        val req = Updater.request(this)?.takeIf { it.stage == Updater.Stage.ASKED } ?: return false
+        if (Voice.phase.value != Voice.Phase.IDLE || req.code != rem.code) {
+            Updater.forget(this)
+            return false
+        }
+        if (Updater.canInstall(this)) {
+            startUpdate(rem)
+        } else {
+            showUpdate(Upd.ALLOW, "Not allowed yet. For Voice Room, $allowHow: the update starts by itself.")
+        }
+        return true
+    }
+
+    private fun startUpdate(rem: Updater.Remote) {
+        updating = true
+        Updater.status.value = null
+        updBar.progress = 0
+        showUpdate(Upd.LOADING, "Downloading Voice Room ${rem.name}…")
+        val before = updJob // a download called off a moment ago still clears its file away: let it finish first
+        updJob = lifecycleScope.launch {
+            before?.join()
+            try {
+                // What is on offer at this moment: the card may be hours old, and publishing puts the new file up
+                // before its description, so the file checked against an old description would count as damaged.
+                val now = try { Updater.check() } catch (e: Exception) { throw Updater.offline() }
+                ensureActive()
+                if (now.code <= Updater.installedCode) { // taken back meanwhile: nothing to install
+                    updating = false
+                    offer = null
+                    updateCard.visibility = View.GONE
+                    renderVersion("Voice Room ${BuildConfig.VERSION_NAME} is the latest version.")
+                    version.postDelayed({ renderVersion() }, 4000)
+                    return@launch
+                }
+                offer = now
+                if (upd == Upd.LOADING) updText.text = "Downloading Voice Room ${now.name}…"
+                val apk = Updater.download(this@MainActivity, now) { p ->
+                    runOnUiThread {
+                        if (upd == Upd.LOADING) {
+                            updBar.progress = p
+                            updText.text = "Downloading Voice Room ${now.name}… $p %"
+                        }
+                    }
+                }
+                ensureActive() // called off in the last moment (a room was joined): the card is the offer's again
+                showUpdate(Upd.INSTALLING, installing(now))
+                Updater.install(this@MainActivity, now, apk)
+                // Android answers through Updater.status (onUpdateStatus). When it installs, it ends this app first;
+                // the new version then says "Voice Room was updated" (Updater.replaced).
+            } catch (e: Updater.Fail) {
+                failUpdate(e)
+            }
+        }
+    }
+
+    /** Joining a room calls off an update that is still downloading: nothing is replaced while you talk. */
+    private fun stopUpdate() {
+        updJob?.cancel()
+        updating = false
+        Updater.forget(this)
+    }
+
+    /** The old version stays; the card says why and what to do. */
+    private fun failUpdate(f: Updater.Fail) {
+        updating = false
+        Updater.forget(this)
+        showUpdate(Upd.FAILED, f.text, true, f.retry)
+    }
+
+    /** Android's answer to an install the app handed over (Updater.onStatus). */
+    private fun onUpdateStatus(s: Updater.Status) {
+        Updater.status.value = null
+        if (!updating) return
+        when (s) {
+            is Updater.Status.Ask -> {
+                // Android's own "Update this app?": always before Android 12, later whenever Android decides to ask
+                showUpdate(Upd.ASKING, "Android asks whether to update Voice Room: say yes there.")
+                if (runCatching { startActivity(s.intent) }.isFailure) {
+                    failUpdate(Updater.refused(android.content.pm.PackageInstaller.STATUS_FAILURE, "Android's question could not be shown", -1))
+                }
+            }
+            is Updater.Status.Failed -> failUpdate(s.fail)
+            Updater.Status.Done -> { // only when Android did not end the app for it
+                updating = false
+                offer = null
+                updateCard.visibility = View.GONE
+            }
         }
     }
 
@@ -2032,6 +2193,12 @@ class MainActivity : AppCompatActivity() {
         }
         renderCalls()
         renderRoomHead()
+        if (inRoom) {
+            // never in a room: a download is called off, and a request waiting for Android's permission is dropped
+            if (updating && upd == Upd.LOADING) stopUpdate() else if (!updating) Updater.forget(this)
+        } else if (!updating && offer != null && upd != Upd.FAILED) {
+            offerUpdate() // back from a room: the offer as it was
+        }
         updateCard.visibility = if (!inRoom && (offer != null || updating)) View.VISIBLE else View.GONE
         renderVersion()
         renderNotify()
