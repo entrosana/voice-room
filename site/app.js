@@ -101,9 +101,45 @@
     callBusy: "Couldn't check the room just now. Please try again.",
     callOver: 'This call is over.',
     callLogin: 'That call was for an individual login: log in, and calls ring here.',
+    backLeave: 'Leave the room?',   // the back button in the room (2026-12-05)
   };
 
   let room = null;
+  // The phone's back button (2026-12-05, owner: «check the UX with the back button»). Until now it left the page from
+  // every card and from the room, so Back in a room ended the call without a word. A card other than the front door,
+  // and the room, now put one entry of their own on the history: Back closes the card (as the Android app does: back
+  // to the front door), and in the room it asks first. Where no entry is left to catch it (Chrome skips one added
+  // without a tap), leaving the page while in the room asks too (beforeunload). One such entry at a time.
+  const NAV = 'vrNav';
+  let navOwnBacks = 0;   // our own history.back() calls whose popstate is still to come
+  const navMarked = () => !!(history.state && history.state[NAV]);
+  if (navMarked()) history.replaceState(null, '');   // reloaded on our entry: the page starts at the front door
+  function navOpen() { if (!navMarked()) history.pushState({ [NAV]: 1 }, ''); }
+  function navClose() { if (navMarked()) { navOwnBacks++; history.back(); } }
+  window.addEventListener('popstate', () => {
+    if (navOwnBacks > 0) {   // a card closed by its own button: keep an entry if something opened meanwhile
+      navOwnBacks--;
+      if (room || $('join').hidden) navOpen();
+      return;
+    }
+    if (navMarked()) return;   // forward onto our entry: nothing to close
+    if (room) {
+      if (window.confirm(T.backLeave)) room.disconnect();   // as the Leave button; show('join') follows
+      else navOpen();
+      return;
+    }
+    if ($('join').hidden) showCard('join');
+  });
+  window.addEventListener('beforeunload', (ev) => {
+    if (!room) return;
+    ev.preventDefault();
+    ev.returnValue = '';
+  });
+  // The SDK's own leave (disconnectOnPageLeave) ran on beforeunload too, so it ended the call before that question
+  // was answered (Bird, 2026-12-05). The Room is made without it; the call ends here, when the page really goes
+  // (closed, reloaded, left, or into the back-forward cache). On a copy of the page: «Stay» keeps the call, and the
+  // others see a closed page go after 0.9 to 2.9 s, as before (2.9 to 3.0 s).
+  window.addEventListener('pagehide', () => { if (room) room.disconnect(); });
   let notifyAllowed = false;   // the notification switch may show (see placeNotify)
   let actx = null;   // one AudioContext for every participant's visualizer
   // The limiter that everything this page plays through an AudioContext goes through last: the voices above 50 %
@@ -290,6 +326,7 @@
     placeNotify();
     if (which === 'join') setTimeout(renderNotify, 0);
     trayState();
+    if (which === 'room') navOpen(); else navClose();   // the back button (2026-12-05)
   }
   // Windows app: tell its tray at once whether you are in the room (it holds back
   // "<name> Joined" then); its own 2 s check slows down while the window is hidden.
@@ -540,7 +577,7 @@
     const m = /(?:^|&)r=(main|[rx][0-9a-f]{10})(?:&|$)/.exec(h);
     const token = m ? m[1] : (/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(h) ? h.toLowerCase() : '');
     if (!token) return;
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(history.state, '', location.pathname + location.search);
     if (room) return;   // in a room already: not now
     wantRoom = token;
     setupKey = null;
@@ -793,6 +830,7 @@
     renderPill();
     placeNotify();
     if (which === 'join') setTimeout(renderNotify, 0);
+    if (which !== 'join') navOpen(); else if (!room) navClose();   // the back button (2026-12-05)
   }
   function showAccount() {
     showCard('account');
@@ -950,7 +988,7 @@
   function takeLinkFromHash() {
     const m = /(?:^#|&)k=([A-Za-z0-9_-]{20,64})/.exec(location.hash);
     if (!m) return;
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(history.state, '', location.pathname + location.search);
     openLink(m[1]);
   }
   window.addEventListener('hashchange', takeLinkFromHash);
@@ -958,7 +996,7 @@
   if (savedName) $('name').value = savedName;
   renderAccount();
   if (/(?:^\?|&)out=all(?:&|$)/.test(location.search)) {   // from the owner page's "Sign out on all devices"
-    history.replaceState(null, '', location.pathname + location.hash);
+    history.replaceState(history.state, '', location.pathname + location.hash);
     msg('joinMsg', T.ownerOutAll);
   }
   takeLinkFromHash();
@@ -1085,7 +1123,9 @@
     const r = new LK.Room(Object.assign({
       adaptiveStream: false,
       dynacast: false,
-      disconnectOnPageLeave: true,
+      // the call ends on the page's own pagehide (with the back button's code at the top), not on the SDK's
+      // beforeunload, so the question asked there can keep it (Bird, 2026-12-05)
+      disconnectOnPageLeave: false,
       audioCaptureDefaults: Object.assign({ echoCancellation: true, noiseSuppression: ns === 'standard', autoGainControl: true },
         mic ? { deviceId: { exact: mic } } : {}),
       // 48 kbit/s Opus (fullband voice). RED (a backup copy of the previous
@@ -2474,6 +2514,7 @@
   }
   $('contactsBtn').addEventListener('click', showContacts);
   $('cBack').addEventListener('click', () => showCard('join'));
+  $('cTopBack').addEventListener('click', () => showCard('join'));
   $('contacts').addEventListener('click', async (ev) => {
     const b = ev.target.closest('button[data-act]');
     if (!b) return;
@@ -3081,7 +3122,7 @@
     const show = /(?:^|&)show=contacts(?:&|$)/.test(h);
     if (!c && !show) return;
     if (!login && !ownerKnown) return;
-    history.replaceState(null, '', location.pathname + location.search);
+    history.replaceState(history.state, '', location.pathname + location.search);
     if (!login) { if (!room) msg('joinMsg', T.callLogin); return; }
     if (show) { showContacts(); return; }
     callAction(c[1], c[2] || 'open');

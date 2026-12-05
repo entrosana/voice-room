@@ -230,6 +230,9 @@ $dl = function (string $file, string $label, string $ver): string {
   <!-- the address book (owner, 2026-11-24: «adding a contactbook Feature with contacts who connected their
        Accounts», and for who sees whom «Both accept»): app.js contacts -->
   <section id="contacts" class="card" aria-labelledby="contactsTitle" hidden>
+    <!-- a Back at the top as well (2026-12-05, owner: «check the UX with the back button»): with a long list the one at
+         the bottom is out of sight; both go to the front door, as the phone's back button does -->
+    <button id="cTopBack" type="button" class="backbtn"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>Back</button>
     <h2 id="contactsTitle" class="h2">Contacts</h2>
     <p class="occ">People you can call into a room you are in. Add someone with their exact name; once they accept, you are in each other's contacts.</p>
     <p id="cOwnerNote" class="occ" hidden>As the owner you see everyone with an individual login here, and you can call any of them. They see you once you are in each other's contacts.</p>
